@@ -43,9 +43,11 @@ pub fn import_c2d(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), Stri
     if bytes.starts_with(b"SQLite format 3\0") {
         from_sqlite(bytes)
     } else {
-        // some programs save the text with a byte-order mark
+        // some programs save the text with a byte-order mark; a label typed in an old Windows code page is not UTF-8
+        // (error log 414 / 416: one user's file refused six times): such letters become U+FFFD instead of a refusal
         let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let v: Value = serde_json::from_slice(text).map_err(|_| not_c2d(&looks_like(bytes)))?;
+        let text = String::from_utf8_lossy(text);
+        let v: Value = serde_json::from_str(&text).map_err(|e| not_c2d(&json_trouble(bytes, &e)))?;
         from_json(&v)
     }
 }
@@ -63,6 +65,19 @@ fn looks_like(bytes: &[u8]) -> String {
         _ if bytes.iter().all(|&b| b == 0) => "The file holds only zeros: it was not saved or copied completely.".into(),
         _ if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => "Its text is cut off or damaged.".into(),
         _ => format!("It starts with {}.", bytes.iter().take(8).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")),
+    }
+}
+
+/// What is wrong with text that starts like a project: where it ends early or where the first mistake is (the error
+/// log keeps no files, so the place is all we learn)
+fn json_trouble(bytes: &[u8], e: &serde_json::Error) -> String {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return looks_like(bytes);
+    }
+    if e.is_eof() {
+        format!("Its text is cut off: the file ends early ({} bytes).", bytes.len())
+    } else {
+        format!("Its text is damaged at line {}, column {} ({e}).", e.line(), e.column())
     }
 }
 
@@ -556,7 +571,10 @@ mod tests {
         assert!(err(b"").ends_with("The file is empty."));
         assert!(err(b"PK\x03\x04rest").ends_with("It is a zip archive."));
         assert!(err(&[0; 64]).contains("only zeros"));
-        assert!(err(b"{\"DOCUMENT_VALUES\": {\"WID").ends_with("cut off or damaged."));
+        assert!(err(b"{\"DOCUMENT_VALUES\": {\"WID").contains("cut off: the file ends early (25 bytes)"));
+        assert!(err(b"{\"DOCUMENT_VALUES\": {\"WIDTH\": 100,, }}").contains("damaged at line 1, column "));
+        // a label in an old Windows code page (0xe9 = é in Latin-1) still opens
+        assert!(super::import_c2d(b"{\"DOCUMENT_VALUES\": {\"WIDTH\": 100, \"HEIGHT\": 50, \"THICKNESS\": 10}, \"TEXT_OBJECTS\": [{\"id\": \"t\", \"text\": \"Caf\xe9\", \"position\": [0,0], \"width\": 10}]}").is_ok());
         assert!(err(b"\x89PNG\r\n").ends_with("It starts with 89 50 4e 47 0d 0a."));
         assert!(err(b"{\"version\": 3}").ends_with("(it holds: version)."));
         // a byte-order mark in front of the text is no reason to refuse

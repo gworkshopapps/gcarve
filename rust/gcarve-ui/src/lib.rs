@@ -16,6 +16,8 @@ pub mod palette;
 pub mod rail;
 pub mod recover;
 pub mod shot;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod softgl;
 pub mod spacemouse;
 pub mod store;
 pub mod strokes;

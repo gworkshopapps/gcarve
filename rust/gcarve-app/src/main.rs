@@ -105,14 +105,22 @@ fn main() -> eframe::Result {
         run_and_return: !cfg!(target_os = "macos"),
         ..Default::default()
     };
-    // dev: GCARVE_START_FAIL=<text> behaves as if the window could not be opened (to see the message)
-    if let Ok(e) = std::env::var("GCARVE_START_FAIL") {
+    // dev: GCARVE_START_FAIL=<text> behaves as if the window could not be opened (Windows with software\: the
+    // software-rendering copy starts, where the switch is ignored; else the message)
+    if let Some(e) = std::env::var("GCARVE_START_FAIL").ok().filter(|_| !gcarve_ui::softgl::is_copy()) {
+        if gcarve_ui::softgl::relaunch() {
+            return Ok(());
+        }
         gcarve_ui::help::start_failed(&e);
         std::process::exit(1);
     }
     let r = eframe::run_native(i18n::t("GCarve"), options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     // inbox #252: a PC whose graphics driver can't give a window made the program do nothing at all
     if let Err(e) = &r {
+        // no OpenGL 2 here: start again on the Mesa software renderer the Windows package carries (#302)
+        if gcarve_ui::softgl::relaunch() {
+            return Ok(());
+        }
         gcarve_ui::help::start_failed(&e.to_string());
     }
     r

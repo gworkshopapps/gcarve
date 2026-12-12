@@ -69,11 +69,17 @@ Section
   ${EndIf}
   ${If} $0 == "x64"
     File "/oname=gcarve.exe" "${SRC}\GCarve-${VERSION}-Windows-x64\gcarve.exe"
+    ; the software renderer for PCs without OpenGL 2 (gcarve.exe copies it out and restarts on it when needed)
+    SetOutPath "$INSTDIR\software"
+    File "${SRC}\GCarve-${VERSION}-Windows-x64\software\*.*"
+    SetOutPath "$INSTDIR"
   ${ElseIf} $0 == "win7"
     File "/oname=gcarve.exe" "${SRC}\GCarve-${VERSION}-Windows-win7-x64\gcarve.exe"
   ${Else}
     File "/oname=gcarve.exe" "${SRC}\GCarve-${VERSION}-Windows-win7-x86\gcarve.exe"
   ${EndIf}
+  ; the software-renderer copy is remade from the new program at its next start
+  RMDir /r "$LOCALAPPDATA\GCarve\software-gl"
   SetOutPath "$INSTDIR\samples"
   File "${SRC}\GCarve-${VERSION}-Windows-x64\samples\*.*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -110,6 +116,9 @@ Section "Uninstall"
   Delete "$INSTDIR\run-tests.cmd"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\samples"
+  RMDir /r "$INSTDIR\software"
+  RMDir /r "$LOCALAPPDATA\GCarve\software-gl"
+  RMDir "$LOCALAPPDATA\GCarve"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\GCarve.lnk"
   Delete "$DESKTOP\GCarve.lnk"

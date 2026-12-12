@@ -85,7 +85,7 @@ pub fn restart_wanted() -> bool {
 pub fn relaunch() {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(p) = RELAUNCH.lock().ok().and_then(|mut r| r.take()) {
-        let _ = if cfg!(target_os = "macos") { std::process::Command::new("open").arg("-n").arg(&p).spawn() } else { std::process::Command::new(&p).spawn() };
+        let _ = if cfg!(target_os = "macos") { std::process::Command::new("open").arg("-n").arg(&p).spawn() } else { crate::softgl::clean(&mut std::process::Command::new(&p)).spawn() };
     }
 }
 
@@ -672,11 +672,9 @@ mod selfupdate {
     /// can be renamed, so each old file steps aside as `name.old` (removed here on Linux, at the next start on Windows).
     #[cfg(not(target_os = "macos"))]
     pub fn install(file: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // the installed program, also when this is the software-rendering copy (softgl.rs): its next start copies the new one
+        let exe = crate::softgl::installed().ok_or("no program path")?;
         let dir = exe.parent().ok_or("no program folder")?.to_path_buf();
-        if exe.to_string_lossy().contains("software-gl") {
-            return Err("running the software-rendering copy".into()); // its real folder is elsewhere
-        }
         let files = if cfg!(windows) { unzip(bytes)? } else { untar(file)? };
         let me = exe.file_name().and_then(|n| n.to_str()).ok_or("no program name")?;
         if !files.iter().any(|(n, _)| n == me) {
@@ -731,7 +729,7 @@ mod selfupdate {
 
     /// The `.old` files an update left beside the program (Windows keeps them while the old program runs).
     pub fn tidy() {
-        let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+        let Some(dir) = crate::softgl::installed().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
         for d in [dir.clone(), dir.join("software")] {
             for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
                 let p = f.path();

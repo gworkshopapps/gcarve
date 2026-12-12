@@ -2,6 +2,14 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.63 (2026-12-12)
+
+New
+- Windows 10 / 11: on a PC without working OpenGL 2 (no graphics driver, Remote Desktop, a virtual machine), GCarve now starts again by itself on a built-in software renderer (Mesa) instead of stopping with a message. It draws more slowly but everything works. The x64 zip and the installer carry it in a software folder.
+
+Fixes
+- Carbide Create: files with labels that are not valid UTF-8 text now open, and a damaged file says where it is damaged or that it was cut off.
+
 ## 0.1.62 (2026-12-12)
 
 Fixes

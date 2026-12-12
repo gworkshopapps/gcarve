@@ -57,6 +57,29 @@ esac
 cp "$HERE/run-tests.cmd" "$STAGE/"
 sed "s/@VARIANT@/$VARIANT/" "$HERE/README.txt" > "$STAGE/README.txt"
 cp "$REPO/samples/showcase.tlp" "$REPO/samples/demo.dxf" "$REPO/samples/demo.svg" "$REPO/samples/pyramid.stl" "$STAGE/samples/"
+# software drawing for PCs / VMs without OpenGL 2 (gcarve.exe restarts on it when the driver's GL fails, gcarve-ui
+# softgl.rs; inbox #302): Mesa's llvmpipe / softpipe, in software\ so it's only loaded on purpose (beside gcarve.exe
+# it would replace the PC's own GPU OpenGL). MIT; pinned and checksummed, cached outside git. Its x64 build needs the
+# UCRT (Windows 10+), so the x64 zip only; the win7 READMEs say what to do instead.
+if [ "$VARIANT" = x64 ]; then
+  MV=26.3.1; MSUM=c7d8c39f43a248a06debb5523d39facb58d0e029e0334ed49bfd23273e4809cf
+  MC="$HERE/.mesa-$MV"; MZ="$MC/mesa3d-$MV-release-mingw.7z"
+  if [ ! -f "$MC/x64/libgallium_wgl.dll" ]; then
+    mkdir -p "$MC"
+    [ -f "$MZ" ] || curl -fsSL -o "$MZ" "https://github.com/pal1000/mesa-dist-win/releases/download/$MV/mesa3d-$MV-release-mingw.7z" || { rm -f "$MZ"; echo "Mesa download failed"; exit 1; }
+    echo "$MSUM  $MZ" | shasum -a 256 -c - >/dev/null || { rm -f "$MZ"; echo "Mesa download checksum mismatch"; exit 1; }
+    bsdtar -xf "$MZ" -C "$MC" x64/opengl32.dll x64/libgallium_wgl.dll
+  fi
+  mkdir -p "$STAGE/software"
+  cp "$MC/x64/opengl32.dll" "$MC/x64/libgallium_wgl.dll" "$STAGE/software/"
+  sed 's/$/\r/' "$HERE/LICENSE-Mesa.txt" > "$STAGE/software/LICENSE.txt"  # Mesa's and LLVM's notices travel with the DLLs
+  sed -i '' '/^Needs OpenGL 2.0/,/^$/c\
+Needs OpenGL 2.0 or newer (any graphics driver from the last ~15 years). Without it (no graphics\
+driver, Remote Desktop, a virtual machine) GCarve starts again by itself on the software renderer\
+in software\\ (Mesa, slower but complete). Keep that folder next to gcarve.exe.\
+
+' "$STAGE/README.txt"
+fi
 # CRLF for the Windows text files
 for f in "$STAGE/run-tests.cmd" "$STAGE/README.txt"; do sed 's/$/\r/' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
 (cd "$OUT" && zip -qr "$NAME.zip" "$NAME")

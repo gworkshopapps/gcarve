@@ -869,7 +869,7 @@ pub fn settings_ui(st: &mut State, ctx: &eframe::egui::Context) {
 
 /// Setup text shown in Help › AI Assistants: the two ways in, and a config block most clients take
 pub fn setup_json() -> String {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "gcarve".into());
+    let exe = gcarve_ui::softgl::installed().map(|p| p.display().to_string()).unwrap_or_else(|| "gcarve".into());
     serde_json::to_string_pretty(&json!({"mcpServers": {"gcarve": {"command": exe, "args": ["--mcp"]}}})).unwrap_or_default()
 }
 
