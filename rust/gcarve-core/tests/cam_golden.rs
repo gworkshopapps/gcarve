@@ -137,6 +137,42 @@ fn generators_match_cpp() {
         // run back along the line at full depth now comes before the last lift. Compared without that run, and
         // the G-code text is not compared.
         let full_depth_run = name == "profile_open_on_ramp";
+        // ticket #344: with a clearing end mill the V-bit no longer walks the skeleton through the floor the end mill
+        // cleared (C++ did), so only the end-mill paths and the warnings are compared; cam_test checks the V-bit path
+        let trimmed = matches!(name, "vcarve_clearance_tool" | "vcarve_start_depth" | "inlay_square");
+        // ticket #344: skeleton spurs that carve under 0.002 in are dropped (C++ ran out to every vertex of a curve), so
+        // the moves differ; the carved result is compared instead
+        let pruned = matches!(name, "vcarve_ellipse" | "vcarve_letters" | "vcarve_letters_flat_layers");
+        let same_carve = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
+            if strs(warn) != res.warnings {
+                return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
+            }
+            let cpp = paths(cpp);
+            if cpp.len() != res.paths.len() {
+                return Err(format!("{} paths (C++) vs {} (Rust)", cpp.len(), res.paths.len()));
+            }
+            let mut worst: f64 = 0.0;
+            for (a, b) in cpp.iter().zip(&res.paths) {
+                let (ha, hb) = (simulate(&[(a, &tool)], &m, 1_000_000), simulate(&[(b, &tool)], &m, 1_000_000));
+                for iy in 0..ha.ny {
+                    for ix in 0..ha.nx {
+                        let (x, y) = (ha.x0 + (ix as f64 + 0.5) * ha.res, ha.y0 + (iy as f64 + 0.5) * ha.res);
+                        let (jx, jy) = (((x - hb.x0) / hb.res) as i32, ((y - hb.y0) / hb.res) as i32);
+                        let db = if jx >= 0 && jy >= 0 && jx < hb.nx && jy < hb.ny { hb.depth[(jy * hb.nx + jx) as usize] } else { 0.0 };
+                        worst = worst.max((ha.depth[(iy * ha.nx + ix) as usize] - db).abs() as f64);
+                    }
+                }
+            }
+            // 0.002 in at the surface plus a cell or two of grid on a 45° wall
+            if worst > 0.002 + 2.0 * 0.004 { Err(format!("carves {worst:.4} in differently")) } else { Ok(worst) }
+        };
+        let end_mill_only = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
+            if strs(warn) != res.warnings {
+                return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
+            }
+            let keep = |v: Vec<Toolpath>| -> Vec<Toolpath> { v.into_iter().filter(|t| t.tool != -1).collect() };
+            compare(&keep(paths(cpp)), &keep(res.paths.clone()))
+        };
         let (raw, r_cmp) = if full_depth_run {
             let cpp_len: Vec<usize> = paths(&c["paths"]).iter().map(|p| p.moves.len()).collect();
             let cut = |mut res: cam::CamResult| {
@@ -158,8 +194,12 @@ fn generators_match_cpp() {
         };
         let checks = (|| {
             let r = &r_cmp;
-            let d_raw = check_result(&c["raw"], &c["raw_warnings"], &raw).map_err(|e| format!("raw: {e}"))?;
-            let d = if passes_in_order {
+            let d_raw = if trimmed { end_mill_only(&c["raw"], &c["raw_warnings"], &raw) } else if pruned { same_carve(&c["raw"], &c["raw_warnings"], &raw) } else { check_result(&c["raw"], &c["raw_warnings"], &raw) }.map_err(|e| format!("raw: {e}"))?;
+            let d = if trimmed {
+                end_mill_only(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
+            } else if pruned {
+                same_carve(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
+            } else if passes_in_order {
                 let key = |t: &Toolpath| {
                     let mut v: Vec<String> = t.moves.iter().map(|m| format!("{:?} {:.4?} {:.4?} {:.4?}", m.kind, m.x, m.y, m.z)).collect();
                     v.sort();
@@ -181,7 +221,7 @@ fn generators_match_cpp() {
             if strs(&c["safety"]) != cam::safety_issues(&ops, &tools, &gen, &m) {
                 return Err("safety lines differ".to_string());
             }
-            if !holes_first && !passes_in_order && !full_depth_run && strs(&c["taps"]) != taps {
+            if !holes_first && !passes_in_order && !full_depth_run && !trimmed && !pruned && strs(&c["taps"]) != taps {
                 return Err("WinCNC output differs".to_string());
             }
             Ok((d_raw, d))

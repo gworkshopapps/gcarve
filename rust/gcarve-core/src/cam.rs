@@ -1607,6 +1607,67 @@ struct SkelPt {
     r: f64,
 }
 
+/// Ticket #344: drops dead-end skeleton branches that carve next to nothing. A curve flattened into short segments
+/// gives a branch from the centre line out to nearly every vertex; the V-bit ran out and back on each one (dozens of
+/// tiny moves to the surface per curve: rough walls, long jobs). A branch goes when the cone at its junction already
+/// carves all of it to within `tol` at the surface (sharp corners keep theirs). `cap_r` = the surface radius of the
+/// cone at the flat depth (infinite without one).
+fn prune_spurs(mut skel: Vec<Vec<SkelPt>>, cap_r: f64, tol: f64) -> Vec<Vec<SkelPt>> {
+    let e = |r: f64| r.min(cap_r);
+    for _ in 0..4 {
+        let mut deg: HashMap<Key, usize> = HashMap::new();
+        for ch in &skel {
+            *deg.entry(key(ch[0].p)).or_default() += 1;
+            *deg.entry(key(ch[ch.len() - 1].p)).or_default() += 1;
+        }
+        let before = skel.len();
+        skel.retain(|ch| {
+            let (a, b) = (deg[&key(ch[0].p)], deg[&key(ch[ch.len() - 1].p)]);
+            let j = match (a, b) {
+                (1, n) if n >= 3 => ch[ch.len() - 1],
+                (n, 1) if n >= 3 => ch[0],
+                _ => return true,
+            };
+            ch.iter().any(|q| dist(q.p, j.p) + e(q.r) - e(j.r) > tol)
+        });
+        if skel.len() == before {
+            break;
+        }
+    }
+    skel
+}
+
+/// The parts of the skeleton chains where r <= max_r, cut at the crossing points.
+fn trim_skeleton(skel: &[Vec<SkelPt>], max_r: f64) -> Vec<Vec<SkelPt>> {
+    let mut out = Vec::new();
+    for ch in skel {
+        let mut run: Vec<SkelPt> = Vec::new();
+        for (i, &q) in ch.iter().enumerate() {
+            let inside = q.r <= max_r;
+            if i > 0 {
+                let a = ch[i - 1];
+                if (a.r <= max_r) != inside {
+                    let t = (max_r - a.r) / (q.r - a.r);
+                    run.push(SkelPt { p: lerp(a.p, q.p, t), r: max_r });
+                    if !inside {
+                        if run.len() >= 2 {
+                            out.push(std::mem::take(&mut run));
+                        }
+                        run.clear();
+                    }
+                }
+            }
+            if inside {
+                run.push(q);
+            }
+        }
+        if run.len() >= 2 {
+            out.push(run);
+        }
+    }
+    out
+}
+
 type Key = (i64, i64);
 fn key(p: Pt) -> Key {
     ((p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64)
@@ -1906,7 +1967,9 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
 
     let mut levels: Vec<Level> = Vec::new(); // floor-clearing rings when the carve hits the flat depth
     // 0.001 in: well under the cut tolerance, far fewer sites
-    let skeleton = medial_axis(&simplify_paths(&region, 0.001, true));
+    let mut skeleton = medial_axis(&simplify_paths(&region, 0.001, true));
+    let cap_r = if op.flat_depth > 0.0 { (max_depth - start) * tan_half } else { f64::INFINITY };
+    skeleton = prune_spurs(skeleton, cap_r, 0.002);
     if skeleton.is_empty() {
         res.warnings.push(format!("{}: nothing to carve", op.name));
         return res;
@@ -1979,6 +2042,15 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
                 }
             }
         }
+    }
+
+    if !clearance.moves.is_empty() {
+        // ticket #344: the end mill already cleared the floor, so the V-bit only follows the skeleton where the floor is
+        // too narrow for the end mill (r within s0 + its radius); walking the whole skeleton at the flat depth ran
+        // down every letter's middle and out to each corner, over wood that was gone, and roughed up the walls
+        let s0 = (max_depth - start) * tan_half;
+        let keep = s0 + clear_tool.map_or(0.0, |c| c.diameter / 2.0);
+        skeleton = trim_skeleton(&skeleton, keep);
     }
 
     let mut preclear = Toolpath::default(); // start depth > 0: remove the material above the carving first

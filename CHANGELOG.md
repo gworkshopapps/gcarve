@@ -2,6 +2,16 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.64 (2026-12-13)
+
+New
+- Profile, Pocket and Drill toolpaths have a Bottom button next to Cut depth: the depth becomes the board's thickness and follows the board when its thickness changes.
+- Machines: Sienci AltMill ATC (2x4, 4x4, 4x8) and Onefinity Elite with the Easy ATC by RapidChange (Gen 2 Redline and Gen 1 Masso, every size). They write one G-code file with a tool change before each bit.
+
+Fixes
+- V-carving: on curved outlines the V-bit no longer makes a short trip out to the edge and back at nearly every point of the curve. Walls come out smoother and jobs are shorter (a third less V-bit cutting on a sign with scrollwork).
+- V-carving with a flat depth and a clearing end mill: the V-bit no longer runs through floor the end mill already cleared.
+
 ## 0.1.63 (2026-12-12)
 
 New

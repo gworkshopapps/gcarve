@@ -397,6 +397,10 @@ fn vcarve() {
     }
     for mv in linear(&rc.paths[0]) {
         assert!(mv.z.unwrap() >= -0.1 - 1e-9);
+        // ticket #344: the V-bit stays out of the floor the end mill cleared (it ran the whole skeleton through it)
+        let (x, y, _) = xyz(mv);
+        let d = x.min(2.0 - x).min(y).min(2.0 - y);
+        assert!(d <= 0.1 + em.diameter / 2.0 + 1e-6, "V-bit at {x},{y} is {d} in from the wall");
     }
     let jobs2 = build_jobs(&[vcl], &default_tools(), &[rc.paths], &m, "t");
     assert!(jobs2.len() == 2 && jobs2[0].tool == vb.name && jobs2[1].tool == em.name); // one file per tool

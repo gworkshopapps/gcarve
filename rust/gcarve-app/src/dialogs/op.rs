@@ -474,7 +474,13 @@ impl OpDialog {
                     let depth_first = !fixed && !v_like && !is_relief && !is_chamfer && !is_prism && !matches!(k, OpType::Photo | OpType::Texture);
                     if depth_first {
                         ui.label(unit_label(i18n::t("Cut depth"), doc));
-                        self.f.ui(ui, "depth", doc);
+                        ui.horizontal(|ui| {
+                            self.f.ui(ui, "depth", doc);
+                            // ticket #345 (Carbide Create's "use bottom"): bound to the board, so it follows a thickness change
+                            if ui.button(i18n::t("Bottom")).tip(i18n::t("Cut down to the bottom of the board (its thickness). Follows the board when its thickness changes.")).clicked() {
+                                self.f.map.insert("depth".into(), "thickness".into());
+                            }
+                        });
                         ui.end_row();
                         if !is_drill {
                             ui.label(unit_label(if is_bore { i18n::t("Depth per revolution") } else { i18n::t("Pass depth") }, doc));

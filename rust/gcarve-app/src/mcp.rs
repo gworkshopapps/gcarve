@@ -869,7 +869,11 @@ pub fn settings_ui(st: &mut State, ctx: &eframe::egui::Context) {
 
 /// Setup text shown in Help › AI Assistants: the two ways in, and a config block most clients take
 pub fn setup_json() -> String {
+    // the web build has no softgl (desktop only): 0.1.63's web build stopped here and the web app stayed at 0.1.62
+    #[cfg(not(target_arch = "wasm32"))]
     let exe = gcarve_ui::softgl::installed().map(|p| p.display().to_string()).unwrap_or_else(|| "gcarve".into());
+    #[cfg(target_arch = "wasm32")]
+    let exe = "gcarve".to_string();
     serde_json::to_string_pretty(&json!({"mcpServers": {"gcarve": {"command": exe, "args": ["--mcp"]}}})).unwrap_or_default()
 }
 
