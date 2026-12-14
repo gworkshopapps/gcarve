@@ -77,3 +77,25 @@ pub fn relaunch() -> bool {
 pub fn relaunch() -> bool {
     false
 }
+
+/// Windows: a start that never drew its first frame (the graphics driver crashed or hung inside OpenGL, so nothing
+/// was shown, not even a message: inbox #302, AMD E1 APU) leaves the `starting` mark; the start after it, and every
+/// start from then on (`software-gl`), goes straight to the software renderer. true = start the software copy now.
+pub fn hung_before() -> bool {
+    if !cfg!(windows) || is_copy() {
+        return false;
+    }
+    let st = crate::store::load("software-gl").is_some() || crate::store::load("starting").is_some();
+    if st {
+        crate::store::save("software-gl", "the graphics driver never drew a frame");
+    }
+    crate::store::save("starting", "1");
+    st
+}
+
+/// The first frame was drawn: this driver works (see `hung_before`).
+pub fn drew() {
+    if cfg!(windows) {
+        crate::store::remove("starting");
+    }
+}

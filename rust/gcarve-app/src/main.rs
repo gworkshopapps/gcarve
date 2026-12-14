@@ -114,6 +114,10 @@ fn main() -> eframe::Result {
         gcarve_ui::help::start_failed(&e);
         std::process::exit(1);
     }
+    // the graphics driver crashed or hung silently last time (#302): straight to the software renderer
+    if gcarve_ui::softgl::hung_before() && gcarve_ui::softgl::relaunch() {
+        return Ok(());
+    }
     let r = eframe::run_native(i18n::t("GCarve"), options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     // inbox #252: a PC whose graphics driver can't give a window made the program do nothing at all
     if let Err(e) = &r {

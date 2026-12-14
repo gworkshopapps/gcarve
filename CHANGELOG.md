@@ -2,6 +2,11 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.65 (2026-12-14)
+
+Fixes
+- Windows: on some older PCs the graphics driver froze or closed GCarve before its window appeared, with no message at all. GCarve now notices a start that never showed its window, and from the next start on it uses the software renderer it brings along, so it opens on those PCs.
+
 ## 0.1.64 (2026-12-13)
 
 New

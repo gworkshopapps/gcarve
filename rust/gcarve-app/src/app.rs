@@ -1521,6 +1521,9 @@ impl eframe::App for App {
         crate::units::take_suggest_keys(ui.ctx()); // before any text box sees Tab / ↓ / ↑ (variable suggestions)
         let ctx = ui.ctx().clone();
         self.frame += 1;
+        if self.frame == 3 {
+            gcarve_ui::softgl::drew(); // two frames have been painted (ui runs before each paint)
+        }
         self.canvas.bottom_inset = if self.mode == Mode::Simulate { 56.0 } else { 0.0 };
         if crate::mouse::take_prefs_request() {
             self.cam.prefs_open = true; // the 3D view's Mouse menu › Fine-tune…
