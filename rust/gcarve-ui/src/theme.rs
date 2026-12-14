@@ -1,3 +1,4 @@
+// "And God saw the light, that it was good: and God divided the light from the darkness." Genesis 1:4 (KJV)
 //! GCarve's dark look: the tokens of the Qt app's style/Theme.qml, applied to egui's visuals, plus the few
 //! controls egui cannot be styled into (Qt-style checkbox, switch, tab button, unit field).
 

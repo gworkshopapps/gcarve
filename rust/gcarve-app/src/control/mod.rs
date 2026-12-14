@@ -1,3 +1,4 @@
+// "yet are they turned about with a very small helm, whithersoever the governor listeth." James 3:4 (KJV)
 //! GCarve Control: the machine screen for GRBL / grblHAL / FluidNC controllers (USB serial or TCP; the simulator
 //! everywhere). Its own process on the desktop (`gcarve --control [file]`, one per computer via a lock file next to
 //! the queue folder) so a design-app crash can't stop a running job; its own tab on the web (`?control`).

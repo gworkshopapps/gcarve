@@ -1,3 +1,4 @@
+// "so he shall open, and none shall shut; and he shall shut, and none shall open." Isaiah 22:22 (KJV)
 //! Keyboard shortcuts the user can change (app standard §9), shared by GCarve, GBurn and GSketch.
 //!
 //! The app hands over its commands once (`set_commands`: id, name, menu group, default key written Mac-style, "⇧⌘Z",

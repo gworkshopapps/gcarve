@@ -1,3 +1,4 @@
+// "And he carved all the walls of the house round about with carved figures of cherubims and palm trees and open flowers, within and without." 1 Kings 6:29 (KJV)
 //! 3D reliefs (C++ `core/relief.*`): a height-field carved into the board (top at the surface, base `depth` below),
 //! loaded from STL, placed at x,y with size w,h. 3D toolpaths (raster finishing, layered roughing) are generated from
 //! the field with the tool's shape (ball, flat or V) so the cutter never gouges the model.

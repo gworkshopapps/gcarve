@@ -1,3 +1,4 @@
+// "A false balance is abomination to the LORD: but a just weight is his delight." Proverbs 11:1 (KJV)
 //! Feeds & speeds advisor (C++ `core/feeds.*`): chip-load tables per material class -> suggested feed/rpm/pass
 //! depth, and a risk assessment ("meter") of the values a user typed. Inches, in/min. Tables follow published
 //! router-bit chip loads (Onsrud/Amana style) for 2-flute spiral bits in common CNC materials; starting points, not gospel.

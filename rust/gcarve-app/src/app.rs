@@ -704,6 +704,7 @@ impl App {
                 }
             },
             Loaded::Model => self.import_stl(&name, &bytes),
+            Loaded::Font(f) => self.message = crate::text::font_added(&f),
             Loaded::Gcode(text) => {
                 if self.name == i18n::t("Untitled") {
                     self.name = name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(name.clone());
@@ -1521,6 +1522,7 @@ impl eframe::App for App {
         crate::units::take_suggest_keys(ui.ctx()); // before any text box sees Tab / ↓ / ↑ (variable suggestions)
         let ctx = ui.ctx().clone();
         self.frame += 1;
+        #[cfg(not(target_arch = "wasm32"))]
         if self.frame == 3 {
             gcarve_ui::softgl::drew(); // two frames have been painted (ui runs before each paint)
         }

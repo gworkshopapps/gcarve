@@ -1,3 +1,4 @@
+// "every man heard them speak in his own language." Acts 2:6 (KJV)
 //! Language packs for the UI text. `t("Open GCarve")` gives the string in the chosen language, or the English when the
 //! pack has no entry (so a new string shows up in English until it is translated: nothing breaks). Packs are
 //! `lang/<code>.json` ({English: translated}) embedded at build time; `set(code)` loads one, the choice is kept in the

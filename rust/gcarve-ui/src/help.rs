@@ -1,3 +1,4 @@
+// "Behold, I will do a new thing; now it shall spring forth; shall ye not know it?" Isaiah 43:19 (KJV)
 //! Help ▸ Report a Bug / Request a Change / Check for Updates, shared by GCarve and GSketch. The app calls `init` once
 //! (its GitHub repo for releases, its version); a newer release is announced (status + menu) and "Install update" downloads
 //! this computer's file and opens it, falling back to the download page in the browser when that fails.

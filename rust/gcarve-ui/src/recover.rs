@@ -1,3 +1,4 @@
+// "And I will restore to you the years that the locust hath eaten" Joel 2:25 (KJV)
 //! Never lose work to a refresh or a crash. Web: `set_dirty` sets window.<app>Dirty (gcarveDirty, gsketchDirty) (index.html's beforeunload
 //! prompt reads it). Both: a recovery copy of the project goes to browser storage / the config folder 3 s after the
 //! last change, offered back at the next start; a normal quit (`App::on_exit`) or a save removes it.

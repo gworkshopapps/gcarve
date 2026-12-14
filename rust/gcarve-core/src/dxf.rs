@@ -1,3 +1,4 @@
+// "Write the vision, and make it plain upon tables, that he may run that readeth it." Habakkuk 2:2 (KJV)
 //! ASCII DXF importer (C++ core/dxf.cpp): LINE, ARC, CIRCLE, LWPOLYLINE, POLYLINE/VERTEX (with bulges); Rust only on
 //! top of the C++ list: ELLIPSE (also arcs of one), SPLINE (B-spline / NURBS from knots + control points, else the fit
 //! points) and INSERT of BLOCKS (offset, scale, rotation, nested). Loose segments are joined. Skipped (reported in the

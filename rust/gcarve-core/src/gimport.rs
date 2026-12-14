@@ -1,3 +1,4 @@
+// "if thou canst read the writing, and make known to me the interpretation thereof" Daniel 5:16 (KJV)
 //! G-code import: reads a finished program (VCarve WinCNC, GRBL, Fusion, Mach3, LinuxCNC ...) back into the document.
 //! The file is split at every tool change; each section becomes one `OpType::Imported` toolpath that replays the
 //! file's own moves (simulate, safety-check, re-post for another machine) and its cut centrelines come in as vectors.

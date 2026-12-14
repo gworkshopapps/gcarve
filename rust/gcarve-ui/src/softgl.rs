@@ -1,3 +1,4 @@
+// "For thou wilt light my candle: the LORD my God will enlighten my darkness." Psalms 18:28 (KJV)
 //! Windows: no usable OpenGL 2 (a PC or VM without a graphics driver, Remote Desktop, an old driver): start again on
 //! the Mesa software renderer shipped in the package's `software\` folder. glutin links wgl* to opengl32.dll at load,
 //! so Mesa's must sit beside the exe; beside the installed exe it would replace a GPU's own OpenGL, so the exe and

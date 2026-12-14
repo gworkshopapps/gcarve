@@ -1,3 +1,4 @@
+// "But Mary kept all these things, and pondered them in her heart." Luke 2:19 (KJV)
 //! Small persisted key -> text store for the bit library, user posts and preferences: a file per key in the GCarve
 //! config folder on the desktop (same folder as the account token in cloud.rs), browser localStorage on the web.
 //! The folder / key prefix is the app's name (`set_app`, default "GCarve").

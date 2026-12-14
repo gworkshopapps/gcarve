@@ -202,7 +202,7 @@ impl Dialogs {
                 "template" => templates::import_file(&name, &bytes, host),
                 "font" => {
                     *host.message = match crate::text::add_font(bytes) {
-                        Ok(f) => i18n::tf("Added the font \"{f}\": it is kept on this device, and the text dialog uses it now.", &[("f", &f)]),
+                        Ok(f) => crate::text::font_added(&f),
                         Err(e) => {
                             host.cloud.report("font", &crate::files::scrub(&e, &name));
                             format!("{name}: {e}")

@@ -17,6 +17,8 @@ mod macmenu;
 mod bitbrowser;
 mod boxview;
 mod canvas;
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
 mod catalog;
 mod control;
 mod cutlist; // GCarve Control (machine screen): `gcarve --control [file]`, `?control` on the web
@@ -59,6 +61,10 @@ mod ui_e2e;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // `gcarve check | export | convert | info | posts | mcp …`: the command line, no window (cli.rs)
+    if let Some(code) = cli::run(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         mcp::stdio_bridge();
         return Ok(());

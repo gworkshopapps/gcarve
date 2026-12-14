@@ -1,3 +1,4 @@
+// "Behold, I have created the smith that bloweth the coals in the fire, and that bringeth forth an instrument for his work" Isaiah 54:16 (KJV)
 //! Plasma cutting (plan: docs/PLASMA-PLAN-2026-10.md). A plasma torch is a tool (`ToolType::Plasma`): its diameter
 //! is the kerf, its feed the cut speed, plus pierce height, pierce delay and cut height. A Profile with it is one
 //! pass at cut height with a lead-in in the waste, and its G-code is written here, not by the router templates.

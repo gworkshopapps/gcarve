@@ -2,6 +2,14 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.66 (2026-12-14)
+
+New
+- Command line: the gcarve program now also works without its window, for scripts and batch jobs. gcarve info, check, export (G-code with the project's post or --post; refuses when the safety check finds something unless --anyway), convert (any file GCarve reads to SVG, DXF, DWG or a .tlp project), posts, and mcp (connects an AI assistant to the open window). Every command takes --json and --help. On a Mac it is GCarve.app/Contents/MacOS/gcarve. Help › How Do I…? has the details.
+
+Fixes
+- A font file (.ttf, .otf) opened with File › Open or dropped on the window is now added as a font, the same as Add a font file… in the Text tool, instead of "GCarve can't open .ttf files".
+
 ## 0.1.65 (2026-12-14)
 
 Fixes

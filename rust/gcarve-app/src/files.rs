@@ -1,3 +1,4 @@
+// "A time to get, and a time to lose; a time to keep, and a time to cast away" Ecclesiastes 3:6 (KJV)
 //! Opening files: the picker (native dialog or the browser's file input) and drag-and-drop, both delivering
 //! (name, bytes); load() turns them into the document (.tlp = project, .svg / .dxf = import into the current one).
 
@@ -440,7 +441,7 @@ pub const GCODE_EXTS: &[&str] = &["tap", "nc", "gcode", "ngc", "cnc"];
 pub const VECTOR_EXTS: &[&str] = &["svg", "dxf", "dwg", "pdf", "ai", "eps", "plt", "hpgl"];
 /// what Import takes (everything Open does but whole projects), and Open
 pub const IMPORT_EXTS: &[&str] = &["svg", "dxf", "dwg", "pdf", "ai", "eps", "plt", "hpgl", "lbrn2", "gsk", "stl", "3mf", "obj", "step", "stp", "tap", "nc", "gcode", "ngc", "cnc", "png", "jpg", "jpeg", "webp", "tif", "tiff", "csv"];
-pub const OPEN_EXTS: &[&str] = &["tlp", "tlpt", "crv", "c2d", "csv", "svg", "dxf", "dwg", "pdf", "ai", "eps", "plt", "hpgl", "lbrn2", "gsk", "stl", "3mf", "obj", "step", "stp", "tap", "nc", "gcode", "ngc", "cnc", "png", "jpg", "jpeg", "webp", "tif", "tiff", "txt"];
+pub const OPEN_EXTS: &[&str] = &["tlp", "tlpt", "crv", "c2d", "csv", "svg", "dxf", "dwg", "pdf", "ai", "eps", "plt", "hpgl", "lbrn2", "gsk", "stl", "3mf", "obj", "step", "stp", "tap", "nc", "gcode", "ngc", "cnc", "png", "jpg", "jpeg", "webp", "tif", "tiff", "txt", "ttf", "otf"];
 /// Pictures File ▸ Open / Import send to Trace Image (dialogs/trace.rs).
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff"];
 
@@ -454,6 +455,8 @@ pub enum Loaded {
     Imported(usize, String), // shapes added, note
     /// a drawing file that holds a 3D model instead (DXF / DWG of 3D faces): the app imports it as a 3D model
     Model,
+    /// a font file (.ttf / .otf): added to this device's fonts (`text::add_font`); the family name
+    Font(String),
     Error(String),
 }
 
@@ -778,6 +781,11 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
         "txt" if gcode_like(&text) => Loaded::Gcode(text.into_owned()),
         "txt" => Loaded::Error(crate::i18n::t("This text file isn't G-code. GCarve opens G-code saved as .txt, and cut lists as .csv (name, width, height, count).").into()),
         e if IMAGE_EXTS.contains(&e) => Loaded::Image,
+        // a font opened or dropped like a drawing (error log 2026-12-14: twelve tries in a row): it becomes a font
+        "ttf" | "otf" | "ttc" => match crate::text::add_font(bytes.to_vec()) {
+            Ok(f) => Loaded::Font(f),
+            Err(e) => Loaded::Error(format!("{name}: {e}")),
+        },
         "step" | "stp" | "sldprt" | "sldasm" | "iges" | "igs" | "f3d" | "ipt" | "3dm" => Loaded::Error(format!(
             "GCarve can't read .{ext} (3D CAD) files. In your CAD program export the outline you want to cut as DXF, DWG or SVG (or the shape as STL) and open that."
         )),
@@ -1137,6 +1145,14 @@ mod picture_svg_tests {
 mod error_log_2026_12_tests {
     use super::{load, model_tris, Loaded};
     use gcarve_core::document::Document;
+
+    /// a font opened like a drawing (error log 2026-12-14) becomes a font; a damaged one says so with its name
+    #[test]
+    fn an_opened_font_file_is_added_as_a_font() {
+        let ttf = include_bytes!("../../gcarve-ui/assets/LiberationSans-Bold.ttf");
+        assert!(matches!(load(&mut Document::default(), "Sign.TTF", ttf), Loaded::Font(f) if f == "Liberation Sans"));
+        assert!(matches!(load(&mut Document::default(), "bad.otf", b"not a font"), Loaded::Error(e) if e.starts_with("bad.otf: ")));
+    }
 
     /// an SVG saved as UTF-16 (byte-order mark or not) reads like its UTF-8 twin; it used to be "Nothing to import"
     #[test]

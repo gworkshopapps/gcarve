@@ -1,3 +1,4 @@
+// "But lay up for yourselves treasures in heaven, where neither moth nor rust doth corrupt, and where thieves do not break through nor steal" Matthew 6:20 (KJV)
 //! Account + cloud documents (gcarve server/ at <base>/api; one account for GCarve and GSketch), desktop and web from
 //! one client (ehttp). Each app keeps its own document list (`Cloud::docs`: GCarve "projects", GSketch "sketches").
 //! Web: same origin, the browser sends the HttpOnly session cookie. Desktop: bearer token from a "desktop" login,

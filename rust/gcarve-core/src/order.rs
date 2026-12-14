@@ -1,3 +1,4 @@
+// "Let all things be done decently and in order." 1 Corinthians 14:40 (KJV)
 //! Toolpath travel order and machine-time estimate (C++ `core/order.*`). A toolpath is a sequence of "segments": each
 //! starts with a rapid travel and ends when the cutter lifts. Segments whose footprints overlap (depth passes of one
 //! shape) stay in order as a block; blocks are reordered to shorten the rapid travel (nearest neighbour + or-opt).

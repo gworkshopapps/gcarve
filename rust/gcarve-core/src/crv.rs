@@ -1,3 +1,4 @@
+// "other men laboured, and ye are entered into their labours." John 4:38 (KJV)
 //! VCarve project (.crv) import, Rust only. Worked out from the files themselves (VCarve Pro 12.0–12.5): a .crv is
 //! an OLE compound file whose streams are MFC CArchive data.
 //! - `VectorData/MaterialSize`: u32 version, 2 bytes (the second 1 = inches), then the board box min x, y, z and

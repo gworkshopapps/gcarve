@@ -1,3 +1,4 @@
+// "Every valley shall be exalted, and every mountain and hill shall be made low: and the crooked shall be made straight, and the rough places plain" Isaiah 40:4 (KJV)
 //! Vector editing operations (C++ core/vecops.*, VCarve "Edit Vectors"): booleans, offset, joining, polygons/stars,
 //! dogbones, box nesting.
 

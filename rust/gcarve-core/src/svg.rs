@@ -1,3 +1,4 @@
+// "Behold, I have graven thee upon the palms of my hands; thy walls are continually before me." Isaiah 49:16 (KJV)
 //! SVG geometry importer (C++ core/svg.cpp + core/import.h): path/rect/circle/ellipse/line/polyline/polygon, nested
 //! transforms, units. Not a full XML parser: it scans tags, which is enough for geometry from Illustrator/Inkscape/
 //! Affinity/Fusion.

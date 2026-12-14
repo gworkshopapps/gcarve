@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod cloud;
+pub mod cli;
 pub mod color;
 pub mod fonts;
 pub mod glyphs;

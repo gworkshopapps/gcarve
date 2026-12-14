@@ -1,3 +1,4 @@
+// "That good thing which was committed unto thee keep by the Holy Ghost which dwelleth in us." 2 Timothy 1:14 (KJV)
 //! GCarve project files (.tlp JSON, C++ app/project.cpp) and the clipboard format. Everything in Document except
 //! undo history. Output matches Qt's QJsonDocument byte for byte (sorted keys, 4-space indent, Qt number format), so
 //! files round-trip between the C++ and Rust apps without diffs. No file I/O: strings in, strings out.

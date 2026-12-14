@@ -1,3 +1,4 @@
+// "Two are better than one; because they have a good reward for their labour." Ecclesiastes 4:9 (KJV)
 //! AI assistants use GCarve through MCP (Model Context Protocol, an open standard: ChatGPT, Gemini CLI,
 //! Cursor, VS Code, LM Studio … all speak it). Help › AI Assistants turns it on (off by default, store `mcp-on`):
 //! the desktop app then answers MCP's Streamable HTTP transport on http://127.0.0.1:47110/mcp (plain JSON answers,
@@ -615,7 +616,7 @@ fn summary(c: &Canvas, limit: usize, layer: Option<&str>) -> Value {
     })
 }
 
-fn check(doc: &gcarve_core::document::Document) -> Value {
+pub fn check(doc: &gcarve_core::document::Document) -> Value {
     let gen = pipeline::regenerate(doc);
     let eff: Vec<_> = doc.ops.iter().map(|o| if o.tool >= 0 && (o.tool as usize) < doc.tools.len() { pipeline::tool_for_cut(doc, o.tool as usize) } else { Default::default() }).collect();
     // the issue checks look bits up by their number in the library, not by toolpath

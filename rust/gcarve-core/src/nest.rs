@@ -1,3 +1,4 @@
+// "From whom the whole body fitly joined together and compacted by that which every joint supplieth" Ephesians 4:16 (KJV)
 //! True-shape nesting (C++ core/nest.*): bottom-left placement using no-fit polygons (Clipper2 Minkowski sums).
 
 use std::f64::consts::PI;

@@ -50,6 +50,11 @@ fn unzip_font(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 /// Register a .ttf / .otf and keep it for next time; returns its family name.
+/// What the status bar says once a font was added (the Text tool's "Add a font file…" and File › Open / drop).
+pub fn font_added(family: &str) -> String {
+    i18n::tf("Added the font \"{f}\": it is kept on this device, and the text dialog uses it now.", &[("f", &family)])
+}
+
 pub fn add_font(bytes: Vec<u8>) -> Result<String, String> {
     let bytes = unzip_font(bytes)?;
     if bytes.len() > 3 << 20 {
