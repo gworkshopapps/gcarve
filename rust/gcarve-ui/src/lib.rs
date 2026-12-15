@@ -11,6 +11,8 @@ pub mod guide;
 pub mod help;
 pub mod i18n;
 pub mod keymap;
+#[cfg(target_os = "macos")]
+pub mod macopen;
 pub mod icons;
 pub mod nav;
 pub mod palette;

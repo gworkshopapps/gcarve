@@ -3114,5 +3114,8 @@
 "Toolpaths › Send to GCarve Control (desktop) sends the whole job as one file. GCarve Control stops at each bit change with the spindle off and says which bit to put in: change it, touch off Z again (Probe Z, or zero Z by hand), then Continue.": "툴패스 › GCarve Control로 보내기(데스크톱)는 작업 전체를 파일 하나로 보냅니다. GCarve Control은 비트를 바꿀 때마다 스핀들을 끈 채 멈추고 어떤 비트를 넣을지 알려 줍니다. 비트를 바꾸고 Z 원점을 다시 터치한 다음(Z 프로빙, 또는 Z 원점을 손으로 설정) 계속을 누르세요.",
 "Cut down to the bottom of the board (its thickness). Follows the board when its thickness changes.": "판재의 바닥(두께)까지 가공합니다. 판재 두께가 바뀌면 따라서 바뀝니다.",
 "{name}: {size}, fitted to the board": "{name}: {size}, 판재에 맞춤",
-"Tick \"Ghost run of each file too\" in the Export dialog: next to each real file you get a _GHOST copy with the spindle off and every move raised above the board. Run the ghost first and watch; then run the real file. (Toolpaths › Export Air-Cut Test… is the same raised run with the spindle on.)": "내보내기 대화 상자에서 “각 파일의 고스트 실행도”를 체크하세요. 실제 파일마다 스핀들이 꺼지고 모든 동작이 판재 위로 올라간 _GHOST 사본이 함께 만들어집니다. 고스트를 먼저 실행해 지켜본 다음 실제 파일을 실행하세요. (툴패스 › 공중 가공 테스트 내보내기…는 스핀들이 켜진 같은 상승 실행입니다.)"
+"Tick \"Ghost run of each file too\" in the Export dialog: next to each real file you get a _GHOST copy with the spindle off and every move raised above the board. Run the ghost first and watch; then run the real file. (Toolpaths › Export Air-Cut Test… is the same raised run with the spindle on.)": "내보내기 대화 상자에서 “각 파일의 고스트 실행도”를 체크하세요. 실제 파일마다 스핀들이 꺼지고 모든 동작이 판재 위로 올라간 _GHOST 사본이 함께 만들어집니다. 고스트를 먼저 실행해 지켜본 다음 실제 파일을 실행하세요. (툴패스 › 공중 가공 테스트 내보내기…는 스핀들이 켜진 같은 상승 실행입니다.)",
+"Can't read “{text}”. Fix the outlined box, then try again.": "“{text}”을(를) 읽을 수 없습니다. 표시된 칸을 고친 뒤 다시 시도하세요.",
+"optional, so we can answer": "선택 사항, 답변을 위해",
+"Sent (#{id}). Thanks!": "보냈습니다 (#{id}). 감사합니다!"
 }

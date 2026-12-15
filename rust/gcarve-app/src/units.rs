@@ -195,6 +195,9 @@ pub fn num_field(ui: &mut egui::Ui, id: &str, buf: &mut String, doc: &Document, 
             st.store(ui.ctx(), r.id);
         }
         let value = if length { parse(doc, buf) } else { buf.trim().parse::<f64>().map_err(|e| e.to_string()) };
+        if value.is_err() && !buf.trim().is_empty() {
+            crate::widgets::flag_bad_field(ui, &r, buf);
+        }
         let r = match &value {
             Ok(v) if length => r.tip(format!("= {}", fmt(doc, *v))),
             Err(e) if !buf.trim().is_empty() => r.tip(egui::RichText::new(e).color(crate::theme::orange())),

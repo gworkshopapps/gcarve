@@ -369,7 +369,12 @@ impl ReliefDialog {
                 r.mirror = m;
             }
             let r = r.clone();
+            // a box holding text that can't be read keeps it (outlined) when the others are refilled
+            let unread: Vec<(String, String)> = ["x", "y", "w", "h", "depth", "lift"].iter().filter(|k| !self.f.text(k).trim().is_empty() && !self.f.get(k, doc).is_finite()).map(|k| (k.to_string(), self.f.text(k).to_string())).collect();
             self.fill(doc, &r);
+            for (k, t) in unread {
+                self.f.map.insert(k, t);
+            }
             host.canvas.touch();
         }
         if let (Some(_), None, true) = (turn, shape, have) {

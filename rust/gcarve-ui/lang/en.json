@@ -3114,5 +3114,8 @@
 "Dark": "",
 "Light": "",
 "Match the system": "",
-"no document": ""
+"no document": "",
+"Can't read “{text}”. Fix the outlined box, then try again.": "",
+"optional, so we can answer": "",
+"Sent (#{id}). Thanks!": ""
 }

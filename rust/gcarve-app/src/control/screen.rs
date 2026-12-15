@@ -591,16 +591,18 @@ impl ControlApp {
             egui::Grid::new("surfacing").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                 for (i, (label, unit)) in [(i18n::t("Width (X)"), "in"), (i18n::t("Length (Y)"), "in"), (i18n::t("Bit diameter"), "in"), (i18n::t("Stepover"), "%"), (i18n::t("Depth per pass"), "in"), (i18n::t("Passes"), ""), (i18n::t("Feed"), "in/min"), (i18n::t("Spindle"), "rpm")].into_iter().enumerate() {
                     ui.label(label);
-                    theme::unit_field(ui, &mut buf[i], unit, 120.0);
+                    crate::widgets::unit_number(ui, &mut buf[i], unit, 120.0, |t| num(t).is_some());
                     ui.end_row();
                 }
             });
             (ok, close) = crate::widgets::ok_cancel(ui);
         });
         if ok {
+            // every box is needed: an empty spindle box was "M3 S0" (cutting with the spindle off), an empty
+            // stepover the smallest one
             let v: Vec<f64> = buf.iter().map(|s| num(s).unwrap_or(0.0)).collect();
-            if v[0] <= 0.0 || v[1] <= 0.0 || v[2] <= 0.0 || v[4] <= 0.0 || v[6] <= 0.0 {
-                self.link.last_error = i18n::t("Surfacing: width, length, bit, depth and feed must be above zero").into();
+            if v[0] <= 0.0 || v[1] <= 0.0 || v[2] <= 0.0 || v[3] <= 0.0 || v[4] <= 0.0 || v[6] <= 0.0 || v[7] <= 0.0 {
+                self.link.last_error = i18n::t("Surfacing: width, length, bit, stepover, depth, feed and spindle speed must be above zero").into();
             } else {
                 let g = gcarve_core::grbl::surfacing_program(v[0], v[1], v[2], v[3] / 100.0, v[4], v[5].max(1.0) as u32, v[6], v[7]);
                 self.link.load_program(i18n::t("Spoilboard surfacing.nc"), &g);
@@ -634,7 +636,7 @@ impl ControlApp {
                         ui.end_row();
                     }
                     ui.label(label);
-                    theme::unit_field(ui, &mut buf[i], unit, 120.0);
+                    crate::widgets::unit_number(ui, &mut buf[i], unit, 120.0, |t| num(t).is_some());
                     ui.end_row();
                 }
             });
@@ -694,7 +696,7 @@ impl ControlApp {
                 wrap(ui, RichText::new(i18n::t("The spindle will start and the machine will move. Bit in, Z zero set, material held down, hands and tools clear of the machine.")));
                 ui.horizontal(|ui| {
                     theme::checkbox(ui, &mut d.from_on, i18n::t("Start from line"));
-                    ui.add_enabled(d.from_on, crate::widgets::field(&mut d.from).desired_width(90.0));
+                    ui.add_enabled_ui(d.from_on, |ui| crate::widgets::number_field(ui, &mut d.from, 90.0, "", |t| t.parse::<usize>().is_ok_and(|n| n >= 1 && n <= lines)));
                     dim(ui, format!("of {lines}"));
                 });
                 if d.from_on {
@@ -705,8 +707,10 @@ impl ControlApp {
             ui.add_space(20.0);
             crate::widgets::right(ui, 84.0 * 2.0 + 8.0, |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.add_enabled(d.errors.is_empty() && d.ack, crate::widgets::Button::new(i18n::t("Start")).primary(true).min_width(84.0)).clicked() {
-                    go = Some(if d.from_on { num(&d.from).map_or(1, |v| v.round().max(1.0) as usize) } else { 1 });
+                // a line that can't be read never falls back to "from the start": Start waits for a real line number
+                let from = if d.from_on { d.from.trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= lines) } else { Some(1) };
+                if ui.add_enabled(d.errors.is_empty() && d.ack && from.is_some(), crate::widgets::Button::new(i18n::t("Start")).primary(true).min_width(84.0)).clicked() {
+                    go = from;
                 }
                 cancel = ui.add(crate::widgets::Button::new(i18n::t("Cancel")).min_width(84.0)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });

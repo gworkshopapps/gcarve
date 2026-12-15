@@ -590,7 +590,8 @@ fn layers(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas) {
         if r.has_focus() {
             row.data_mut(|d| d.insert_temp(id, name));
         } else {
-            if r.lost_focus() {
+            // Esc gives the edit up (it renamed too: there was no way to cancel)
+            if r.lost_focus() && !row.input(|k| k.key_pressed(egui::Key::Escape)) {
                 acts.push(Act::Rename(i, name));
             }
             row.data_mut(|d| d.remove::<String>(id));
@@ -785,18 +786,17 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
     if let Some(mut name) = sh.new_folder.take() {
         let mut keep = true;
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(i18n::t("Folder name")).desired_width(150.0));
-            r.request_focus();
-            let ok = !name.trim().is_empty();
-            if ok && (ui.small_button(i18n::t("Make")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
-                if sh.op_multi.is_empty() {
-                    sh.empty_folders.insert(name.trim().to_string());
+            match crate::widgets::name_field(ui, &mut name, i18n::t("Folder name"), 150.0) {
+                crate::widgets::NameEdit::Editing => {}
+                crate::widgets::NameEdit::Done if !name.trim().is_empty() => {
+                    if sh.op_multi.is_empty() {
+                        sh.empty_folders.insert(name.trim().to_string());
+                    } else {
+                        acts.push(TpAct::GroupMany(sh.op_multi.iter().copied().collect(), name.trim().to_string()));
+                    }
                     keep = false;
-                } else {
-                    acts.push(TpAct::GroupMany(sh.op_multi.iter().copied().collect(), name.trim().to_string()));
                 }
-            } else if ui.small_button(i18n::t("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                keep = false;
+                _ => keep = false, // given up, or left empty
             }
         });
         if keep {
@@ -928,10 +928,17 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
                     let id = ui.id().with(("rename-op-group", &f));
                     let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| f.clone());
                     ui.label(i18n::t("Rename folder"));
-                    let e = ui.text_edit_singleline(&mut name);
-                    if e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                        acts.push(TpAct::Rename(f.clone(), name.trim().into()));
-                        ui.close();
+                    match crate::widgets::name_field_in_menu(ui, &mut name, "", 160.0) {
+                        crate::widgets::NameEdit::Done if !name.trim().is_empty() => {
+                            acts.push(TpAct::Rename(f.clone(), name.trim().into()));
+                            name = f.clone();
+                            ui.close();
+                        }
+                        crate::widgets::NameEdit::Cancel => {
+                            name = f.clone();
+                            ui.close();
+                        }
+                        _ => {}
                     }
                     ui.data_mut(|d| d.insert_temp(id, name));
                     if crate::widgets::menu_item(ui, i18n::t("Remove the folder (its toolpaths stay)"), "").clicked() {
@@ -1279,11 +1286,17 @@ fn op_row(ui: &mut egui::Ui, sh: &mut Shell, doc: &gcarve_core::document::Docume
         }
         let id = ui.id().with("new-op-group");
         let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
-        let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(i18n::t("New folder…")).desired_width(160.0));
-        if r.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-            acts.push(TpAct::Group(i, name.trim().into()));
-            name.clear();
-            ui.close();
+        match crate::widgets::name_field_in_menu(ui, &mut name, i18n::t("New folder…"), 160.0) {
+            crate::widgets::NameEdit::Done if !name.trim().is_empty() => {
+                acts.push(TpAct::Group(i, name.trim().into()));
+                name.clear();
+                ui.close();
+            }
+            crate::widgets::NameEdit::Cancel => {
+                name.clear();
+                ui.close();
+            }
+            _ => {}
         }
         ui.data_mut(|d| d.insert_temp(id, name));
     });

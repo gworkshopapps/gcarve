@@ -139,7 +139,7 @@ impl ToolsDialog {
             feed_xy: self.f.rate_or("feedXY", base.feed_xy).max(0.0),
             feed_z: self.f.rate_or("feedZ", base.feed_z).max(0.0),
             rpm: self.rpm.trim().parse().unwrap_or(base.rpm),
-            flutes: self.flutes.trim().parse::<i32>().unwrap_or(2).max(1),
+            flutes: self.flutes.trim().parse::<i32>().unwrap_or(base.flutes).max(1),
             slot: self.slot.trim().parse::<i32>().unwrap_or(base.slot).max(0),
             ..base.clone()
         }
@@ -378,10 +378,10 @@ impl ToolsDialog {
                                 self.f.ui_sized(ui, "holderDia", doc, 100.0, true);
                                 ui.end_row();
                                 ui.label(i18n::t("Flutes"));
-                                ui.add(crate::widgets::field(&mut self.flutes).desired_width(60.0));
+                                crate::widgets::number_field(ui, &mut self.flutes, 60.0, "", |t| t.parse::<i32>().is_ok());
                                 ui.end_row();
                                 ui.label(if slots > 0 { i18n::tf("ATC slot (1–{slots})", &[("slots", &slots)]) } else { i18n::t("Tool changer slot").into() });
-                                ui.add(crate::widgets::field(&mut self.slot).desired_width(60.0)).on_hover_text(i18n::t("For machines with a tool changer: the pocket the bit is fetched from. 0 = manual change."));
+                                crate::widgets::number_field(ui, &mut self.slot, 60.0, "", |t| t.parse::<i32>().is_ok()).on_hover_text(i18n::t("For machines with a tool changer: the pocket the bit is fetched from. 0 = manual change."));
                                 ui.end_row();
                             });
                         });
@@ -403,7 +403,7 @@ impl ToolsDialog {
                                 self.f.ui_sized(ui, "stepdown", doc, 100.0, true);
                                 ui.end_row();
                                 ui.label(i18n::t("Spindle RPM"));
-                                ui.add(crate::widgets::field(&mut self.rpm).desired_width(100.0));
+                                crate::widgets::number_field(ui, &mut self.rpm, 100.0, "", |t| t.parse::<i32>().is_ok());
                                 ui.end_row();
                             });
                             if self.kind == ToolType::Plasma {
@@ -463,7 +463,7 @@ impl ToolsDialog {
                                     self.f.ui_sized(ui, "pStepdown", doc, 100.0, true);
                                     ui.end_row();
                                     ui.label(i18n::t("Spindle RPM"));
-                                    ui.add(crate::widgets::field(&mut self.p_rpm).desired_width(100.0));
+                                    crate::widgets::number_field(ui, &mut self.p_rpm, 100.0, "", |t| t.parse::<i32>().is_ok());
                                     ui.end_row();
                                 });
                                 ui.horizontal(|ui| {
@@ -559,8 +559,15 @@ impl ToolsDialog {
                 saved = true;
             }
             Some(Act::SavePreset) => {
-                let p = FeedPreset { material: self.p_material.trim().to_string(), feed_xy: self.f.rate_or("pFeedXY", 100.0), feed_z: self.f.rate_or("pFeedZ", 50.0), stepdown: self.f.get_or("pStepdown", doc, 0.25), rpm: self.p_rpm.trim().parse().unwrap_or(18000) };
-                if !p.material.is_empty() {
+                let p = FeedPreset { material: self.p_material.trim().to_string(), feed_xy: self.f.rate_or("pFeedXY", 100.0), feed_z: self.f.rate_or("pFeedZ", 50.0), stepdown: self.f.get_or("pStepdown", doc, 0.25), rpm: self.p_rpm.trim().parse().unwrap_or(0) };
+                // a speed or feed that can't be read is not saved as some other number (they were 18000, 100, 50
+                // and 0.25)
+                let unread = ["pFeedXY", "pFeedZ"].iter().any(|k| !self.f.raw(k).is_finite()) || !self.f.get("pStepdown", doc).is_finite();
+                if unread {
+                    *host.message = i18n::t("Preset not saved: fix the feed, plunge and pass depth boxes first.").into();
+                } else if p.rpm <= 0 {
+                    *host.message = i18n::t("Preset not saved: give the spindle speed as a whole number (RPM).").into();
+                } else if !p.material.is_empty() {
                     doc.checkpoint();
                     let t = &mut doc.tools[self.cur];
                     match t.presets.iter_mut().find(|x| x.material.eq_ignore_ascii_case(&p.material)) {

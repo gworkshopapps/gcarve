@@ -222,6 +222,8 @@ impl App {
         gcarve_ui::fonts::fetch_cjk(&cc.egui_ctx);
         crate::icons::install(&cc.egui_ctx, crate::app_icons::RAW);
         let files = Files::default();
+        #[cfg(target_os = "macos")]
+        gcarve_ui::macopen::set_waker(&cc.egui_ctx);
         #[cfg(not(target_arch = "wasm32"))]
         for arg in std::env::args().skip(1).filter(|a| !a.starts_with("--") && !cfg!(test)) {
             files.open_path(std::path::Path::new(&arg)); // gcarve project.tlp / file.svg
@@ -1889,6 +1891,11 @@ impl eframe::App for App {
         crate::catalog::prefetch(&ctx); // web: the bit & machine database comes from the site (once)
         // opening a big file (a VCarve project, a large drawing) can take seconds, in the browser especially: the
         // "Opening…" card goes on screen for one frame first, then the file is read
+        // macOS: a project double-clicked in Finder, dropped on the Dock icon or sent by "Open With"
+        #[cfg(target_os = "macos")]
+        for path in gcarve_ui::macopen::take() {
+            self.files.open_path(&path);
+        }
         self.opening.extend(self.files.poll(&ctx));
         if !self.opening.is_empty() {
             let big = self.opening.iter().any(|f| f.bytes.len() > 300_000);
@@ -2853,6 +2860,11 @@ impl App {
                 ok |= ui.add_enabled(can, crate::widgets::Button::new(go).primary(d.issues.is_empty()).min_width(84.0)).clicked();
             });
             ok |= can && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ctx.memory(|m| m.focused().is_none());
+            // a raise or tile size that can't be read must never become a file (an air cut raised 0.001 in)
+            if let Some(bad) = crate::widgets::unreadable(ui) {
+                crate::widgets::unreadable_note(ui, &bad);
+                ok = false;
+            }
         });
         if choose_post {
             self.shell.push("posts");
@@ -2905,7 +2917,8 @@ impl App {
     }
 
     fn export_raise(&self, d: &ExportDlg) -> f64 {
-        if d.air { units::get(&self.canvas.doc, &d.raise, true).unwrap_or(0.0).max(0.001) } else { 0.0 }
+        // an unreadable or empty box = the usual air-cut height, never "next to nothing"
+        if d.air { units::get(&self.canvas.doc, &d.raise, true).ok().filter(|v| *v > 0.0).unwrap_or_else(|| gcarve_core::cam::air_cut_raise(&self.canvas.doc.material)) } else { 0.0 }
     }
 
     /// Writes the files into `dir`; earlier versions move to `history/` (Qt archiveRevision on every export).

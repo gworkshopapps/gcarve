@@ -51,6 +51,11 @@ pub fn last_rate() -> f64 {
     crate::store::load("shop-rate").and_then(|t| t.trim().parse().ok()).unwrap_or(0.0)
 }
 
+/// "$1,250.50" → 1250.5; None when it is not an amount
+fn cash(t: &str) -> Option<f64> {
+    t.trim().trim_start_matches('$').replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 impl JobDialog {
     /// My machines: use / edit / share / delete, save the current one, or set one up from scratch
     fn my_machines(&mut self, ui: &mut egui::Ui, cloud: &mut crate::cloud::Cloud, post_now: &str) {
@@ -200,8 +205,7 @@ impl JobDialog {
 
     fn apply(&self, m: &mut Material, doc: &Document) {
         m.kind = self.kind.trim().to_string();
-        let cash = |t: &str| t.trim().trim_start_matches('$').replace(',', "").parse::<f64>().unwrap_or(0.0).max(0.0);
-        (m.price, m.rate) = (cash(&self.price), cash(&self.rate));
+        (m.price, m.rate) = (cash(&self.price).unwrap_or(0.0).max(0.0), cash(&self.rate).unwrap_or(0.0).max(0.0));
         m.w = self.f.get_or("w", doc, m.w).max(0.01);
         m.h = self.f.get_or("h", doc, m.h).max(0.01);
         m.t = self.f.get_or("t", doc, m.t).max(0.01);
@@ -341,10 +345,10 @@ impl JobDialog {
                 self.f.ui(ui, "spoil", doc);
                 ui.end_row();
                 ui.label(i18n::t("Board price ($)")).tip(i18n::t("What this board costs you. With a shop rate, the setup sheet and the toolpath list show the job's cost."));
-                ui.add(crate::widgets::field(&mut self.price).hint_text("0").desired_width(70.0));
+                crate::widgets::number_field(ui, &mut self.price, 70.0, "0", |t| cash(t).is_some());
                 ui.end_row();
                 ui.label(i18n::t("Shop rate ($ / hour)")).tip(i18n::t("Your charge per hour of machine time. Kept on this device for new drawings."));
-                ui.add(crate::widgets::field(&mut self.rate).hint_text("0").desired_width(70.0));
+                crate::widgets::number_field(ui, &mut self.rate, 70.0, "0", |t| cash(t).is_some());
                 ui.end_row();
             });
             });

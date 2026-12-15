@@ -55,11 +55,11 @@ impl TemplatesDialog {
                                 ui.set_width(420.0);
                                 match &mut self.renaming {
                                     Some((k, text)) if *k == i => {
-                                        let f = ui.add(crate::widgets::field(text).desired_width(300.0));
-                                        f.request_focus();
-                                        if f.lost_focus() {
-                                            rename = Some((i, text.clone()));
-                                        }
+                                        ui.horizontal(|ui| match crate::widgets::name_field(ui, text, "", 300.0) {
+                                            crate::widgets::NameEdit::Editing => {}
+                                            crate::widgets::NameEdit::Done => rename = Some((i, text.clone())),
+                                            crate::widgets::NameEdit::Cancel => rename = Some((i, String::new())), // an empty name changes nothing
+                                        });
                                     }
                                     _ => {
                                         ui.label(RichText::new(&e.t.name).family(crate::widgets::bold_family()));

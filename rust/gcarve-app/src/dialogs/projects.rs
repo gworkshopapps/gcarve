@@ -117,16 +117,17 @@ impl ProjectsDialog {
             if let Some(mut n) = self.new_folder.take() {
                 let mut keep = true;
                 ui.horizontal(|ui| {
-                    let r = ui.add(crate::widgets::field(&mut n).hint_text(i18n::t("Folder name")).desired_width(260.0));
-                    r.request_focus();
-                    let ok = !n.trim().is_empty() && !n.contains('/');
-                    if ok && (ui.button(i18n::t("Create")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
-                        let f = join(&self.folder, n.trim());
-                        self.made.push(f.clone());
-                        self.folder = f;
-                        keep = false;
-                    } else if ui.button(i18n::t("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        keep = false;
+                    match crate::widgets::name_field(ui, &mut n, i18n::t("Folder name"), 260.0) {
+                        crate::widgets::NameEdit::Editing => {}
+                        // a name with "/" would be two folders: the box stays for it to be put right
+                        crate::widgets::NameEdit::Done if n.contains('/') => {}
+                        crate::widgets::NameEdit::Done if !n.trim().is_empty() => {
+                            let f = join(&self.folder, n.trim());
+                            self.made.push(f.clone());
+                            self.folder = f;
+                            keep = false;
+                        }
+                        _ => keep = false,
                     }
                 });
                 if keep {
@@ -183,15 +184,15 @@ impl ProjectsDialog {
                     if let Some((id, mut n)) = self.rename.take_if(|(id, _)| *id == p.id) {
                         let mut keep = true;
                         ui.horizontal(|ui| {
-                            let r = ui.add(crate::widgets::field(&mut n).desired_width(300.0));
-                            r.request_focus();
-                            if ui.button(i18n::t("Rename")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                                if !n.trim().is_empty() {
-                                    cloud.update_project(ctx, &id, Some(n.trim()), None);
+                            match crate::widgets::name_field(ui, &mut n, "", 300.0) {
+                                crate::widgets::NameEdit::Editing => {}
+                                crate::widgets::NameEdit::Done => {
+                                    if !n.trim().is_empty() {
+                                        cloud.update_project(ctx, &id, Some(n.trim()), None);
+                                    }
+                                    keep = false;
                                 }
-                                keep = false;
-                            } else if ui.button(i18n::t("Cancel")).clicked() {
-                                keep = false;
+                                crate::widgets::NameEdit::Cancel => keep = false,
                             }
                         });
                         if keep {

@@ -124,6 +124,8 @@ fn main() -> eframe::Result {
     if gcarve_ui::softgl::hung_before() && gcarve_ui::softgl::relaunch() {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    gcarve_ui::macopen::install(); // files opened from Finder reach the app (the delegate has no method for them)
     let r = eframe::run_native(i18n::t("GCarve"), options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     // inbox #252: a PC whose graphics driver can't give a window made the program do nothing at all
     if let Err(e) = &r {

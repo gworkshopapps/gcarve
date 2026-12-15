@@ -775,6 +775,11 @@ fn a_model_picked_on_the_drawing_is_cut_out_viewed_in_3d_and_finished_with_laps(
     }
     h.run_steps(4);
     assert_eq!(h.state_mut().test_tab_marks().0.len(), 5, "the click on the outline added a tab to the four");
+    for w in h.root().query_all(by()).filter(|w| w.accesskit_node().role() == accesskit::Role::Window) { println!("window {:?} {:?}", w.accesskit_node().label(), w.rect()); }
+    let okn = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::Button && n.accesskit_node().label().as_deref() == Some("OK")).unwrap();
+    println!("OK rect {:?}", okn.rect());
+    let c = okn.rect().center();
+    for w in h.root().query_all(by()) { let a = w.accesskit_node(); if let Some(b) = a.bounding_box() { if b.x0 <= c.x as f64 && b.x1 >= c.x as f64 && b.y0 <= c.y as f64 && b.y1 >= c.y as f64 { println!("over: {:?} {:?} {:?}", a.role(), a.label(), b); } } }
     let ok = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "OK").expect("OK");
     assert!(click(&mut h, &ok.id));
     h.run_steps(6);
@@ -805,6 +810,11 @@ fn a_model_picked_on_the_drawing_is_cut_out_viewed_in_3d_and_finished_with_laps(
         h.run_steps(3);
     }
     assert!(h.state_mut().test_op_open(), "the 3D toolpath dialog is open");
+    for w in h.root().query_all(by()).filter(|w| w.accesskit_node().role() == accesskit::Role::Window) { println!("window {:?} {:?}", w.accesskit_node().label(), w.rect()); }
+    let okn = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::Button && n.accesskit_node().label().as_deref() == Some("OK")).unwrap();
+    println!("OK rect {:?}", okn.rect());
+    let c = okn.rect().center();
+    for w in h.root().query_all(by()) { let a = w.accesskit_node(); if let Some(b) = a.bounding_box() { if b.x0 <= c.x as f64 && b.x1 >= c.x as f64 && b.y0 <= c.y as f64 && b.y1 >= c.y as f64 { println!("over: {:?} {:?} {:?}", a.role(), a.label(), b); } } }
     let ok = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "OK").expect("OK");
     assert!(click(&mut h, &ok.id));
     h.run_steps(10);
@@ -1079,6 +1089,11 @@ fn a_model_job_for_a_look() {
     h.run_steps(4);
     h.state_mut().test_push("kind:7");
     h.run_steps(4);
+    for w in h.root().query_all(by()).filter(|w| w.accesskit_node().role() == accesskit::Role::Window) { println!("window {:?} {:?}", w.accesskit_node().label(), w.rect()); }
+    let okn = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::Button && n.accesskit_node().label().as_deref() == Some("OK")).unwrap();
+    println!("OK rect {:?}", okn.rect());
+    let c = okn.rect().center();
+    for w in h.root().query_all(by()) { let a = w.accesskit_node(); if let Some(b) = a.bounding_box() { if b.x0 <= c.x as f64 && b.x1 >= c.x as f64 && b.y0 <= c.y as f64 && b.y1 >= c.y as f64 { println!("over: {:?} {:?} {:?}", a.role(), a.label(), b); } } }
     let ok = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "OK").expect("OK");
     assert!(click(&mut h, &ok.id));
     h.run_steps(10);
@@ -1365,4 +1380,179 @@ fn a_shortcut_is_changed_taken_over_and_reset_all_gives_the_defaults_back() {
     shut(&mut h);
     tap(&mut h, egui::Key::E);
     assert_eq!(h.state().test_tool(), "tool:ellipse");
+}
+
+/// Owner 2026-12-15: a thickness typed into Job Setup after a click was added to the old number ("0.7500.5"),
+/// and OK then quietly kept the old thickness. A click into a value box selects what is in it, and a value that
+/// can't be read is outlined, named beside OK, and stops OK (button and Enter) until it is fixed.
+#[test]
+fn a_click_into_a_value_box_replaces_its_value_and_an_unreadable_one_stops_ok() {
+    let mut h = harness(false);
+    h.state_mut().test_push("board");
+    h.run_steps(6);
+    let thick = |h: &H| nodes(h).into_iter().filter(|n| n.role == accesskit::Role::TextInput).nth(4).expect("the Thickness box");
+    let f = thick(&h);
+    assert_eq!(f.value, "0.750");
+    let type_in = |h: &mut H, text: &str| {
+        let f = thick(h);
+        assert!(click(h, &f.id));
+        h.run_steps(3);
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == f.id).expect("the box").type_text(text);
+        h.run_steps(3);
+    };
+    let press_ok = |h: &mut H| {
+        if let Some(n) = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::Button && n.accesskit_node().label().as_deref() == Some("OK")) {
+            n.click();
+        }
+        h.run_steps(6);
+    };
+    let open = |h: &H| nodes(h).iter().any(|n| n.role == accesskit::Role::Button && n.label == "OK");
+    // no select-all by hand: the click selected the old value
+    type_in(&mut h, "0.5");
+    assert_eq!(thick(&h).value, "0.5", "typing after a click replaces the old value");
+    // a second click only places the cursor: what is typed now is added, and can't be read
+    type_in(&mut h, "0.5");
+    assert_ne!(thick(&h).value, "0.5");
+    assert!(nodes(&h).iter().any(|n| n.label.contains("Fix the outlined box") || n.value.contains("Fix the outlined box")), "the dialog says which value it can't read");
+    press_ok(&mut h);
+    assert!(open(&h), "OK does not close the dialog over a value it can't read");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(open(&h), "nor does Enter");
+    assert_eq!(h.state_mut().test_doc().material.t, 0.75, "and nothing was changed");
+    let f = thick(&h);
+    assert!(click(&mut h, &f.id));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == f.id).expect("the box").type_text("0.5");
+    h.run_steps(3);
+    assert!(!nodes(&h).iter().any(|n| n.label.contains("Fix the outlined box") || n.value.contains("Fix the outlined box")));
+    press_ok(&mut h);
+    assert!(!open(&h));
+    assert_eq!(h.state_mut().test_doc().material.t, 0.5, "the new thickness is in");
+}
+
+/// Owner 2026-12-15: "when renaming the sheets it does not allow you to press enter or click a checkmark". The
+/// inline name boxes (sheet tabs, toolpath folders, cloud folders and renames, templates) are one widget now:
+/// Enter and the tick take the name, Esc and the cross give it up.
+#[test]
+fn a_sheet_is_renamed_with_enter_and_with_the_tick_and_esc_gives_it_up() {
+    let mut h = harness(false);
+    let begin = |h: &mut H, tab: &str| {
+        let t = nodes(h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == tab).unwrap_or_else(|| panic!("the sheet tab {tab}"));
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == t.id).expect("the tab").click_secondary();
+        h.run_steps(4);
+        let item = nodes(h).into_iter().find(|n| n.label.starts_with("Rename")).expect("Rename… in the tab's menu");
+        assert!(click(h, &item.id));
+        h.run_steps(4);
+        let f = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::TextInput && n.is_focused()).expect("the name box has the keyboard");
+        format!("{:?}", f.accesskit_node().id())
+    };
+    let type_in = |h: &mut H, id: &str, text: &str| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == id).expect("the box").type_text(text);
+        h.run_steps(2);
+    };
+    let name = |h: &mut H| h.state_mut().test_doc().sheet_name(0);
+    let editing = |h: &H, id: &str| find(h, id).is_some_and(|n| n.role == accesskit::Role::TextInput);
+    // Enter
+    let id = begin(&mut h, "Sheet 1");
+    type_in(&mut h, &id, "Top");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    assert_eq!(name(&mut h), "Top", "Enter takes the name");
+    assert!(!editing(&h, &id), "and the box is gone");
+    // the tick
+    let id = begin(&mut h, "Top");
+    type_in(&mut h, &id, "Side");
+    let tick = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "OK").expect("the tick beside the box");
+    h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == tick.id).expect("the tick").click();
+    h.run_steps(5);
+    assert_eq!(name(&mut h), "Side", "the tick takes the name");
+    assert!(!editing(&h, &id));
+    // Esc
+    let id = begin(&mut h, "Side");
+    type_in(&mut h, &id, "Nope");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    assert_eq!(name(&mut h), "Side", "Esc leaves the name as it was");
+    assert!(!editing(&h, &id));
+    // the cross
+    let id = begin(&mut h, "Side");
+    type_in(&mut h, &id, "Nope");
+    let cross = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "Cancel").expect("the cross beside the box");
+    h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == cross.id).expect("the cross").click();
+    h.run_steps(5);
+    assert_eq!(name(&mut h), "Side", "the cross leaves the name as it was");
+    assert!(!editing(&h, &id));
+}
+
+/// The toolpath list's "+ New folder" uses the same name box: Enter makes the folder, and so does the tick.
+#[test]
+fn a_toolpath_folder_is_named_with_enter_and_with_the_tick() {
+    let mut h = harness(true);
+    if h.ctx.content_rect().width() < 760.0 {
+        h.state_mut().test_push("panels");
+        h.run_steps(4);
+    }
+    let all = nodes(&h);
+    let layers = all.iter().position(|n| n.label == "Layers").expect("the Layers tab");
+    let tab = all[layers..].iter().find(|n| n.label == "Toolpaths").expect("the Toolpaths tab").clone();
+    assert!(click(&mut h, &tab.id));
+    h.run_steps(4);
+    let shown = |h: &H, name: &str| nodes(h).iter().any(|n| n.label.contains(name));
+    for (name, by_tick) in [("Roughing e2e", false), ("Finishing e2e", true)] {
+        let add = |h: &H| h.root().query_all(by()).find(|n| n.accesskit_node().label().as_deref() == Some("+ New folder") || n.accesskit_node().value().as_deref() == Some("+ New folder")).map(|n| format!("{:?}", n.accesskit_node().id()));
+        let id = add(&h).expect("+ New folder");
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == id).expect("it").scroll_to_me();
+        h.run_steps(12);
+        let id = add(&h).expect("+ New folder, in view");
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == id).expect("it").click();
+        h.run_steps(4);
+        let f = h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::TextInput && n.is_focused()).expect("the name box has the keyboard");
+        f.type_text(name);
+        h.run_steps(2);
+        if by_tick {
+            let tick = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == "OK").expect("the tick");
+            h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == tick.id).expect("the tick").click();
+        } else {
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(6);
+        assert!(shown(&h, name), "the folder {name} is listed (tick: {by_tick})");
+    }
+}
+
+/// Owner 2026-12-15: "need 3 different size sheets in one file". Each sheet has its own board: in Job Setup,
+/// + adds a sheet, and the sizes typed there go to that sheet only (typing after a click, as a person does).
+#[test]
+fn three_sheets_get_three_sizes_in_job_setup() {
+    let mut h = harness(false);
+    h.state_mut().test_push("board");
+    h.run_steps(6);
+    let boxes = |h: &H| nodes(h).into_iter().filter(|n| n.role == accesskit::Role::TextInput).collect::<Vec<_>>();
+    let set = |h: &mut H, k: usize, text: &str| {
+        let f = boxes(h)[k].clone();
+        assert!(click(h, &f.id), "box {k}");
+        h.run_steps(3);
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == f.id).expect("the box").type_text(text);
+        h.run_steps(2);
+    };
+    let press = |h: &mut H, label: &str| {
+        h.root().query_all(by()).find(|n| n.accesskit_node().role() == accesskit::Role::Button && n.accesskit_node().label().as_deref() == Some(label)).unwrap_or_else(|| panic!("button {label}")).click();
+        h.run_steps(6);
+    };
+    // boxes: 0 zoom, 1 material, 2 width, 3 height, 4 thickness
+    for (i, (w, hh, t)) in [("48", "96", "0.5"), ("16", "24", "0.5"), ("24", "48", "0.75")].into_iter().enumerate() {
+        if i > 0 {
+            press(&mut h, "+");
+        }
+        set(&mut h, 2, w);
+        set(&mut h, 3, hh);
+        set(&mut h, 4, t);
+    }
+    press(&mut h, "OK");
+    let doc = h.state_mut().test_doc();
+    let got: Vec<(f64, f64, f64)> = doc.sheets.iter().map(|m| (m.w, m.h, m.t)).collect();
+    assert_eq!(got, vec![(48.0, 96.0, 0.5), (16.0, 24.0, 0.5), (24.0, 48.0, 0.75)], "each sheet keeps its own board");
 }

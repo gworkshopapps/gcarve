@@ -234,9 +234,15 @@ impl TraceDialog {
             });
             hint(ui, i18n::t("High-contrast artwork (logos, lettering, silhouettes) traces best. The outlines land centered on the board as one group on their own layer."));
             let (o, c) = crate::widgets::ok_cancel_text(ui, i18n::t("Add vectors"));
-            ok = o && !self.preview.is_empty();
+            ok = o;
             keep = !c;
         });
+        // a width typed and confirmed with Enter in one go: trace at that width before the vectors are added
+        if ok && changed {
+            self.dirty = true;
+            self.retrace();
+        }
+        ok = ok && !self.preview.is_empty();
         if changed {
             self.dirty = true;
         }

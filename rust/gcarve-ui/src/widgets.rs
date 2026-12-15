@@ -214,11 +214,21 @@ fn button_row_to(ui: &mut Ui, list: &[(&str, bool)], min_w: f32, right: f32) -> 
     let ws: Vec<f32> = list.iter().map(|(t, _)| (galley(ui, t, font(FONT_SIZE)).size().x + 28.0).max(min_w)).collect();
     let total = ws.iter().sum::<f32>() + 8.0 * (list.len().saturating_sub(1)) as f32;
     let mut hit = None;
+    let bad = bad_field(ui).filter(|_| list.iter().any(|(_, primary)| *primary));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        // the reason sits on the row itself, left of the buttons (a line above pushed them out of a pinned row)
+        if let Some(text) = &bad {
+            let room = right - ui.cursor().left() - total - 12.0;
+            if room > 60.0 {
+                let msg = egui::RichText::new(crate::i18n::tf("Can't read “{text}”. Fix the outlined box, then try again.", &[("text", text)])).color(orange());
+                ui.allocate_ui_with_layout(vec2(room, CONTROL_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(msg).truncate()));
+            }
+        }
         ui.add_space((right - ui.cursor().left() - total).max(0.0));
         for (i, (t, primary)) in list.iter().enumerate() {
-            if Button::new(*t).primary(*primary).min_width(ws[i]).ui(ui).clicked() {
+            let on = !(*primary && bad.is_some());
+            if ui.add_enabled_ui(on, |ui| Button::new(*t).primary(*primary).min_width(ws[i]).ui(ui)).inner.clicked() && on {
                 hit = Some(i);
             }
         }
@@ -246,7 +256,7 @@ pub fn ok_cancel_text(ui: &mut Ui, ok_text: &str) -> (bool, bool) {
     let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter) && !i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
     let multiline = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| r.rect.height() > 40.0);
     let popup = egui::Popup::is_any_open(ui.ctx()) || multiline;
-    (hit == Some(0) || (enter && !popup), hit == Some(1) || (esc && !popup))
+    (hit == Some(0) || (enter && !popup && bad_field(ui).is_none()), hit == Some(1) || (esc && !popup))
 }
 /// single Close button (Esc)
 pub fn close_button(ui: &mut Ui) -> bool {
@@ -635,7 +645,8 @@ impl<N: egui::emath::Numeric> Widget for SpinBox<'_, N> {
         let edit_id = id.with("edit");
         let focused = ui.memory(|m| m.has_focus(edit_id));
         p.rect(rect, RADIUS, if enabled { crate::theme::field() } else { bg() }, Stroke::new(1.0, if focused { accent() } else { border() }), StrokeKind::Inside);
-        let mut text = if focused { ui.data(|d| d.get_temp::<String>(edit_id)).unwrap_or_else(|| fmt(self.v.to_f64())) } else { fmt(self.v.to_f64()) };
+        // the text being typed, or text left behind that could not be read (kept and outlined, not quietly dropped)
+        let mut text = ui.data(|d| d.get_temp::<String>(edit_id)).unwrap_or_else(|| fmt(self.v.to_f64()));
         let tr = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 1.0), pos2(rect.right() - 54.0, rect.bottom() - 1.0));
         // a child Ui, not ui.put: put moves the parent's cursor back to the field's right edge (labels after the spin box
         // would land on its buttons)
@@ -652,11 +663,16 @@ impl<N: egui::emath::Numeric> Widget for SpinBox<'_, N> {
         if te.has_focus() {
             ui.data_mut(|d| d.insert_temp(edit_id, text.clone()));
         }
-        if te.lost_focus() {
+        select_on_focus(ui, &te, &text);
+        let unreadable = !text.trim().is_empty() && text.trim().parse::<f64>().is_err();
+        if te.lost_focus() && !unreadable {
             if let Ok(v) = text.trim().parse::<f64>() {
                 set(self.v, v, &mut resp);
             }
             ui.data_mut(|d| d.remove::<String>(edit_id));
+        }
+        if unreadable {
+            flag_bad_field(ui, &resp, &text);
         }
         for (k, glyph, dir) in [(0, "+", 1.0), (1, "−", -1.0)] {
             let x = rect.right() - 4.0 - 22.0 * (k as f32 + 1.0) - 2.0 * k as f32;
@@ -667,6 +683,7 @@ impl<N: egui::emath::Numeric> Widget for SpinBox<'_, N> {
             p.text(br.center(), egui::Align2::CENTER_CENTER, glyph, bold(14.0), if enabled { crate::theme::text() } else { text_disabled() });
             b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, glyph));
             if b.clicked() {
+                ui.data_mut(|d| d.remove::<String>(edit_id)); // a step starts from the number, not from typed text
                 let nv = self.v.to_f64() + dir * self.step;
                 set(self.v, nv, &mut resp);
             }
@@ -701,7 +718,150 @@ pub fn unit_field(ui: &mut Ui, text: &mut String, suffix: &str, width: f32) -> R
     if !suffix.is_empty() {
         ui.painter().galley(pos2(r.rect.right() - 7.0 - badge.size().x, r.rect.center().y - badge.size().y / 2.0), badge, text_dim());
     }
+    select_on_focus(ui, &r, text);
     r
+}
+
+/// A click or Tab into a value box selects what is in it, so typing replaces the old value (owner 2026-12-15:
+/// a thickness typed after a click was added to the old number, "0.7500.5", and then quietly not taken). A second
+/// click places the cursor; a drag still selects a part. The selection goes in once the button is up: while it
+/// is held the text edit keeps moving the cursor to the pointer.
+pub fn select_on_focus(ui: &Ui, r: &Response, text: &str) {
+    let pend = r.id.with("select-on-focus");
+    if r.gained_focus() {
+        ui.data_mut(|d| d.insert_temp(pend, true));
+    }
+    if ui.data(|d| d.get_temp::<bool>(pend)).is_none() || ui.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    ui.data_mut(|d| d.remove_temp::<bool>(pend));
+    let dragged = ui.input(|i| i.pointer.any_released()) && !r.clicked();
+    if r.has_focus() && !dragged {
+        let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+        st.store(ui.ctx(), r.id);
+    }
+}
+
+/// What became of an inline name box this frame
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameEdit {
+    Editing,
+    /// Enter, the tick, or a click somewhere else: take the name
+    Done,
+    /// Esc or the cross: leave things as they were
+    Cancel,
+}
+
+/// A small tick / cross button drawn with lines (no icon needed: shared by every app)
+fn mark_button(ui: &mut Ui, tick: bool, name: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, CONTROL_HEIGHT - 2.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let col = if resp.hovered() { crate::theme::text() } else { text_dim() };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(vec2(1.0, 3.0)), 4.0, raised_hover());
+    }
+    let (c, stroke) = (rect.center(), Stroke::new(1.8, if tick && resp.hovered() { accent() } else { col }));
+    if tick {
+        ui.painter().line(vec![c + vec2(-5.0, 0.5), c + vec2(-1.5, 4.0), c + vec2(5.0, -4.0)], stroke);
+    } else {
+        ui.painter().line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], stroke);
+        ui.painter().line_segment([c + vec2(4.0, -4.0), c + vec2(-4.0, 4.0)], stroke);
+    }
+    resp.on_hover_text(name.to_owned())
+}
+
+/// The one inline name box (a sheet tab's name, a new folder, a project's or template's new name): it takes the
+/// keyboard when it appears, with what is in it selected; Enter, the tick or a click elsewhere takes the name, Esc
+/// or the cross gives it up. Owner 2026-12-15: a sheet could not be renamed, "it does not allow you to press enter
+/// or click a checkmark". Each of these boxes asked for the keyboard again every frame, straight after Enter had
+/// let go of it, so "focus lost + Enter" was never seen. The keyboard is asked for once here, and the result is
+/// read before anything else touches the focus.
+pub fn name_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> NameEdit {
+    name_field_in(ui, text, hint, width, true)
+}
+
+/// `name_field` inside a menu: a click on another row of the menu is not "done" (that row's click must count)
+pub fn name_field_in_menu(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> NameEdit {
+    ui.horizontal(|ui| name_field_in(ui, text, hint, width, false)).inner
+}
+
+fn name_field_in(ui: &mut Ui, text: &mut String, hint: &str, width: f32, click_away_takes_it: bool) -> NameEdit {
+    let r = ui.add(field(text).hint_text(hint).desired_width(width));
+    let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    let (mine, left) = (r.has_focus(), r.lost_focus());
+    // shown for the first time (not drawn last frame): the keyboard comes here, the old name selected
+    let seen = r.id.with("name-field-seen");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let first = ui.data(|d| d.get_temp::<u64>(seen)).is_none_or(|f| f + 1 < frame);
+    ui.data_mut(|d| d.insert_temp(seen, frame));
+    if first {
+        r.request_focus();
+        let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+        st.store(ui.ctx(), r.id);
+    }
+    let ok = mark_button(ui, true, crate::i18n::t("OK"));
+    let no = mark_button(ui, false, crate::i18n::t("Cancel"));
+    let out = if no.clicked() || (esc && (mine || left)) {
+        NameEdit::Cancel
+    } else if ok.clicked() || (enter && (mine || left)) || (click_away_takes_it && left && !first && !ok.contains_pointer() && !no.contains_pointer()) {
+        NameEdit::Done
+    } else {
+        NameEdit::Editing
+    };
+    if out != NameEdit::Editing {
+        ui.data_mut(|d| d.remove_temp::<u64>(seen));
+    }
+    out
+}
+
+/// A plain number box that is not a length (a count, RPM, a price): the same manners as the length boxes, i.e.
+/// a click selects the value, and text `valid` refuses is outlined and stops the window's OK.
+pub fn number_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str, valid: impl Fn(&str) -> bool) -> Response {
+    let r = ui.add(field(text).hint_text(hint).desired_width(width));
+    select_on_focus(ui, &r, text);
+    if !text.trim().is_empty() && !valid(text.trim()) {
+        flag_bad_field(ui, &r, text);
+    }
+    r
+}
+
+/// A value box holding text that can't be read says so here (red outline drawn, noted for this window): the
+/// OK row of the same window then refuses and names it, instead of quietly keeping the old value.
+pub fn flag_bad_field(ui: &Ui, r: &Response, text: &str) {
+    ui.painter().rect_stroke(r.rect, RADIUS, Stroke::new(1.5, orange()), StrokeKind::Inside);
+    if ui.layer_id().order != egui::Order::Background {
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(("bad-field", ui.layer_id())), (frame, text.trim().to_string())));
+    }
+}
+
+/// A plain number box with a unit badge that is not a length expression (Control's dialogs): the manners of the
+/// length boxes, checked by `valid`.
+pub fn unit_number(ui: &mut Ui, text: &mut String, suffix: &str, width: f32, valid: impl Fn(&str) -> bool) -> Response {
+    let r = unit_field(ui, text, suffix, width);
+    if !text.trim().is_empty() && !valid(text.trim()) {
+        flag_bad_field(ui, &r, text);
+    }
+    r
+}
+
+/// The unreadable text of a value box drawn in this window this frame, if any. A confirm button that is not
+/// drawn by `buttons` / `ok_cancel` (a hand-built row) must ask this itself and refuse while it is Some.
+pub fn unreadable(ui: &Ui) -> Option<String> {
+    bad_field(ui)
+}
+
+/// "Can't read …" for a hand-built button row
+pub fn unreadable_note(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(crate::i18n::tf("Can't read “{text}”. Fix the outlined box, then try again.", &[("text", &text)])).color(orange()));
+}
+
+/// the unreadable text of a value box drawn in this window this frame, if any
+fn bad_field(ui: &Ui) -> Option<String> {
+    let frame = ui.ctx().cumulative_frame_nr();
+    ui.data(|d| d.get_temp::<(u64, String)>(egui::Id::new(("bad-field", ui.layer_id())))).filter(|(f, _)| *f == frame).map(|(_, t)| t)
 }
 
 // ---- Menus --------------------------------------------------------------------------------------------------------
@@ -804,6 +964,9 @@ fn tip_ui(ui: &mut Ui, text: WidgetText) {
     ui.painter().rect(r, 5.0, c(0x101216).gamma_multiply(0.96), Stroke::new(1.0, border_strong()), StrokeKind::Inside);
     ui.add_space(0.0);
     ui.style_mut().override_font_id = Some(font(FONT_SIZE - 1.0));
+    // the box is dark in both looks: its text is the dark look's (inbox #368: in the light look the words were
+    // dark on dark, a black rectangle). Text with its own colour (an orange error) keeps it.
+    ui.visuals_mut().override_text_color = Some(crate::theme::TEXT);
     ui.add(egui::Label::new(text).wrap());
 }
 

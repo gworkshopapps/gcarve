@@ -319,7 +319,9 @@ impl Help {
     pub fn on_reply(&mut self, r: Result<i64, String>) {
         if let Some(d) = &mut self.report {
             d.sending = false;
-            d.result = Some(r.map(|id| i18n::tf("Sent (#{id}). Thanks! The answer comes by email and on your account page.", &[("id", &id)])));
+            // sent without an address (owner 2026-12-15: a report may go without one): nothing can come back
+            let anon = d.email.trim().is_empty();
+            d.result = Some(r.map(|id| if anon { i18n::tf("Sent (#{id}). Thanks!", &[("id", &id)]) } else { i18n::tf("Sent (#{id}). Thanks! The answer comes by email and on your account page.", &[("id", &id)]) }));
             if d.crash && matches!(d.result, Some(Ok(_))) {
                 crate::store::remove("crash.txt");
             }
@@ -392,12 +394,12 @@ impl Help {
                 }
                 if !signed_in {
                     ui.label(crate::i18n::t("Your email"));
-                    ui.add(widgets::field(&mut d.email).desired_width(330.0).hint_text(crate::i18n::t("so we can answer")));
+                    ui.add(widgets::field(&mut d.email).desired_width(330.0).hint_text(crate::i18n::t("optional, so we can answer")));
                     ui.end_row();
                 }
             });
             // with the problem attached the note is optional (the server wants a few words: the details count)
-            let ok = (d.body.trim().len() >= 5 || !d.attached.is_empty()) && (signed_in || d.email.contains('@'));
+            let ok = (d.body.trim().len() >= 5 || !d.attached.is_empty()) && (signed_in || d.email.trim().is_empty() || d.email.contains('@'));
             ui.horizontal(|ui| {
                 if ui.add_enabled(ok && !d.sending, egui::Button::new(if d.sending { crate::i18n::t("Sending…") } else { crate::i18n::t("Send") })).clicked() {
                     d.sending = true;

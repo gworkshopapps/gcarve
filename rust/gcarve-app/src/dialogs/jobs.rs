@@ -119,9 +119,18 @@ impl JobsDialog {
                             }
                         });
                     });
-                    let mut notes = j.notes.clone();
-                    if ui.add(crate::widgets::field(&mut notes).desired_width(w).hint_text(i18n::t("Notes: client, material, due date…"))).lost_focus() && notes != j.notes {
-                        act = Some(Act::Notes(j.path.clone(), notes));
+                    // the words being typed are kept between frames (a fresh copy of the saved notes each frame
+                    // threw every keystroke away: the box could not be typed in)
+                    let nid = ui.id().with(("job-notes", &j.path));
+                    let mut notes = ui.data(|d| d.get_temp::<String>(nid)).unwrap_or_else(|| j.notes.clone());
+                    let r = ui.add(crate::widgets::field(&mut notes).desired_width(w).hint_text(i18n::t("Notes: client, material, due date…")));
+                    if r.lost_focus() {
+                        ui.data_mut(|d| d.remove_temp::<String>(nid));
+                        if notes != j.notes {
+                            act = Some(Act::Notes(j.path.clone(), notes));
+                        }
+                    } else if r.has_focus() {
+                        ui.data_mut(|d| d.insert_temp(nid, notes));
                     }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(i18n::t("Projects")).family(crate::widgets::bold_family()).color(theme::text_dim()));

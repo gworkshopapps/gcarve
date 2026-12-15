@@ -2,6 +2,22 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.69 (2026-12-15)
+
+Fixes
+- Typing a new value into a number box (board thickness, sizes, depths, feeds) now replaces the old one: a click into the box selects what is in it. Before, the new digits were added to the old number ("0.7500.5"), and OK kept the old value without saying so.
+- A value GCarve can't read is outlined, the dialog names it beside OK, and OK waits until it is fixed. It used to keep the old value silently.
+- Renaming a sheet works again: Enter takes the new name, and there is now a tick and a cross beside the box. The same name box is used for toolpath folders, cloud folders, and renaming cloud projects and templates. In most of them Enter did nothing before.
+- Export: a "Raise Z by" or tile size that can't be read stops the export. A mistyped air-cut height used to give a file raised only 0.001 in.
+- GCarve Control: "Start from line" waits for a real line number (unreadable text used to start from line 1), Surface the Spoilboard needs every box filled in (an empty spindle speed gave M3 S0), and Machine Settings outlines values it can't read.
+- Tool Library: a material preset is not saved with a feed, pass depth or spindle speed it can't read (it used to save 100, 50, 0.25 and 18000), and clearing the Flutes box no longer sets 2 flutes.
+- Jobs: the Notes box can be typed in. Trace: a width confirmed with Enter is the width used. Spin boxes outline text they can't read instead of dropping it, and a click selects their value. Esc in a layer's name gives the rename up.
+- macOS: double-clicking a GCarve project in Finder, or dropping one on the Dock icon, opens it. macOS used to answer "GCarve cannot open files in the GCarve Project format".
+- Help › Report a Bug and the "Sorry, it stopped last time" report work without signing in, and the email address is optional. Signed-out reports were refused with "reload the page and try again".
+- Big drawings no longer run GCarve out of memory. Every undo step used to keep a full copy of the drawing (up to 100 of them), so a large import with a few dozen edits could fill the web app's memory and stop it. Undo history now keeps at most 300 MB: very large drawings get fewer undo steps, and always at least the last one.
+- Saving a large drawing uses far less memory, and so does the recovery copy GCarve keeps of unsaved work. Saved files are exactly the same as before.
+- Light look: the tooltips over the tools are readable again. They showed as black boxes (dark words on the dark box).
+
 ## 0.1.67 (2026-12-14)
 
 New

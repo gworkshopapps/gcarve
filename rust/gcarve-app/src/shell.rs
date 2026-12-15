@@ -553,13 +553,13 @@ pub fn sheet_tabs(ui: &mut egui::Ui, sh: &mut Shell, doc: &Document, all: bool) 
                         let current = i as i32 == doc.active_sheet;
                         if let Some((j, name)) = sh.sheet_rename.as_mut().filter(|(j, _)| *j == i) {
                             let _ = j;
-                            let r = ui.add(egui::TextEdit::singleline(name).desired_width(110.0).hint_text(i18n::tf("Sheet {n}", &[("n", &(i + 1))])));
-                            r.request_focus();
-                            if r.lost_focus() {
-                                if !ui.input(|k| k.key_pressed(egui::Key::Escape)) {
+                            match crate::widgets::name_field(ui, name, &i18n::tf("Sheet {n}", &[("n", &(i + 1))]), 110.0) {
+                                crate::widgets::NameEdit::Editing => {}
+                                crate::widgets::NameEdit::Done => {
                                     sh.cmds.push(format!("sheetname:{i}:{}", name.trim()));
+                                    sh.sheet_rename = None;
                                 }
-                                sh.sheet_rename = None;
+                                crate::widgets::NameEdit::Cancel => sh.sheet_rename = None,
                             }
                             continue;
                         }
@@ -568,6 +568,7 @@ pub fn sheet_tabs(ui: &mut egui::Ui, sh: &mut Shell, doc: &Document, all: bool) 
                         // the vector count only on hover: "Sheet 1  18" read as a sheet number (UX review 2026-11-27)
                         let galley = ui.painter().layout_no_wrap(name.clone(), theme::font(12.0), theme::text());
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 24.0, 24.0), egui::Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current, &name)); // screen readers and the UI tests
                         let resp = resp.on_hover_text(i18n::tf("{count} vectors", &[("count", &count)]));
                         let r = r.translate(egui::vec2(0.0, 1.5));
                         let fill = if current { theme::raised() } else if resp.hovered() { theme::row_hover() } else { Color32::TRANSPARENT };

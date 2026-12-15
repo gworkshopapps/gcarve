@@ -224,8 +224,10 @@ impl ConstraintDialog {
             keep &= !c;
         });
         if ok {
-            host.canvas.add_constraint(self.anchor, self.target, &self.kind, &self.expr);
-            keep = false;
+            // refused (the reason is in the status line): the box stays, with what was typed
+            if host.canvas.add_constraint(self.anchor, self.target, &self.kind, &self.expr) {
+                keep = false;
+            }
         }
         keep
     }
