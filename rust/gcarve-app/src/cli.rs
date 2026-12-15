@@ -15,6 +15,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "export", args: "<project.tlp> [--out <folder>] [--post <id>] [--air-cut] [--anyway] [--json]", about: "Write the G-code files (beside the project unless --out). Refuses (exit 3) when the safety check finds something, unless --anyway." },
     Verb { name: "convert", args: "<in> <out.svg|.dxf|.dwg|.tlp>", about: "Open any file GCarve reads (VCarve .crv, Carbide Create .c2d, PDF, DWG, LightBurn, …) and save the first sheet's vectors, or the whole project as .tlp." },
     Verb { name: "posts", args: "[--json]", about: "The G-code styles (posts) to name with export --post: the built-in ones and your own." },
+    Verb { name: "fonts", args: "[--json]", about: "The fonts installed on this computer that the Text tool's Font list offers (besides GCarve's own)." },
     Verb { name: "mcp", args: "", about: "MCP server over stdio for AI assistants. Talks to the open GCarve window (Help › AI Assistants… must be switched on there)." },
 ];
 const VALUED: &[&str] = &["out", "post"];
@@ -44,7 +45,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<i32> {
     if let Some(f) = a.unknown(known) {
         return Some(cli::finish(a.json(), Err((USAGE, format!("gcarve {}: unknown option {f} (gcarve {} --help)", a.verb, a.verb)))));
     }
-    let need = if a.verb == "convert" { 2 } else if a.verb == "posts" { 0 } else { 1 };
+    let need = if a.verb == "convert" { 2 } else if matches!(a.verb.as_str(), "posts" | "fonts") { 0 } else { 1 };
     if a.pos.len() != need {
         return Some(cli::finish(a.json(), Err((USAGE, cli::help("GCarve", version, VERBS, Some(&a.verb))))));
     }
@@ -54,9 +55,17 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<i32> {
         "export" => export(&a),
         "convert" => convert(&a.pos[0], &a.pos[1]),
         "posts" => Ok(posts()),
+        "fonts" => Ok(fonts()),
         _ => unreachable!(),
     };
     Some(cli::finish(a.json(), r))
+}
+
+/// what `text::installed_fonts` offers in the Font list, worked out here and now
+fn fonts() -> (String, Value) {
+    let found = crate::text::scan_installed();
+    let text = found.iter().map(|(f, p)| format!("{f}\t{}\n", p.display())).collect::<String>() + &format!("{} fonts", found.len());
+    (text, json!(found.iter().map(|(f, p)| json!({"family": f, "file": p.display().to_string()})).collect::<Vec<_>>()))
 }
 
 type Answer = Result<(String, Value), (i32, String)>;
@@ -192,6 +201,7 @@ mod tests {
         let tlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/showcase.tlp");
         assert_eq!(super::run(args(&["info", tlp, "--json"])), Some(0));
         assert_eq!(super::run(args(&["check", tlp])), Some(0));
+        assert_eq!(super::run(args(&["fonts", "--json"])), Some(0));
         let out = dir.join("g");
         let code = super::run(args(&["export", tlp, "--out", out.to_str().unwrap()])).unwrap();
         assert!(code == 0 || code == 3, "{code}");

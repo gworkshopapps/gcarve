@@ -786,7 +786,7 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
             Ok(f) => Loaded::Font(f),
             Err(e) => Loaded::Error(format!("{name}: {e}")),
         },
-        "step" | "stp" | "sldprt" | "sldasm" | "iges" | "igs" | "f3d" | "ipt" | "3dm" => Loaded::Error(format!(
+        "step" | "stp" | "sldprt" | "sldasm" | "iges" | "igs" | "f3d" | "ipt" | "3dm" | "x_t" | "x_b" | "sat" | "catpart" | "prt" | "par" => Loaded::Error(format!(
             "GCarve can't read .{ext} (3D CAD) files. In your CAD program export the outline you want to cut as DXF, DWG or SVG (or the shape as STL) and open that."
         )),
         _ => Loaded::Error(crate::i18n::tf("GCarve can't open .{ext} files. It opens GCarve projects (.tlp) and job templates (.tlpt), VCarve projects (.crv), Carbide Create projects (.c2d), SVG, DXF, AutoCAD DWG, PDF, Illustrator (.ai) and EPS, HPGL plot files (.plt), LightBurn (.lbrn2), 3D models (.stl .3mf .obj), G-code (.tap .nc .gcode) and pictures (PNG, JPEG, WebP, TIFF) to trace.", &[("ext", &ext)])),

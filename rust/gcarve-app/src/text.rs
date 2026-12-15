@@ -35,6 +35,98 @@ pub fn custom_families() -> Vec<String> {
     custom().lock().map(|l| l.iter().map(|(n, _)| n.clone()).collect()).unwrap_or_default()
 }
 
+/// Fonts installed on this computer (inbox #362: Windows shows its Fonts folder as a special view, so a file picker
+/// browsing it lists nothing): (family, file), found once on a second thread the first time the Font list is opened.
+/// Files over 3 MB are left out (`add_font`'s limit: big CJK collections) and so are families GCarve has already.
+/// `None` while looking. Picking one runs it through `add_font` like a chosen file.
+pub fn installed_fonts() -> Option<Vec<(String, std::path::PathBuf)>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        type List = std::sync::Mutex<Option<Vec<(String, std::path::PathBuf)>>>;
+        static LIST: std::sync::OnceLock<std::sync::Arc<List>> = std::sync::OnceLock::new();
+        let list = LIST.get_or_init(|| {
+            let l = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let out = l.clone();
+            std::thread::spawn(move || *out.lock().unwrap() = Some(scan_installed()));
+            l
+        });
+        list.lock().ok()?.clone()
+    }
+    #[cfg(target_arch = "wasm32")]
+    Some(Vec::new())
+}
+
+/// this computer's fonts as the Font list shows them (also `gcarve fonts`)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scan_installed() -> Vec<(String, std::path::PathBuf)> {
+    scan_fonts(&font_dirs())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn font_dirs() -> Vec<std::path::PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from);
+    let mut d = Vec::new();
+    if cfg!(windows) {
+        d.extend(env("WINDIR").or(env("SystemRoot")).map(|w| w.join("Fonts")));
+        d.extend(env("LOCALAPPDATA").map(|l| l.join("Microsoft").join("Windows").join("Fonts")));
+    } else if cfg!(target_os = "macos") {
+        d.extend(["/System/Library/Fonts", "/Library/Fonts"].map(std::path::PathBuf::from));
+        d.extend(env("HOME").map(|h| h.join("Library/Fonts")));
+    } else {
+        d.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(std::path::PathBuf::from));
+        d.extend(env("HOME").into_iter().flat_map(|h| [h.join(".local/share/fonts"), h.join(".fonts")]));
+    }
+    d
+}
+
+/// every .ttf / .otf / .ttc under `dirs` (4 folders deep) with a family name and Latin letters, one file per family
+/// (the regular one when the name says so), sorted by name
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_fonts(dirs: &[std::path::PathBuf]) -> Vec<(String, std::path::PathBuf)> {
+    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 4 {
+                    walk(&p, depth + 1, out);
+                }
+            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")) && e.metadata().is_ok_and(|m| m.len() <= 3 << 20) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for d in dirs {
+        walk(d, 0, &mut files);
+    }
+    let have: Vec<String> = FAMILIES.iter().map(|f| f.to_string()).chain(gcarve_ui::strokes::FAMILIES.iter().map(|(f, _)| f.to_string())).collect();
+    let mut found: std::collections::BTreeMap<String, (bool, std::path::PathBuf)> = Default::default();
+    for p in files {
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let Ok(face) = Face::parse(&bytes, 0) else { continue };
+        let name = |id: u16| font_name(&face, id);
+        let Some(family) = name(16).or_else(|| name(1)) else { continue };
+        if family.starts_with('.') || have.contains(&family) || face.glyph_index('A').is_none() {
+            continue;
+        }
+        let regular = name(2).is_some_and(|s| s.eq_ignore_ascii_case("regular"));
+        let e = found.entry(family).or_insert((regular, p.clone()));
+        if regular && !e.0 {
+            *e = (true, p);
+        }
+    }
+    found.into_iter().map(|(f, (_, p))| (f, p)).collect()
+}
+
+/// a name-table entry, the English one first (fonts carry localized names: Verdana's style reads "Normal" in
+/// Catalan before "Regular")
+fn font_name(face: &Face, id: u16) -> Option<String> {
+    let names: Vec<_> = face.names().into_iter().filter(|n| n.name_id == id && n.is_unicode()).collect();
+    let english = |n: &&ttf_parser::name::Name| n.language_id == 0x0409 || (n.platform_id == ttf_parser::PlatformId::Unicode);
+    names.iter().find(english).or(names.first()).and_then(|n| n.to_string())
+}
+
 /// Family just added (the open text dialog picks it up)
 static ADDED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -66,7 +158,7 @@ pub fn add_font(bytes: Vec<u8>) -> Result<String, String> {
     Face::parse(&bytes, 0).map_err(|_| i18n::t("not a font file (.ttf or .otf)").to_string())?;
     let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
     let face = Face::parse(leaked, 0).map_err(|_| i18n::t("not a font file (.ttf or .otf)").to_string())?;
-    let name = |id: u16| face.names().into_iter().find(|n| n.name_id == id && n.is_unicode()).and_then(|n| n.to_string());
+    let name = |id: u16| font_name(&face, id);
     let family = name(16).or_else(|| name(1)).or_else(|| name(4)).ok_or(i18n::t("the font has no name"))?;
     if face.glyph_index('A').is_none() {
         return Err(i18n::t("the font has no Latin letters").into());
@@ -504,6 +596,8 @@ pub struct TextDialog {
     focus: Option<(bool, u8)>,
     /// "Add a font file…" clicked: the app opens the file picker (tag "font")
     pub want_font: bool,
+    /// an installed font that could not be added (shown under the Font row)
+    font_error: Option<String>,
 }
 
 impl TextDialog {
@@ -574,8 +668,30 @@ impl TextDialog {
                 ui.label(i18n::t("Font"));
                 ui.horizontal(|ui| {
                     crate::widgets::combo_box("family").selected_text(&self.item.family).width(230.0).show_ui(ui, |ui| {
-                        for f in FAMILIES.iter().map(|f| f.to_string()).chain(gcarve_ui::strokes::FAMILIES.iter().map(|(f, _)| f.to_string())).chain(custom_families()) {
+                        let own = custom_families();
+                        for f in FAMILIES.iter().map(|f| f.to_string()).chain(gcarve_ui::strokes::FAMILIES.iter().map(|(f, _)| f.to_string())).chain(own.iter().cloned()) {
                             ui.selectable_value(&mut self.item.family, f.clone(), f);
+                        }
+                        // the computer's own fonts: picking one adds it like Add font… (inbox #362)
+                        if !cfg!(target_arch = "wasm32") {
+                            ui.separator();
+                            match installed_fonts() {
+                                None => {
+                                    ui.label(dim(i18n::t("Looking for this computer's fonts…")));
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                                }
+                                Some(list) => {
+                                    ui.label(dim(i18n::t("On this computer")));
+                                    for (f, path) in list.iter().filter(|(f, _)| !own.contains(f)) {
+                                        if ui.selectable_label(false, f).clicked() {
+                                            match std::fs::read(path).map_err(|e| e.to_string()).and_then(add_font) {
+                                                Ok(name) => self.item.family = name,
+                                                Err(e) => self.font_error = Some(format!("{f}: {e}")),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     });
                     if ui.button(i18n::t("Add font…")).on_hover_text(i18n::t("Use your own .ttf or .otf file; it is kept on this device")).clicked() {
@@ -584,6 +700,11 @@ impl TextDialog {
                 });
                 if let Some(f) = ADDED.lock().unwrap().take() {
                     self.item.family = f; // the font just added
+                }
+                if let Some(e) = &self.font_error {
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(egui::RichText::new(e).color(gcarve_ui::theme::WARNING));
                 }
                 ui.end_row();
                 ui.label(i18n::t("Lines"));
@@ -720,6 +841,17 @@ pub fn outline_bounds(t: &TextItem) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    /// inbox #362: fonts are found in font folders by their family name, one per family, built-in families left out
+    #[test]
+    fn installed_fonts_are_found_by_family_and_the_built_in_ones_left_out() {
+        let found = super::scan_fonts(&[std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../gcarve-ui/assets"))]);
+        let names: Vec<&str> = found.iter().map(|(f, _)| f.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Inter")), "{names:?}");
+        assert!(!names.contains(&"Liberation Sans"), "{names:?}");
+        let (_, path) = found.iter().find(|(f, _)| f.starts_with("Inter")).unwrap();
+        assert!(super::add_font(std::fs::read(path).unwrap()).unwrap().starts_with("Inter"));
+    }
+
     #[test]
     fn plates_fill_their_texts_from_the_rows() {
         let mut c = Canvas::default();
