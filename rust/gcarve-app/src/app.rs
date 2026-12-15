@@ -2375,7 +2375,7 @@ impl App {
         }
         if let Some(at) = self.recover_at {
             if now >= at {
-                crate::recover::save(&self.name, &project::save_project(&self.canvas.doc));
+                crate::recover::save(&self.name, &project::save_project_compact(&self.canvas.doc));
                 self.recover_at = None;
             }
         }

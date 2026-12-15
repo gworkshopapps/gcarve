@@ -221,7 +221,10 @@ pub fn tool_from_json(o: &Value) -> Tool {
 }
 
 fn shape_json(sh: &Shape) -> Value {
-    let nodes: Vec<Value> = sh.c.nodes.iter().map(node_json).collect();
+    shape_json_with(sh, sh.c.nodes.iter().map(node_json).collect())
+}
+/// `nodes`: the node array, or `LAZY_NODES` when `save_project` writes the nodes one by one
+fn shape_json_with(sh: &Shape, nodes: Value) -> Value {
     let mut o = json!({"id": sh.id, "layer": sh.layer, "closed": sh.c.closed, "nodes": nodes});
     let m = o.as_object_mut().unwrap();
     if sh.anchor != 0 {
@@ -627,6 +630,15 @@ fn is_gcarve(root: &Value) -> bool {
 
 /// Indented project JSON (what the C++ app writes for File > Save).
 pub fn save_project(d: &Document) -> String {
+    save_project_as(d, true)
+}
+
+/// the project on one line, no indents: a fraction of the size for big drawings (the recovery copy)
+pub fn save_project_compact(d: &Document) -> String {
+    save_project_as(d, false)
+}
+
+fn save_project_as(d: &Document, ind: bool) -> String {
     let units = if d.bare_unit_in > 10.0 {
         "ft"
     } else if d.bare_unit_in < 0.5 {
@@ -734,7 +746,7 @@ pub fn save_project(d: &Document) -> String {
         "layers": layers,
         "activeLayer": d.active_layer,
         "tools": d.tools.iter().map(tool_to_json).collect::<Vec<_>>(),
-        "shapes": d.shapes.iter().map(shape_json).collect::<Vec<_>>(),
+        "shapes": LAZY_SHAPES,
         "ops": d.ops.iter().map(|o| op_json(o, &d.tools)).collect::<Vec<_>>(),
     });
     if !d.guides.is_empty() {
@@ -744,8 +756,33 @@ pub fn save_project(d: &Document) -> String {
     if !d.pictures.is_empty() {
         root["pictures"] = d.pictures.iter().map(|p| json!({"sheet": p.sheet, "x": p.x, "y": p.y, "w": p.w, "h": p.h, "opacity": p.opacity, "data": p.data})).collect();
     }
-    qt_json(&root, true)
+    // Shapes and their nodes are written one at a time: as one JSON tree a node took over 1 KB, so a big import
+    // (400k points) needed 550 MB just to save, and the web app (4 GB at most) ran out (Dec 2026 error log).
+    let mut out = String::new();
+    write_value(&root, &mut out, 0, ind, &|mark, out, indent| {
+        if mark != LAZY_SHAPES {
+            return false;
+        }
+        write_array(d.shapes.len(), out, indent, ind, |i, out, indent| {
+            let sh = &d.shapes[i];
+            write_value(&shape_json_with(sh, LAZY_NODES.into()), out, indent, ind, &|mark, out, indent| {
+                mark == LAZY_NODES && {
+                    write_array(sh.c.nodes.len(), out, indent, ind, |k, out, indent| write_value(&node_json(&sh.c.nodes[k]), out, indent, ind, &|_, _, _| false));
+                    true
+                }
+            });
+        });
+        true
+    });
+    if ind {
+        out.push('\n');
+    }
+    out
 }
+
+// ponytail: placeholders a project string can't hold (NUL), swapped for the written arrays by `save_project`
+const LAZY_SHAPES: &str = "\u{0}gcarve:shapes";
+const LAZY_NODES: &str = "\u{0}gcarve:nodes";
 
 /// Parses a project. Reliefs come back with their placement and `source` path but no height field: the caller
 /// re-rasterizes them from the STL (the C++ loader does that inline; this crate does no file I/O).
@@ -1005,14 +1042,36 @@ pub fn tool_library_to_json(tools: &[Tool]) -> String {
 /// QJsonDocument::toJson: Indented = 4 spaces, "key": value, trailing newline; Compact = no whitespace.
 pub(crate) fn qt_json(v: &Value, indented: bool) -> String {
     let mut out = String::new();
-    write_value(v, &mut out, 0, indented);
+    write_value(v, &mut out, 0, indented, &|_, _, _| false);
     if indented {
         out.push('\n');
     }
     out
 }
 
-fn write_value(v: &Value, out: &mut String, indent: usize, ind: bool) {
+/// Qt's array layout for `n` elements written by `item(i, out, indent)`
+fn write_array(n: usize, out: &mut String, indent: usize, ind: bool, mut item: impl FnMut(usize, &mut String, usize)) {
+    out.push_str(if ind { "[\n" } else { "[" });
+    for i in 0..n {
+        if ind {
+            out.push_str(&" ".repeat(4 * (indent + 1)));
+        }
+        item(i, out, indent + 1);
+        if i + 1 < n {
+            out.push(',');
+        }
+        if ind {
+            out.push('\n');
+        }
+    }
+    if ind {
+        out.push_str(&" ".repeat(4 * indent));
+    }
+    out.push(']');
+}
+
+/// `lazy(string, out, indent)`: writes something else in place of a placeholder string and says so
+fn write_value(v: &Value, out: &mut String, indent: usize, ind: bool, lazy: &dyn Fn(&str, &mut String, usize) -> bool) {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -1020,26 +1079,12 @@ fn write_value(v: &Value, out: &mut String, indent: usize, ind: bool) {
             Some(i) => out.push_str(&i.to_string()),
             None => out.push_str(&qt_double(n.as_f64().unwrap_or(0.0))),
         },
-        Value::String(s) => write_str(s, out),
-        Value::Array(a) => {
-            out.push_str(if ind { "[\n" } else { "[" });
-            for (i, x) in a.iter().enumerate() {
-                if ind {
-                    out.push_str(&" ".repeat(4 * (indent + 1)));
-                }
-                write_value(x, out, indent + 1, ind);
-                if i + 1 < a.len() {
-                    out.push(',');
-                }
-                if ind {
-                    out.push('\n');
-                }
+        Value::String(s) => {
+            if !lazy(s, out, indent) {
+                write_str(s, out)
             }
-            if ind {
-                out.push_str(&" ".repeat(4 * indent));
-            }
-            out.push(']');
         }
+        Value::Array(a) => write_array(a.len(), out, indent, ind, |i, out, indent| write_value(&a[i], out, indent, ind, lazy)),
         Value::Object(o) => {
             out.push_str(if ind { "{\n" } else { "{" });
             let mut keys: Vec<(&String, &Value)> = o.iter().collect();
@@ -1050,7 +1095,7 @@ fn write_value(v: &Value, out: &mut String, indent: usize, ind: bool) {
                 }
                 write_str(k, out);
                 out.push_str(if ind { ": " } else { ":" });
-                write_value(x, out, indent + 1, ind);
+                write_value(x, out, indent + 1, ind, lazy);
                 if i + 1 < o.len() {
                     out.push(',');
                 }

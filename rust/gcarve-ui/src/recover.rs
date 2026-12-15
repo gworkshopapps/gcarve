@@ -37,8 +37,9 @@ pub fn save(name: &str, json: &str) {
         return; // tests never write into the real config folder
     }
     let time_ms = js_now();
-    let v = serde_json::json!({"name": name, "time": time_ms, "json": json});
-    store::save(KEY, &v.to_string());
+    // written by hand: json!() would copy the project text first (a big drawing's copy went over the web app's memory)
+    let q = |t: &str| serde_json::to_string(t).unwrap_or_default();
+    store::save(KEY, &format!("{{\"json\":{},\"name\":{},\"time\":{}}}", q(json), q(name), serde_json::Number::from_f64(time_ms).map_or("0".into(), |n| n.to_string())));
 }
 
 pub fn load() -> Option<Recovery> {

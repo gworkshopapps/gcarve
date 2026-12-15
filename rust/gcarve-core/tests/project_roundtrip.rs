@@ -22,6 +22,7 @@ fn samples_load_and_save_byte_identical() {
         std::fs::write(format!("{}/{}", env!("CARGO_TARGET_TMPDIR"), f.replace('/', "_")), &saved).unwrap(); // for diffing
         assert_eq!(saved, text, "{f}: Rust save differs from the C++ file");
         assert_eq!(load_project(&saved).unwrap(), d, "{f}: reload differs");
+        assert_eq!(load_project(&gcarve_core::project::save_project_compact(&d)).unwrap(), d, "{f}: the compact copy reloads differently");
     }
 }
 

@@ -1008,9 +1008,25 @@ struct Snap {
     active_sheet: i32,
     reliefs: Vec<Relief>,
     texts: Vec<TextItem>,
+    /// `bytes()` when taken
+    size: usize,
 }
 
-// ponytail: undo stores full snapshots; switch to diffs if documents get huge.
+impl Snap {
+    /// rough heap size: the shapes' nodes, 3D models' height maps and pictures, imported G-code, everything else small
+    fn bytes(&self) -> usize {
+        let node = std::mem::size_of::<crate::geom::Node>();
+        self.shapes.iter().map(|s| std::mem::size_of::<Shape>() + s.c.nodes.len() * node).sum::<usize>()
+            + self.reliefs.iter().map(|r| r.height.len() * 4 + r.pic.len()).sum::<usize>()
+            + self.ops.iter().map(|o| std::mem::size_of::<Op>() + o.gcode.len() + o.photo.len() + o.shape_ids.len() * 4).sum::<usize>()
+    }
+}
+
+/// Undo history keeps at most this much (and at most 100 steps), always at least the last step. Each step is a whole
+/// copy of the drawing: 100 copies of a 400k-point import took the web app (4 GB at most) out of memory (Dec 2026).
+const UNDO_BYTES: usize = 300 << 20;
+
+// ponytail: undo stores full snapshots capped by UNDO_BYTES (big drawings get fewer steps); share unchanged shapes (Arc) if that bites.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub shapes: Vec<Shape>,
@@ -1568,7 +1584,7 @@ impl Document {
     }
 
     fn snap(&self) -> Snap {
-        Snap {
+        let mut s = Snap {
             shapes: self.shapes.clone(),
             layers: self.layers.clone(),
             active_layer: self.active_layer,
@@ -1582,7 +1598,10 @@ impl Document {
             active_sheet: self.active_sheet,
             reliefs: self.reliefs.clone(),
             texts: self.texts.clone(),
-        }
+            size: 0,
+        };
+        s.size = s.bytes();
+        s
     }
     fn restore(&mut self, s: Snap) {
         self.shapes = s.shapes;
@@ -1603,10 +1622,11 @@ impl Document {
     /// Call once before each user-level mutation.
     pub fn checkpoint(&mut self) {
         self.undo.push(self.snap());
-        if self.undo.len() > 100 {
-            self.undo.remove(0);
-        }
         self.redo.clear();
+        let mut total: usize = self.undo.iter().map(|s| s.size).sum();
+        while self.undo.len() > 100 || (self.undo.len() > 1 && total > UNDO_BYTES) {
+            total -= self.undo.remove(0).size;
+        }
     }
     pub fn undo(&mut self) -> bool {
         let Some(s) = self.undo.pop() else { return false };
@@ -1719,6 +1739,23 @@ mod tests {
         d.add(make_rect(0.0, 0.0, 2.0, 2.0), None);
         assert!(d.shapes.len() == 2 && d.undo() && d.shapes.len() == 1 && d.redo() && d.shapes.len() == 2);
         assert!(!d.redo() && d.can_undo());
+    }
+
+    #[test]
+    fn a_big_drawing_keeps_fewer_undo_steps_but_always_the_last() {
+        let mut d = Document::default();
+        use crate::geom::Node;
+        let mut big = make_rect(0.0, 0.0, 1.0, 1.0);
+        big.nodes = vec![Node::default(); UNDO_BYTES / std::mem::size_of::<Node>() / 4]; // a quarter of the budget
+        d.add(big, None);
+        for _ in 0..10 {
+            d.checkpoint();
+        }
+        assert!(d.undo.len() < 5 && d.undo.len() > 1, "{}", d.undo.len());
+        d.shapes[0].c.nodes = vec![Node::default(); UNDO_BYTES / std::mem::size_of::<Node>() * 2]; // bigger than all of it
+        d.checkpoint();
+        d.shapes.clear();
+        assert!(d.undo.len() == 1 && d.undo() && d.shapes.len() == 1, "the last step stays");
     }
 
     #[test]
