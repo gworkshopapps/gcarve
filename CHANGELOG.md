@@ -2,6 +2,16 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.67 (2026-12-14)
+
+New
+- The Text tool's Font list now has an "On this computer" section: every font installed on your computer (on Windows the Fonts folder and your own fonts folder, on a Mac and Linux the system and user font folders), besides GCarve's own fonts.
+- Command line: gcarve fonts lists those fonts (--json too).
+
+Fixes
+- Fonts are listed by their English names, so a family like Verdana opens its regular face instead of its bold one.
+- Parasolid (.x_t) and other 3D CAD files now get a hint on how to export them in a format GCarve reads, instead of a plain "can't open".
+
 ## 0.1.66 (2026-12-14)
 
 New
