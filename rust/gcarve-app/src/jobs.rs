@@ -220,7 +220,7 @@ impl Jobs {
     pub fn export_project(&mut self, project: &Path, user_posts: &crate::posts::UserPosts) -> String {
         let Some(job) = self.job_for(project) else { return i18n::t("Not inside a job folder").into() };
         let r = (|| -> Result<String, String> {
-            let text = std::fs::read_to_string(project).map_err(|e| e.to_string())?;
+            let text = crate::files::project_text(&std::fs::read(project).map_err(|e| e.to_string())?)?;
             let doc = project::load_project(&text)?;
             let stem = project.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             export_to_dir(&doc, &stem, &job.join("gcode"), user_posts)

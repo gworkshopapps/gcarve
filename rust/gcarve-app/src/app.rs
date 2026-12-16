@@ -558,7 +558,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = self.project_path.clone() {
-            match std::fs::write(&p, project::save_project(&self.canvas.doc)) {
+            match std::fs::write(&p, files::project_file(&self.canvas.doc)) {
                 Ok(()) => {
                     self.canvas.dirty = false;
                     self.recent = files::add_recent(&p);
@@ -576,7 +576,7 @@ impl App {
     }
 
     fn save_as(&mut self) {
-        let bytes = project::save_project(&self.canvas.doc).into_bytes();
+        let bytes = files::project_file(&self.canvas.doc);
         #[cfg(not(target_arch = "wasm32"))]
         self.files.save_project_as(self.doc_id, &self.name, bytes);
         #[cfg(target_arch = "wasm32")]
@@ -978,7 +978,7 @@ impl App {
             }
             ("saveas", _) => self.save_as(),
             // a .tlpt: this drawing, board, machine, layers and toolpaths as the start of new jobs
-            ("jobtemplate", _) => files::save(&format!("{}.tlpt", self.name), gcarve_core::project::save_project(&self.canvas.doc).into_bytes(), self.files.msg_tx.clone()),
+            ("jobtemplate", _) => files::save(&format!("{}.tlpt", self.name), files::project_file(&self.canvas.doc), self.files.msg_tx.clone()),
             // File ▸ Export Vectors: the selection, or every visible vector of this sheet
             ("vexport", kind) => {
                 let doc = &self.canvas.doc;
@@ -3299,7 +3299,7 @@ impl crate::mcp::McpApp for McpHost<'_> {
     fn save(&mut self, path: Option<&str>) -> Result<String, String> {
         let p = path.map(std::path::PathBuf::from).or_else(|| self.0.project_path.clone()).ok_or("this drawing was never saved: give a path ending in .tlp")?;
         let p = if p.extension().is_some_and(|e| e == "tlp") { p } else { p.with_extension("tlp") };
-        std::fs::write(&p, project::save_project(&self.0.canvas.doc)).map_err(|e| format!("cannot save {}: {e}", p.display()))?;
+        std::fs::write(&p, files::project_file(&self.0.canvas.doc)).map_err(|e| format!("cannot save {}: {e}", p.display()))?;
         self.0.canvas.dirty = false;
         self.0.recent = files::add_recent(&p);
         self.0.project_path = Some(p.clone());

@@ -2,6 +2,14 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.71 (2026-12-16)
+
+New
+- Smaller save files: GCarve now saves projects (.tlp) and job templates (.tlpt) compressed, usually 10 to 25 times smaller. The file ending stays the same, and GCarve opens both compressed and older uncompressed files.
+
+Note
+- GCarve 0.1.69 and older cannot open a project saved by 0.1.71. Update every computer you move projects between (0.1.70 and later open both kinds).
+
 ## 0.1.70 (2026-12-16)
 
 New

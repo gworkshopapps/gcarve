@@ -645,6 +645,28 @@ pub fn gunzip(z: &[u8]) -> Option<Vec<u8>> {
     (crc32fast::hash(&plain) == crc && plain.len() as u32 == len).then_some(plain)
 }
 
+/// Gzip (RFC 1952, one deflate stream): what `gunzip` reads back.
+pub fn gzip(plain: &[u8]) -> Vec<u8> {
+    let mut z = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    z.extend(miniz_oxide::deflate::compress_to_vec(plain, 6));
+    z.extend(crc32fast::hash(plain).to_le_bytes());
+    z.extend((plain.len() as u32).to_le_bytes());
+    z
+}
+
+/// A project as it is written to a file (owner 2026-12-16): gzipped, same file ending. `load` and `project_text`
+/// read both kinds. The cloud is sent plain JSON (the server compresses what it stores). GCarve 0.1.69 and older
+/// cannot open these.
+pub fn project_file(doc: &Document) -> Vec<u8> {
+    gzip(project::save_project(doc).as_bytes())
+}
+
+/// The JSON text of a saved project file, plain or gzipped.
+pub fn project_text(bytes: &[u8]) -> Result<String, String> {
+    let plain = if bytes.starts_with(&[0x1f, 0x8b]) { gunzip(bytes).ok_or_else(|| i18n::t("That file is damaged.").to_string())? } else { bytes.to_vec() };
+    String::from_utf8(plain).map_err(|e| e.to_string())
+}
+
 fn archive_kind(ext: &str, bytes: &[u8]) -> Option<&'static str> {
     match ext {
         "zip" => return Some("zip"),
@@ -1001,6 +1023,22 @@ mod dwg_tests {
 #[cfg(test)]
 mod gsk_tests {
     use super::*;
+
+    #[test]
+    fn a_saved_project_file_is_gzipped_and_opens_like_the_plain_one() {
+        let src = project::load_project(include_str!("../../../samples/showcase.tlp")).unwrap();
+        let (plain, z) = (project::save_project(&src), project_file(&src));
+        assert!(z.starts_with(&[0x1f, 0x8b]) && z.len() * 4 < plain.len(), "{} vs {}", z.len(), plain.len());
+        assert_eq!(project_text(&z).unwrap(), plain);
+        assert_eq!(project_text(plain.as_bytes()).unwrap(), plain);
+        for bytes in [&z[..], plain.as_bytes()] {
+            match load(&mut Document::default(), "job.tlp", bytes) {
+                Loaded::Project(d, _) => assert_eq!(project::save_project(&d), plain),
+                _ => panic!("not a project"),
+            }
+        }
+        assert!(project_text(&z[..z.len() - 3]).is_err());
+    }
 
     #[test]
     fn a_gsketch_model_opens_as_vectors_by_thickness() {

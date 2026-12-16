@@ -169,7 +169,7 @@ fn convert(from: &str, to: &str) -> Answer {
     let ext = to.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let items: Vec<(&gcarve_core::geom::Contour, &str)> = doc.shapes.iter().filter(|s| doc.shape_visible(s)).map(|s| (&s.c, doc.layers.get(s.layer as usize).map_or("", |l| l.name.as_str()))).collect();
     let bytes = match ext.as_str() {
-        "tlp" => gcarve_core::project::save_project(&doc).into_bytes(),
+        "tlp" => crate::files::project_file(&doc),
         "svg" => gcarve_core::svg::export_svg(&items, doc.material.w, doc.material.h).into_bytes(),
         "dxf" => gcarve_core::dxf::export_dxf(&items).into_bytes(),
         "dwg" => crate::files::dxf_to_dwg(&gcarve_core::dxf::export_dxf(&items)).map_err(|e| (FAILED, e))?,

@@ -259,7 +259,7 @@ impl JobsDialog {
                 let path = job.join(format!("{name}.tlp"));
                 let mut doc = gcarve_core::document::Document::default();
                 doc.tools = crate::toollib::load();
-                match std::fs::write(&path, gcarve_core::project::save_project(&doc)) {
+                match std::fs::write(&path, crate::files::project_file(&doc)) {
                     Ok(()) => {
                         jobs.refresh();
                         host.files.open_path(&path);
