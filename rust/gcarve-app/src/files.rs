@@ -620,6 +620,31 @@ pub const NO_ARCHIVES: &str = "Zip and other archive files are not accepted."; /
 
 /// What a file is when it is an archive (by its ending, or by its first bytes whatever it is called): .zip and
 /// friends are refused outright. A .3mf is a zip inside by design and is the one container let through (a 3D model).
+/// The contents of a gzip file (RFC 1952: header with optional extra / name / comment / header CRC, one deflate
+/// stream, CRC-32 + length). None when damaged, when the checksum is wrong, or past `MAX_IMPORT_BYTES` unpacked.
+pub fn gunzip(z: &[u8]) -> Option<Vec<u8>> {
+    if z.len() < 18 || z[..3] != [0x1f, 0x8b, 8] {
+        return None;
+    }
+    let (flags, mut at) = (z[3], 10usize);
+    if flags & 4 != 0 {
+        at += 2 + u16::from_le_bytes([*z.get(at)?, *z.get(at + 1)?]) as usize;
+    }
+    for bit in [8, 16] {
+        if flags & bit != 0 {
+            at += z.get(at..)?.iter().position(|&b| b == 0)? + 1; // file name, comment: zero-terminated
+        }
+    }
+    if flags & 2 != 0 {
+        at += 2;
+    }
+    let body = z.get(at..z.len().checked_sub(8)?)?;
+    let plain = miniz_oxide::inflate::decompress_to_vec_with_limit(body, MAX_IMPORT_BYTES).ok()?;
+    let tail = &z[z.len() - 8..];
+    let (crc, len) = (u32::from_le_bytes(tail[..4].try_into().ok()?), u32::from_le_bytes(tail[4..].try_into().ok()?));
+    (crc32fast::hash(&plain) == crc && plain.len() as u32 == len).then_some(plain)
+}
+
 fn archive_kind(ext: &str, bytes: &[u8]) -> Option<&'static str> {
     match ext {
         "zip" => return Some("zip"),
@@ -694,6 +719,13 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
         return Loaded::Error(crate::i18n::tf("That file is {mb} MB; GCarve opens files up to {max} MB. A drawing this big is usually full of pictures or far too many points: simplify it in the program that made it.", &[("mb", &(bytes.len() >> 20)), ("max", &(MAX_IMPORT_BYTES >> 20))]));
     }
     let mut ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    // GSketch 0.1.35+ saves .gsk gzipped; our own project types are read the same way, plain or gzipped
+    if matches!(ext.as_str(), "gsk" | "tlp" | "tlpt") && bytes.starts_with(&[0x1f, 0x8b]) {
+        return match gunzip(bytes) {
+            Some(plain) if !plain.starts_with(&[0x1f, 0x8b]) => load(doc, name, &plain),
+            _ => Loaded::Error(i18n::t("That file is damaged.").to_string()),
+        };
+    }
     if let Some(kind) = archive_kind(&ext, bytes) {
         return Loaded::Error(format!("{NO_ARCHIVES} This looks like a {kind} file: unpack it first and open the drawing inside (.svg, .dxf, .tlp ...)."));
     }
@@ -991,6 +1023,16 @@ mod gsk_tests {
         assert!(matches!(load(&mut Document::default(), "x.gsk", br#"{"app":"Other"}"#), Loaded::Error(_)));
         assert!(matches!(load(&mut Document::default(), "x.gsk", br#"{"app":"GSketch","mesh":{}}"#), Loaded::Error(_)));
         assert!(matches!(load(&mut Document::default(), "x.gsk", b"\xff\xfe junk"), Loaded::Error(_)));
+        // GSketch 0.1.35+ gzips its saves: the same model opens a cut-off one is refused
+        let mut z = vec![0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3];
+        z.extend_from_slice(b"cabinet.gsk\0"); // flag 8: the file name, as gzip tools write it
+        z.extend(miniz_oxide::deflate::compress_to_vec(gsk.as_bytes(), 6));
+        z.extend(crc32fast::hash(gsk.as_bytes()).to_le_bytes());
+        z.extend((gsk.len() as u32).to_le_bytes());
+        let mut d2 = Document::default();
+        assert!(matches!(load(&mut d2, "cabinet.gsk", &z), Loaded::Imported(..)), "gzipped .gsk");
+        assert_eq!(d2.shapes.len(), doc.shapes.len());
+        assert!(matches!(load(&mut Document::default(), "cabinet.gsk", &z[..z.len() - 9]), Loaded::Error(_)));
     }
 
     #[test]

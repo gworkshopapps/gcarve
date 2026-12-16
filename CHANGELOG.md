@@ -2,6 +2,16 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.70 (2026-12-16)
+
+New
+- GCarve Control: Start turns into a red Stop while a job runs, with Hold / Resume beside it, so starting and stopping happen in one place. After a stop, "Resume from line N" opens the start check set to carry on a little before where it stopped.
+- A new version is hard to miss: the update box opens by itself when GCarve starts and a newer version is out, and the top bar shows a solid "Update GCarve" button until you install it.
+- GSketch models saved by GSketch 0.1.35 and later (compressed .gsk files) open and import like the older ones.
+
+Fixes
+- Resize handles now snap with a corner handle too. A corner keeps the proportions and used to slide past the snap point, so snapping looked switched off; only Shift-drag and the side handles showed it.
+
 ## 0.1.69 (2026-12-16)
 
 New

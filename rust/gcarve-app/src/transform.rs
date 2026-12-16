@@ -115,9 +115,11 @@ impl Canvas {
             }
             Drag::Scale(h) => {
                 // the handle snaps like the pointer does, to everything but the selection itself (inbox #368)
+                let mut snapped = false;
                 let w = if self.snap && self.snap_prefs.handles {
                     let s = self.snap_at(w, &self.sel);
                     self.snap_mark = (s.kind == 2).then_some(s);
+                    snapped = s.to != w;
                     s.to
                 } else {
                     w
@@ -130,7 +132,14 @@ impl Canvas {
                 let mut sx = if matches!(h, 1 | 5) { 1.0 } else { (w.x - ax).abs() / w0 };
                 let mut sy = if matches!(h, 3 | 7) { 1.0 } else { (w.y - ay).abs() / h0 };
                 if h % 2 == 0 && !shift {
-                    let s = sx.max(sy); // corners keep proportions
+                    // corners keep proportions; a snapped corner takes the axis that lands nearest the snap
+                    // point (the larger scale overshot it, so the snap looked dead, #368 follow-up)
+                    let s = if snapped {
+                        let miss = |s: f64| ((ay + (w.y - ay).signum() * s * h0) - w.y).abs().min(((ax + (w.x - ax).signum() * s * w0) - w.x).abs());
+                        if miss(sx) <= miss(sy) { sx } else { sy }
+                    } else {
+                        sx.max(sy)
+                    };
                     (sx, sy) = (s, s);
                 }
                 (sx, sy) = (sx.max(1e-3), sy.max(1e-3));
@@ -279,6 +288,10 @@ mod tests {
         let b = bounds(&c.doc.shapes[0].c);
         assert!((b.x1 - 3.0).abs() < 1e-9 && (b.y1 - 1.4).abs() < 1e-9, "{b:?}");
         assert!(c.snap_mark.is_some());
+        // without Shift the corner keeps proportions and still lands on the snapped x (2 × 1 box → 3 × 1.5)
+        c.apply_handle_drag(pt(2.97, 1.42), false);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!((b.x1 - 3.0).abs() < 1e-9 && (b.w() - 2.0 * b.h()).abs() < 1e-9, "{b:?}");
         // the setting off: the handle follows the pointer exactly
         c.snap_prefs.handles = false;
         c.apply_handle_drag(pt(2.97, 1.42), true);

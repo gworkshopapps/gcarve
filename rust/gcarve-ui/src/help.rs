@@ -147,7 +147,8 @@ pub fn bar_button(ui: &mut egui::Ui) -> bool {
         return false;
     }
     let text = i18n::tf("Update {app}", &[("app", &crate::store::app())]);
-    ui.add(egui::Button::new(egui::RichText::new(text).color(crate::theme::accent())).frame(false)).clicked()
+    // a solid button, not a quiet link (owner 2026-12-16: an update must be very apparent)
+    ui.add(egui::Button::new(egui::RichText::new(text).strong().color(crate::theme::ON_ACCENT)).fill(crate::theme::accent())).clicked()
 }
 
 /// Dev / screenshots: behave as if `v` (at `url`) were the newest release.
@@ -350,6 +351,7 @@ impl Help {
         if !self.told && !quiet {
             if let Some((v, _)) = available() {
                 self.told = true;
+                self.update_open = !crate::store::frozen(); // the update box opens by itself, once per start (owner 2026-12-16); not in the UI tests, which share one process
                 return Some(format!("{} {v} is available: Help › Check for Updates", crate::store::app()));
             }
         }

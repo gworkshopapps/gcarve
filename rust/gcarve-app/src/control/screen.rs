@@ -145,7 +145,7 @@ impl ControlApp {
                 Ok("control-sim") => app.link.connect_sim(),
                 Ok("control-start") => {
                     app.link.connect_sim();
-                    app.open_start();
+                    app.open_start(None);
                 }
                 Ok("control-surface") => {
                     app.link.connect_sim();
@@ -171,9 +171,11 @@ impl ControlApp {
         }
     }
 
-    fn open_start(&mut self) {
+    /// `from`: open with "Start from line" already on at that line (Resume from where it stopped)
+    fn open_start(&mut self, from: Option<usize>) {
         let (errors, warnings) = self.link.start_check();
-        self.start = Some(StartDialog { errors, warnings, ack: false, from_on: false, from: self.link.suggested_resume_line().to_string() });
+        let line = from.map_or_else(|| self.link.suggested_resume_line().to_string(), |n| n.to_string());
+        self.start = Some(StartDialog { errors, warnings, ack: false, from_on: from.is_some(), from: line });
     }
 
     fn connect(&mut self) {
@@ -521,15 +523,28 @@ impl ControlApp {
                 });
             });
         }
+        // one run spot: Start turns into Stop while a job runs, Hold / Resume beside it
+        let hold = self.link.hold();
         ui.horizontal(|ui| {
-            if filled(ui, self.link.connected() && free && !self.link.program_name.is_empty(), i18n::t("Start"), OK_GREEN, 90.0).clicked() {
-                self.open_start();
+            if self.link.streaming || hold {
+                if filled(ui, self.link.connected(), i18n::t("Stop"), STOP_RED, 90.0).tip(i18n::t("Feed hold + reset: motion and spindle stop. Use the machine's E-stop for emergencies.")).clicked() {
+                    self.link.stop();
+                }
+            } else if filled(ui, self.link.connected() && free && !self.link.program_name.is_empty(), i18n::t("Start"), OK_GREEN, 90.0).clicked() {
+                self.open_start(None);
             }
-            let hold = self.link.hold();
             if ui.add_enabled(self.link.connected() && (self.link.streaming || hold), egui::Button::new(if hold { i18n::t("Resume") } else { i18n::t("Hold") }).min_size(egui::vec2(90.0, 0.0))).clicked() {
                 if hold { self.link.resume() } else { self.link.pause() }
             }
         });
+        if let (Some(n), false) = (self.link.stopped_line, self.link.streaming || hold) {
+            ui.horizontal(|ui| {
+                if filled(ui, self.link.connected() && free, &crate::i18n::tf("Resume from line {n}", &[("n", &n)]), theme::accent(), 90.0).tip(i18n::t("Starts again a little before where the job was stopped: the machine lifts, starts the spindle, moves over that point and feeds down slowly.")).clicked() {
+                    self.open_start(Some(n));
+                }
+                small_wrap(ui, i18n::t("Stopped partway. Check the zero and the bit first."));
+            });
+        }
         let c = self.link.connected();
         if ui.add_enabled(c && free && !self.link.program.motions.is_empty(), egui::Button::new(i18n::t("Outline the job"))).on_hover_text(i18n::t("Traces the cut's outer box above the board, bit up and spindle off: check it fits before you start")).clicked() {
             self.link.outline();

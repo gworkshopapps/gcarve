@@ -90,6 +90,10 @@ pub struct Link {
     tool_said: String,
     /// held after a program line was rejected: Resume is refused until Stop / a new start
     stopped_on_error: bool,
+    /// program line = streamed line + this (a resumed run streams a preamble first); None = not traceable (leveled)
+    run_base: Option<i32>,
+    /// where the operator stopped a run: "Resume from line" starts there
+    pub stopped_line: Option<usize>,
     c: Ctl,
 }
 
@@ -120,6 +124,8 @@ impl Default for Link {
             program_rev: 0,
             tool_said: String::new(),
             stopped_on_error: false,
+            run_base: Some(0),
+            stopped_line: None,
             c: Ctl::default(),
         }
     }
@@ -164,7 +170,8 @@ impl Link {
     }
     /// last program line the controller accepted
     pub fn progress_line(&self) -> i32 {
-        self.streamer.source_line()
+        let l = self.streamer.source_line();
+        if l > 0 { (l + self.run_base.unwrap_or(0)).max(1) } else { 0 }
     }
     /// 0..1
     pub fn progress(&self) -> f64 {
@@ -924,6 +931,7 @@ impl Link {
             self.c.notes.0.push(crate::i18n::tf("Line {n}: this arc doesn't close. Its end is not the same distance from the center as its start, and a GRBL controller stops there (error 33). Export it again, or with arcs switched off in the post.", &[("n", &n)]));
         }
         self.height_map = None; // probed for the last program's cuts
+        self.stopped_line = None;
         self.streamer.load::<&str>(&[]);
         self.program_rev += 1;
         self.add_log(crate::i18n::tf("Loaded {name}: {lines} lines, {moves} moves", &[("name", &name), ("lines", &self.program.lines.len()), ("moves", &self.program.motions.len())]));
@@ -986,7 +994,7 @@ impl Link {
 
     /// grbl takes ~16 blocks ahead of the cut: back up past them so nothing is skipped
     pub fn suggested_resume_line(&self) -> i32 {
-        (self.streamer.source_line() - 20).max(1)
+        (self.progress_line() - 20).max(1)
     }
 
     /// `from_line` > 1: resume there (safe re-entry, grbl::resume_preamble)
@@ -996,6 +1004,7 @@ impl Link {
             return false;
         }
         let mut lines = self.program.lines.clone();
+        self.run_base = Some(0);
         if let (true, Some(map)) = (self.level_on, &self.height_map) {
             if from_line > 1 {
                 self.last_error = i18n::t("With Follow the surface on, start from the beginning (or switch it off to start from a line)").into();
@@ -1009,6 +1018,7 @@ impl Link {
                     return false;
                 }
             }
+            self.run_base = None; // the cut is split into pieces: no line-for-line map back to the file
             self.add_log(crate::i18n::tf("Following the probed surface ({r} in of rise and fall)", &[("r", &format!("{:.3}", map.range()))]));
         }
         if from_line > 1 {
@@ -1017,6 +1027,8 @@ impl Link {
                 self.last_error = crate::i18n::tf("Can't resume at line {from_line} (out of range, or the program sets its own zero or moves in relative steps before it)", &[("from_line", &from_line)]);
                 return false;
             }
+            // the file's lines from `from_line` on follow the preamble one for one
+            self.run_base = Some(from_line as i32 - 1 - (lines.len() - (self.program.lines.len() - from_line + 1)) as i32);
             self.add_log(crate::i18n::tf("Resuming at line {from_line}", &[("from_line", &from_line)]));
         }
         if !self.program.spindle_off_at_end {
@@ -1030,6 +1042,7 @@ impl Link {
         self.streamer.start();
         self.streaming = true;
         self.stopped_on_error = false;
+        self.stopped_line = None;
         self.last_error.clear();
         self.add_log(crate::i18n::tf("Started {name}", &[("name", &self.program_name)]));
         self.pump();
@@ -1073,6 +1086,9 @@ impl Link {
         }
         if self.streaming {
             self.add_log(i18n::t("Stopped by the operator"));
+            if self.run_base.is_some() && self.progress_line() > 0 {
+                self.stopped_line = Some(self.suggested_resume_line() as usize);
+            }
         }
         self.streaming = false;
     }
@@ -1350,11 +1366,14 @@ mod tests {
         settle(&mut l, &mut t);
         settle(&mut l, &mut t);
         assert!(!l.log.iter().any(|s| s.contains("ALARM:3")) && !l.streaming && !l.sim().unwrap().spindle_on(), "{}", l.log.join("\n"));
+        assert_eq!(l.stopped_line, Some(resume_at as usize), "the stop is remembered for Resume from line");
         // resume from a line after re-homing keeps the zero (sim keeps WCO across reset)
         l.home();
         settle(&mut l, &mut t);
         assert!(resume_at > 1 && l.start(resume_at as usize), "{}", l.last_error);
-        assert!(l.log.iter().any(|s| s.starts_with("Resuming at line")));
+        assert!(l.log.iter().any(|s| s.starts_with("Resuming at line")) && l.stopped_line.is_none());
+        run(&mut l, &mut t, |l| l.progress_line() > resume_at + 5 || !l.streaming);
+        assert!(l.progress_line() > resume_at, "a resumed run counts the file's own line numbers");
         run(&mut l, &mut t, |l| !l.streaming);
         assert!(l.last_error.is_empty(), "{}", l.last_error);
         let w = l.st.wpos();
