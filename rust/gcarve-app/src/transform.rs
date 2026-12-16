@@ -315,4 +315,47 @@ mod tests {
         let b = bounds(&c.doc.shapes[0].c);
         assert!((b.x0 - 0.4).abs() < 1e-9, "without Shift it goes both ways: {b:?}");
     }
+    /// #368 follow-up, end to end: real pointer events through `Canvas::ui` drag the top-right corner handle
+    /// (no Shift, so proportions are kept) towards another vector's corner; the box edge lands on it exactly.
+    /// With Snap off the same drag stops where the pointer stops.
+    #[test]
+    fn a_corner_handle_dragged_with_the_mouse_lands_on_another_vectors_corner() {
+        let run = |snap: bool| {
+            let mut c = Canvas::default();
+            let id = c.doc.add(make_rect(4.0, 4.0, 12.0, 8.0), None); // corner to drag: (12, 8)
+            c.doc.add(make_rect(15.0, 2.0, 21.0, 9.6), None); // its top-left corner: (15, 9.6)
+            c.tool = crate::canvas::Tool::Select;
+            c.snap = snap;
+            c.sel.insert(id);
+            c.sel_changed();
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 700.0));
+            let frame = |c: &mut Canvas, events: Vec<egui::Event>| {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        c.ui(ui, None, None);
+                    });
+                });
+                out.textures_delta.clear();
+            };
+            frame(&mut c, vec![]);
+            frame(&mut c, vec![]);
+            let v = c.view.as_ref().expect("the canvas has a view");
+            let (from, to) = (v.to_screen(pt(12.0, 8.0)), v.to_screen(pt(14.9, 9.56))); // stops 0.1 in short of the corner
+            let btn = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&mut c, vec![egui::Event::PointerMoved(from)]);
+            frame(&mut c, vec![btn(from, true)]);
+            for k in 1..=6 {
+                frame(&mut c, vec![egui::Event::PointerMoved(from + (to - from) * k as f32 / 6.0)]);
+            }
+            frame(&mut c, vec![btn(to, false)]);
+            bounds(&c.doc.find(id).unwrap().c)
+        };
+        let b = run(true);
+        assert!((b.x1 - 15.0).abs() < 1e-6, "snapped corner: {b:?}");
+        assert!((b.w() - 2.0 * b.h()).abs() < 1e-6 && b.x0 == 4.0 && b.y0 == 4.0, "proportions and anchor kept: {b:?}");
+        let b = run(false);
+        assert!((b.y1 - 9.56).abs() < 0.02 && (b.x1 - 15.0).abs() > 0.05, "Snap off follows the pointer: {b:?}");
+    }
+
 }
