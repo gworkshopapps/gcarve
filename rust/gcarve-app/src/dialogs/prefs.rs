@@ -52,10 +52,12 @@ pub struct SnapPrefs {
     pub kinds: u8,
     /// snap distance in screen pixels (2..50)
     pub px: f64,
+    /// the selection's resize handles snap like the pointer does (inbox #368; on when missing from older prefs)
+    pub handles: bool,
 }
 impl Default for SnapPrefs {
     fn default() -> Self {
-        SnapPrefs { kinds: SNAP_ALL, px: 8.0 }
+        SnapPrefs { kinds: SNAP_ALL, px: 8.0, handles: true }
     }
 }
 
@@ -237,6 +239,8 @@ pub fn snap_grid_ui(ui: &mut egui::Ui, s: &mut Synced, doc: &gcarve_core::docume
             }
         }
     });
+    checkbox(ui, &mut s.snap.handles, i18n::t("Resize handles snap to objects"))
+        .tip(i18n::t("Dragging a handle of the selection box lands its edge on points, edges and the grid of other vectors"));
     ui.horizontal(|ui| {
         ui.label(i18n::t("Snap distance"));
         ui.add(SpinBox::new(&mut s.snap.px, 2.0..=50.0).width(90.0));
@@ -550,7 +554,7 @@ mod tests {
         let s = Synced::default();
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v, json!({"boardW": 60.0, "boardH": 96.0, "boardT": 0.75, "material": "Plywood", "origin": 0, "zBottom": false, "units": "in",
-                             "post": "grbl-in", "snapOn": false, "grid": {"show": true, "spacing": 0.0, "major": 10, "rulers": true}, "snap": {"kinds": 63, "px": 8.0}}));
+                             "post": "grbl-in", "snapOn": false, "grid": {"show": true, "spacing": 0.0, "major": 10, "rulers": true}, "snap": {"kinds": 63, "px": 8.0, "handles": true}}));
         let mut t = s.clone();
         t.new_doc.board_w = 48.0;
         t.new_doc.units = "mm".into();

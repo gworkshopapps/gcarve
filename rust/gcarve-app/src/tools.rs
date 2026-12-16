@@ -407,7 +407,11 @@ impl Canvas {
     }
 
     /// Move the selection by `raw` with the selection's corners and centre snapping (node snaps beat grid snaps).
-    fn apply_move(&mut self, raw: Pt) {
+    /// `axis`: Shift held, the move keeps to the axis it has gone further along (inbox #368)
+    pub(crate) fn apply_move(&mut self, raw: Pt, axis: bool) {
+        let along_x = raw.x.abs() >= raw.y.abs();
+        let lock = |p: Pt| if !axis { p } else if along_x { pt(p.x, 0.0) } else { pt(0.0, p.y) };
+        let raw = lock(raw);
         let r = self.move_rect;
         let refs = [pt(r.x0, r.y0), pt(r.x1, r.y0), pt(r.x0, r.y1), pt(r.x1, r.y1), pt((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)];
         let mut best = Snap::default();
@@ -423,7 +427,10 @@ impl Canvas {
                 delta = raw + (s.to - target);
             }
         }
-        self.snap_mark = (best.kind == 2).then_some(best);
+        // on an axis the snap only slides along it: the mark shows only when it still lands
+        let kept = lock(delta);
+        self.snap_mark = (best.kind == 2 && dist(kept, delta) < 1e-9).then_some(best);
+        let delta = kept;
         for o in &self.orig {
             if let Some(s) = self.doc.find_mut(o.id) {
                 s.c = transformed(&o.c, &Affine::translate(delta.x, delta.y));
@@ -841,7 +848,7 @@ impl Canvas {
                     }
                     Drag::Move => {
                         if let Some(w) = hover_w {
-                            self.apply_move(w - self.press_w);
+                            self.apply_move(w - self.press_w, shift);
                         }
                     }
                     Drag::ReliefMove => {

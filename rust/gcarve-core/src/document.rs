@@ -1152,6 +1152,43 @@ impl Document {
         self.set_active_sheet(next);
     }
 
+    /// Moves sheet `from` to place `to` in the list (the others close up): shapes, toolpaths kept to one sheet,
+    /// pictures and back sides follow their sheet, and the sheet being worked on stays the same one.
+    pub fn move_sheet(&mut self, from: usize, to: usize) {
+        let n = self.sheets.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        self.sync_sheet();
+        // where each old sheet number ends up
+        let mut order: Vec<usize> = (0..n).collect();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let mut at = vec![0i32; n];
+        for (new, &old) in order.iter().enumerate() {
+            at[old] = new as i32;
+        }
+        let map = |j: &mut i32| {
+            if let Some(&k) = usize::try_from(*j).ok().and_then(|j| at.get(j)) {
+                *j = k;
+            }
+        };
+        self.shapes.iter_mut().for_each(|s| map(&mut s.sheet));
+        self.ops.iter_mut().filter(|o| o.sheet_scope >= 0).for_each(|o| map(&mut o.sheet_scope));
+        self.pictures.iter_mut().for_each(|p| map(&mut p.sheet));
+        let m = self.sheets.remove(from);
+        self.sheets.insert(to, m);
+        for m in &mut self.sheets {
+            if let Some((f, _)) = &mut m.back_of {
+                map(f);
+            }
+        }
+        let mut active = self.active_sheet;
+        map(&mut active);
+        self.active_sheet = -1; // reload the material from the list
+        self.set_active_sheet(active);
+    }
+
     pub fn set_active_sheet(&mut self, i: i32) {
         self.sync_sheet();
         self.active_sheet = clamp(i, 0, self.sheets.len() as i32 - 1);

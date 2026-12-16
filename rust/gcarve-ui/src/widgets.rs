@@ -880,7 +880,17 @@ fn menu_row(ui: &mut Ui, w: f32, h: f32) -> (Rect, Response) {
 
 /// style/MenuItem.qml: 28 px row, text at 30 px, shortcut dim at the right, blue rounded highlight; `check` draws
 /// the 16 px tick box at 8 px
+/// a menu row for an action that removes something (Remove Sheet, Delete Layer): red text, a red highlight
+pub fn menu_item_danger(ui: &mut Ui, text: &str) -> Response {
+    let id = egui::Id::new("menu-danger-row");
+    ui.data_mut(|d| d.insert_temp(id, true));
+    let r = menu_row_paint(ui, text, "", None, false);
+    ui.data_mut(|d| d.remove_temp::<bool>(id));
+    r
+}
+
 fn menu_row_paint(ui: &mut Ui, text: &str, shortcut: &str, check: Option<bool>, arrow: bool) -> Response {
+    let danger = ui.data(|d| d.get_temp::<bool>(egui::Id::new("menu-danger-row"))).unwrap_or(false);
     let enabled = ui.is_enabled();
     let g = galley(ui, text, font(FONT_SIZE));
     let shortcut = &*crate::theme::keys(shortcut);
@@ -890,7 +900,7 @@ fn menu_row_paint(ui: &mut Ui, text: &str, shortcut: &str, check: Option<bool>, 
     let hl = enabled && (resp.hovered() || resp.has_focus());
     let p = ui.painter();
     if hl {
-        p.rect_filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.top()), pos2(rect.right() - 2.0, rect.bottom())), 5.0, accent());
+        p.rect_filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.top()), pos2(rect.right() - 2.0, rect.bottom())), 5.0, if danger { crate::theme::danger() } else { accent() });
     }
     if let Some(on) = check {
         let b = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 8.0), vec2(16.0, 16.0));
@@ -900,7 +910,7 @@ fn menu_row_paint(ui: &mut Ui, text: &str, shortcut: &str, check: Option<bool>, 
             p.add(egui::Shape::line(vec![o + vec2(3.5, 8.5), o + vec2(6.5, 11.5), o + vec2(12.5, 4.5)], Stroke::new(1.8, Color32::WHITE)));
         }
     }
-    let col = if !enabled { text_disabled() } else if hl { Color32::WHITE } else { crate::theme::text() };
+    let col = if !enabled { text_disabled() } else if hl { Color32::WHITE } else if danger { crate::theme::danger() } else { crate::theme::text() };
     p.galley(pos2(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, col);
     if !shortcut.is_empty() {
         let sc = if !enabled { text_disabled() } else if hl { c(0xdfe9f5) } else { text_dim() };

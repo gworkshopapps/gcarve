@@ -114,6 +114,14 @@ impl Canvas {
                 Affine::translate(c.x, c.y) * Affine::rotate(a) * Affine::translate(-c.x, -c.y)
             }
             Drag::Scale(h) => {
+                // the handle snaps like the pointer does, to everything but the selection itself (inbox #368)
+                let w = if self.snap && self.snap_prefs.handles {
+                    let s = self.snap_at(w, &self.sel);
+                    self.snap_mark = (s.kind == 2).then_some(s);
+                    s.to
+                } else {
+                    w
+                };
                 let r = self.move_rect;
                 // the anchor = the opposite handle; edges only change their own axis
                 let ax = if matches!(h, 0 | 6 | 7) { r.x1 } else { r.x0 };
@@ -256,5 +264,42 @@ mod tests {
         let b = bounds(&c.doc.shapes[0].c);
         assert!((b.x1 + 0.5).abs() < 1e-6 && (b.y1 - 0.5).abs() < 1e-6, "{b:?}");
         assert_eq!(c.pivot(), pt(0.0, 0.0), "pivot kept for the same selection");
+    }
+
+    /// inbox #368: a resize handle lands on another vector's corner; Shift keeps a move on one axis
+    #[test]
+    fn handles_snap_to_other_vectors_and_shift_keeps_a_move_on_one_axis() {
+        let mut c = canvas_with_square();
+        c.doc.add(make_rect(3.0, 0.0, 1.0, 1.4), None); // its top-left corner is at (3, 1.4)
+        c.snap = true;
+        c.snap_prefs.kinds = crate::dialogs::prefs::SNAP_POINTS;
+        // Shift frees the corner; the pointer stops 0.03 short of the corner and snaps onto it
+        c.start_handle_drag(4, pt(2.0, 1.0));
+        c.apply_handle_drag(pt(2.97, 1.42), true);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!((b.x1 - 3.0).abs() < 1e-9 && (b.y1 - 1.4).abs() < 1e-9, "{b:?}");
+        assert!(c.snap_mark.is_some());
+        // the setting off: the handle follows the pointer exactly
+        c.snap_prefs.handles = false;
+        c.apply_handle_drag(pt(2.97, 1.42), true);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!((b.x1 - 2.97).abs() < 1e-9 && (b.y1 - 1.42).abs() < 1e-9, "{b:?}");
+        assert!(c.doc.undo());
+        // a move with Shift: mostly sideways, so it stays on its row
+        c.drag = Drag::None;
+        c.sel_changed();
+        c.snap = false;
+        c.doc.checkpoint();
+        c.orig = c.sel.iter().filter_map(|i| c.doc.find(*i).cloned()).collect();
+        c.move_rect = c.sel_rect;
+        c.apply_move(pt(5.0, 0.7), true);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!((b.x0 - 5.0).abs() < 1e-9 && b.y0.abs() < 1e-9, "{b:?}");
+        c.apply_move(pt(0.4, -2.0), true);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!(b.x0.abs() < 1e-9 && (b.y0 + 2.0).abs() < 1e-9, "{b:?}");
+        c.apply_move(pt(0.4, -2.0), false);
+        let b = bounds(&c.doc.shapes[0].c);
+        assert!((b.x0 - 0.4).abs() < 1e-9, "without Shift it goes both ways: {b:?}");
     }
 }

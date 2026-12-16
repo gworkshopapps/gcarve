@@ -585,16 +585,7 @@ pub fn sheet_tabs(ui: &mut egui::Ui, sh: &mut Shell, doc: &Document, all: bool) 
                             sh.push(format!("sheet:{i}"));
                         }
                         let resp = resp.tip(i18n::t("Click to work on this sheet · double-click to rename"));
-                        resp.context_menu(|ui| {
-                            if crate::widgets::menu_item(ui, i18n::t("Rename…"), "").clicked() {
-                                sh.sheet_rename = Some((i, name.clone()));
-                                ui.close();
-                            }
-                            if !current && crate::widgets::menu_item(ui, i18n::t("Work on this sheet"), "").clicked() {
-                                sh.push(format!("sheet:{i}"));
-                                ui.close();
-                            }
-                        });
+                        egui::Popup::context_menu(&resp).style(crate::widgets::menu_style).show(|ui| sheet_menu(ui, sh, doc, i, &name, count, all));
                     }
                 });
             });
@@ -619,6 +610,66 @@ pub fn sheet_tabs(ui: &mut egui::Ui, sh: &mut Shell, doc: &Document, all: bool) 
             }
         });
     });
+}
+
+/// A sheet tab's right-click menu (owner 2026-12-15: "add more options in the right click for the sheets … and
+/// make it look better"): the sheet's name and board on top, then working on it, making and arranging sheets,
+/// and removing it last, apart from the rest.
+fn sheet_menu(ui: &mut egui::Ui, sh: &mut Shell, doc: &Document, i: usize, name: &str, count: usize, all: bool) {
+    use crate::widgets::{menu_item, menu_separator, submenu};
+    fn go(ui: &mut egui::Ui, sh: &mut Shell, on: bool, text: &str, cmd: String) {
+        if ui.add_enabled_ui(on, |ui| menu_item(ui, text, "")).inner.clicked() {
+            sh.push(cmd);
+            ui.close();
+        }
+    }
+    let n = doc.sheets.len().max(1);
+    let current = i as i32 == doc.active_sheet;
+    let m = if current { &doc.material } else { doc.sheets.get(i).unwrap_or(&doc.material) };
+    // heading: the name, then the board and how much is on it
+    ui.add_space(4.0);
+    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.label(RichText::new(name).family(crate::widgets::bold_family()).color(theme::text_strong()));
+        // as the board line elsewhere (`board_summary`): 2 decimals for sizes, the unit's own for the thickness
+        let (unit, u, dt) = unit(doc);
+        let d = if unit == "mm" { 1 } else { 2 };
+        let size = format!("{:.d$} × {:.d$} × {:.dt$} {unit}", m.w * u, m.h * u, m.t * u);
+        let kind = if m.kind.trim().is_empty() { String::new() } else { format!("{} · ", m.kind.trim()) };
+        ui.label(RichText::new(format!("{kind}{size} · {}", i18n::tf("{count} vectors", &[("count", &count)]))).size(11.0).color(theme::text_dim()));
+    });
+    menu_separator(ui);
+    if !current {
+        go(ui, sh, true, i18n::t("Work on This Sheet"), format!("sheet:{i}"));
+    }
+    if menu_item(ui, i18n::t("Rename…"), "").clicked() {
+        sh.sheet_rename = Some((i, if doc.sheet_name(i) == format!("Sheet {}", i + 1) { String::new() } else { name.to_string() }));
+        ui.close();
+    }
+    go(ui, sh, true, i18n::t("Board Size and Settings…"), format!("sheetmenu:board:{i}"));
+    menu_separator(ui);
+    go(ui, sh, true, i18n::t("Add a Sheet After This One"), format!("sheetmenu:add:{i}"));
+    go(ui, sh, true, i18n::t("Duplicate Sheet"), format!("sheetmenu:duplicate:{i}"));
+    submenu(ui, i18n::t("Make a Back Side"), |ui| {
+        go(ui, sh, true, i18n::t("Flip Left to Right"), format!("sheetmenu:back-lr:{i}"));
+        go(ui, sh, true, i18n::t("Flip Top to Bottom"), format!("sheetmenu:back-tb:{i}"));
+    });
+    menu_separator(ui);
+    go(ui, sh, i > 0, i18n::t("Move Left"), format!("sheetmenu:move:{i}:{}", i.saturating_sub(1)));
+    go(ui, sh, i + 1 < n, i18n::t("Move Right"), format!("sheetmenu:move:{i}:{}", i + 1));
+    go(ui, sh, true, if all { i18n::t("Show One Sheet") } else { i18n::t("Show All Sheets") }, "allsheets".into());
+    menu_separator(ui);
+    let before = if i > 0 { doc.sheet_name(i - 1) } else { doc.sheet_name(1) };
+    let r = ui.add_enabled_ui(n > 1, |ui| crate::widgets::menu_item_danger(ui, i18n::t("Remove Sheet"))).inner;
+    let r = if n > 1 {
+        r.on_hover_text(i18n::tf("Its vectors move to {sheet}. Undo brings the sheet back.", &[("sheet", &before)]))
+    } else {
+        r.on_disabled_hover_text(i18n::t("A drawing keeps at least one sheet."))
+    };
+    if r.clicked() {
+        sh.push(format!("sheetmenu:remove:{i}"));
+        ui.close();
+    }
+    ui.add_space(2.0);
 }
 
 /// the status-bar Snap popover (View ▸ Snap Settings… opens it too)

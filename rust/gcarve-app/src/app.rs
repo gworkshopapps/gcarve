@@ -1422,6 +1422,44 @@ impl App {
                     self.canvas.touch();
                 }
             }
+            // the sheet tab's menu: "<sheet>" or "<sheet>:<more>"
+            ("sheetmenu", v) => {
+                let mut it = v.split(':');
+                let (what, j) = (it.next().unwrap_or(""), it.next().and_then(|j| j.parse::<usize>().ok()));
+                let n = self.canvas.doc.sheets.len();
+                let Some(j) = j.filter(|&j| j < n.max(1)) else { return };
+                match what {
+                    "board" => {
+                        self.canvas.go_to_sheet(j);
+                        self.run(ctx, "board");
+                    }
+                    "add" => {
+                        self.canvas.add_sheet(); // checkpoint, the new sheet is the active one, last in the list
+                        let last = self.canvas.doc.sheets.len() - 1;
+                        self.canvas.doc.move_sheet(last, j + 1);
+                        self.canvas.go_to_sheet(j + 1);
+                    }
+                    "duplicate" => self.canvas.duplicate_sheet(j),
+                    "move" => {
+                        if let Some(to) = it.next().and_then(|t| t.parse::<usize>().ok()).filter(|&t| t < n && t != j) {
+                            self.canvas.doc.checkpoint();
+                            self.canvas.doc.move_sheet(j, to);
+                            self.canvas.mutated();
+                        }
+                    }
+                    "back-lr" | "back-tb" => {
+                        self.canvas.go_to_sheet(j);
+                        self.run(ctx, &format!("sheet:{what}"));
+                    }
+                    "remove" if n > 1 => {
+                        self.canvas.doc.checkpoint();
+                        self.canvas.doc.remove_sheet(j as i32);
+                        self.canvas.sel.clear();
+                        self.canvas.touch();
+                    }
+                    _ => {}
+                }
+            }
             ("sheetname", v) => {
                 // "<sheet>:<name>" from the sheet tabs (empty name = back to "Sheet N")
                 if let Some((j, name)) = v.split_once(':').and_then(|(j, n)| j.parse::<usize>().ok().map(|j| (j, n))) {

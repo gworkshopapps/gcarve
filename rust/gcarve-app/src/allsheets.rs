@@ -89,6 +89,43 @@ impl Canvas {
         self.touch();
     }
 
+    /// A copy of sheet `j` right after it: the same board, every vector on it, and the toolpaths that use only
+    /// those vectors (through the clipboard code, so groups, texts and bits come along); it becomes the active one.
+    pub fn duplicate_sheet(&mut self, j: usize) {
+        if j >= self.doc.sheets.len() {
+            return;
+        }
+        self.doc.checkpoint();
+        self.doc.sync_sheet();
+        let ids: std::collections::BTreeSet<i32> = self.doc.shapes.iter().filter(|s| s.sheet == j as i32).map(|s| s.id).collect();
+        let clip = gcarve_core::project::save_clip(&self.doc, &ids);
+        let name = self.doc.sheet_name(j);
+        let mut m = gcarve_core::document::Material { back_of: None, ..self.doc.sheets[j].clone() };
+        m.name = i18n::tf("{sheet} copy", &[("sheet", &name)]);
+        self.doc.sheets.push(m);
+        let last = self.doc.sheets.len() - 1;
+        self.doc.move_sheet(last, j + 1);
+        self.doc.set_active_sheet(j as i32 + 1);
+        let keep = self.doc.active_layer;
+        let ops_before = self.doc.ops.len();
+        self.sel = gcarve_core::project::load_clip(&clip, &mut self.doc, gcarve_core::geom::Pt::default());
+        // the copies keep their originals' layers: the clip holds the shapes in document order and the new ids
+        // count up in the same order
+        let layers: Vec<i32> = self.doc.shapes.iter().filter(|s| ids.contains(&s.id)).map(|s| s.layer).collect();
+        for (id, layer) in self.sel.clone().into_iter().zip(layers) {
+            if let Some(ns) = self.doc.find_mut(id) {
+                ns.layer = layer;
+            }
+        }
+        // their toolpaths cut on the new sheet only
+        for op in self.doc.ops.iter_mut().skip(ops_before) {
+            op.sheet_scope = j as i32 + 1;
+        }
+        self.doc.active_layer = keep;
+        self.sel.clear();
+        self.mutated();
+    }
+
     /// End of a move drag: a selection whose centre is over another sheet's board goes to that sheet (shifted into
     /// its coordinates), and that sheet becomes the active one. Returns the sheet it went to.
     pub fn drop_on_other_sheet(&mut self) -> Option<usize> {

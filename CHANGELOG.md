@@ -2,7 +2,12 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
-## 0.1.69 (2026-12-15)
+## 0.1.69 (2026-12-16)
+
+New
+- Sheet tabs have a fuller right-click menu: the sheet's board size and vector count on top, then Rename, Board Size and Settings, Add a Sheet After This One, Duplicate Sheet (board, vectors and their toolpaths), Make a Back Side, Move Left / Right, Show All Sheets, and Remove Sheet (undoable).
+- Dragging a resize handle of the selection snaps its edge to points, edges and the grid of other vectors, like moving does. Snap settings › "Resize handles snap to objects" turns it off.
+- Hold Shift while dragging a selection to keep it on one axis (left-right or up-down).
 
 Fixes
 - Typing a new value into a number box (board thickness, sizes, depths, feeds) now replaces the old one: a click into the box selects what is in it. Before, the new digits were added to the old number ("0.7500.5"), and OK kept the old value without saying so.

@@ -1556,3 +1556,55 @@ fn three_sheets_get_three_sizes_in_job_setup() {
     let got: Vec<(f64, f64, f64)> = doc.sheets.iter().map(|m| (m.w, m.h, m.t)).collect();
     assert_eq!(got, vec![(48.0, 96.0, 0.5), (16.0, 24.0, 0.5), (24.0, 48.0, 0.75)], "each sheet keeps its own board");
 }
+
+/// Owner 2026-12-15: more in a sheet tab's right-click menu. Each item is used through the real menu: add after,
+/// duplicate (vectors and toolpaths come along, kept to the copy), move left / right, remove (undo brings it back).
+#[test]
+fn a_sheet_tabs_menu_adds_duplicates_moves_and_removes_sheets() {
+    let mut h = harness(true); // the showcase: two sheets
+    let menu = |h: &mut H, tab: &str, item: &str| {
+        let t = nodes(h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == tab).unwrap_or_else(|| panic!("sheet tab {tab}"));
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == t.id).expect("tab").click_secondary();
+        h.run_steps(4);
+        let it = nodes(h).into_iter().find(|n| n.label == item).unwrap_or_else(|| panic!("menu item {item} for {tab}"));
+        h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == it.id).expect("item").click();
+        h.run_steps(6);
+    };
+    let names = |h: &mut H| { let d = h.state_mut().test_doc(); (0..d.sheets.len()).map(|j| d.sheet_name(j)).collect::<Vec<_>>() };
+    let first = names(&mut h)[0].clone();
+    let on = |h: &mut H, j: i32| h.state_mut().test_doc().shapes.iter().filter(|s| s.sheet == j).count();
+    let n0 = names(&mut h).len();
+    let (shapes0, ops0) = (on(&mut h, 0), h.state_mut().test_doc().ops.len());
+    // the menu shows the sheet's board
+    let t = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == first).expect("first tab");
+    h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == t.id).unwrap().click_secondary();
+    h.run_steps(4);
+    assert!(nodes(&h).iter().any(|n| (n.label.contains(" × ") || n.value.contains(" × ")) && (n.label.contains("vectors") || n.value.contains("vectors"))), "the menu heading shows the board and its vectors");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    // duplicate: a copy right after it, with the same vectors, and toolpaths kept to it
+    menu(&mut h, &first, "Duplicate Sheet");
+    let ns = names(&mut h);
+    assert_eq!(ns.len(), n0 + 1);
+    assert_eq!(ns[1], format!("{first} copy"));
+    assert_eq!(on(&mut h, 1), shapes0, "the copy has every vector of the sheet");
+    let doc = h.state_mut().test_doc();
+    assert!(doc.ops.len() > ops0 && doc.ops[ops0..].iter().all(|o| o.sheet_scope == 1), "its toolpaths cut on the copy only");
+    // move the copy right, then back left
+    menu(&mut h, &format!("{first} copy"), "Move Right");
+    assert_eq!(names(&mut h)[2], format!("{first} copy"));
+    assert_eq!(on(&mut h, 2), shapes0, "its vectors moved with it");
+    menu(&mut h, &format!("{first} copy"), "Move Left");
+    assert_eq!(names(&mut h)[1], format!("{first} copy"));
+    // add a sheet after the first one
+    menu(&mut h, &first, "Add a Sheet After This One");
+    assert_eq!(names(&mut h).len(), n0 + 2);
+    assert_eq!(on(&mut h, 1), 0, "the new sheet is empty and second");
+    assert_eq!(h.state_mut().test_doc().active_sheet, 1, "and it is the one being worked on");
+    // remove the copy; undo brings it back
+    menu(&mut h, &format!("{first} copy"), "Remove Sheet");
+    assert_eq!(names(&mut h).len(), n0 + 1);
+    h.state_mut().test_push("undo");
+    h.run_steps(4);
+    assert_eq!(names(&mut h).len(), n0 + 2, "undo brings the sheet back");
+}
