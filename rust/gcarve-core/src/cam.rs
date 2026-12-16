@@ -3025,7 +3025,13 @@ pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &M
             if tool_idx < 0 || tool_idx as usize >= tools.len() {
                 continue;
             }
-            let ji = match job_tool.iter().position(|&t| t == tool_idx) {
+            // Which file: the files follow the toolpath list, a new one whenever the bit changes (inbox #370: a
+            // clearing pass and a later cut-out with the same bit shared one file, so running it freed the parts
+            // before the toolpaths between them were cut). A bit's file is carried on only while it is the newest
+            // file, or inside one toolpath (a V-carve and its clearing bit alternate shape by shape). With
+            // "Merge toolpaths that share a bit" there is one file per bit, as before.
+            let open = job_tool.iter().rposition(|&t| t == tool_idx).filter(|&j| m.merge || j + 1 == jobs.len() || job_last_op[j] == Some(i));
+            let ji = match open {
                 Some(ji) => ji,
                 None => {
                     let t = &tools[tool_idx as usize];

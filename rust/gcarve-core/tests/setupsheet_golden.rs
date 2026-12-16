@@ -35,6 +35,9 @@ fn no_times(html: &str) -> String {
     html.split(" min<").map(|p| p.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')).collect::<Vec<_>>().join("N min<")
 }
 
+/// Since 0.1.69 the reference differs from the C++ sheet on purpose in one thing: the files follow the toolpath
+/// list, a new file whenever the bit changes (inbox #370), so the showcase's 1/4 in bit has two files (01 and 04)
+/// where C++ had one. The reference file was rewritten from this engine's output then (its times are placeholders: the test ignores them).
 #[test]
 fn showcase_setup_sheet_matches_the_cpp_engine() {
     let doc = load_project(&std::fs::read_to_string(root().join("samples/showcase.tlp")).unwrap()).unwrap();

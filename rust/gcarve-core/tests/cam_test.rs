@@ -895,3 +895,32 @@ fn spaced_tabs_keep_to_their_least_and_most_and_can_start_at_the_start_point() {
     let first = Op { tab_at_start: true, ..held.clone() };
     assert!(dist(tabs(&big, &first)[0], pt(0.0, 0.0)) < 1e-6 && dist(tabs(&big, &held)[0], pt(0.0, 0.0)) > 1.0);
 }
+
+/// Inbox #370: a clearing pass and a later cut-out with the same bit shared one file, so running that file freed
+/// the parts before the toolpaths between them were cut. The files follow the toolpath list: a new file whenever
+/// the bit changes; a V-carve and its clearing bit (alternating shape by shape) still make one file each; and
+/// "Merge toolpaths that share a bit" keeps one file per bit.
+#[test]
+fn files_follow_the_toolpath_list_with_a_new_file_when_the_bit_changes() {
+    use gcarve_core::job::{Move, Toolpath};
+    let tools = default_tools();
+    let m = Material::default();
+    let tp = |name: &str, tool: i32| Toolpath { name: name.into(), tool, moves: vec![Move::rapid(Some(1.0), Some(1.0), Some(0.5)), Move::linear(None, None, Some(-0.1)), Move::linear(Some(2.0), None, None)], ..Default::default() };
+    let op = |name: &str, tool: i32| Op { name: name.into(), tool, ..Default::default() };
+    // 1: a two-bit pocket (bit 1 clears, bit 0 finishes)  2: a pocket with bit 0  3: the cut-out with bit 1
+    let ops = [op("Pocket", 0), op("Second", 0), op("Cut out", 1)];
+    let gen = vec![vec![tp("Pocket [clearance]", 1), tp("Pocket", -1)], vec![tp("Second", -1)], vec![tp("Cut out", -1)]];
+    let files = |m: &Material| build_jobs(&ops, &tools, &gen, m, "t").iter().map(|j| (j.tool.clone(), j.toolpaths.iter().map(|t| t.name.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let got = files(&m);
+    let (a, b) = (tools[1].name.clone(), tools[0].name.clone());
+    assert_eq!(got, vec![(a.clone(), vec!["Pocket [clearance]".to_string()]), (b.clone(), vec!["Pocket".to_string(), "Second".to_string()]), (a.clone(), vec!["Cut out".to_string()])], "clearing, then both pockets, then the cut-out in its own last file");
+    let names: Vec<String> = build_jobs(&ops, &tools, &gen, &m, "t").iter().map(|j| j.filename.clone()).collect();
+    assert!(names[0].starts_with("01_") && names[1].starts_with("02_") && names[2].starts_with("03_"), "numbered in cutting order: {names:?}");
+    // one toolpath whose two bits alternate shape by shape: still one file per bit
+    let v = [op("V", 0)];
+    let vg = vec![vec![tp("V [1]", -1), tp("V [clearance]", 1), tp("V [2]", -1), tp("V [clearance]", 1)]];
+    assert_eq!(build_jobs(&v, &tools, &vg, &m, "t").len(), 2);
+    // merged: one file per bit, as before
+    let merged = Material { merge: true, ..Material::default() };
+    assert_eq!(files(&merged).len(), 2);
+}
