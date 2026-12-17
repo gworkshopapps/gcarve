@@ -78,7 +78,7 @@ pub fn generate_turning(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         return res;
     }
     let circ = std::f64::consts::PI * dia;
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0 };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
     let mut at = pt(x0, 0.0);
     // one pass: the stretches (whole turns) that still have wood under `above`, cut no lower than `level`
     let mut pass = |tp: &mut Toolpath, (turns, xs, goal): &(usize, Vec<f64>, Vec<f64>), above: f64, level: f64| {
@@ -283,7 +283,7 @@ mod tests {
         let ok = generate_turning(&op, &t, &[line], &m);
         assert!(holding_issues(&m, &["Leg"], &[0.125], std::slice::from_ref(&ok.paths)).is_empty());
         // another toolpath that cuts at x = 1 (inside the chuck's 2 in) and at x = 19.5 (the tailstock's last inch)
-        let mut bad = Toolpath { name: "Groove".into(), tool: -1, feed_xy: 50.0, feed_z: 20.0, moves: Vec::new(), comp: 0 };
+        let mut bad = Toolpath { name: "Groove".into(), tool: -1, feed_xy: 50.0, feed_z: 20.0, moves: Vec::new(), comp: 0, plug: false };
         rapid_to(&mut bad, pt(1.0, 0.0), Some(0.6));
         cut_to(&mut bad, pt(1.0, 0.0), Some(-0.1));
         cut_to(&mut bad, pt(19.5, 0.0), Some(-0.1));

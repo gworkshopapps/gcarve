@@ -2,6 +2,11 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.73 (2026-12-17)
+
+Fixed
+- Inlay toolpath: the plug is now exported in its own files, named PLUG, with a note to cut it from a second board. Before, the pocket and the plug were written into the same file for each bit, at the same place on the board. If you exported an Inlay toolpath with an older version, export it again.
+
 ## 0.1.72 (2026-12-17)
 
 Fixed

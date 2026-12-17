@@ -428,7 +428,9 @@ fn vcarve() {
             assert!(!(x > 1.001 && x < 1.999 && y > 1.001 && y < 1.999));
         }
     }
-    assert_eq!(build_jobs(&[il], &default_tools(), &[ri.paths], &m, "t").len(), 2); // V-bit + clearance end mill
+    // V-bit + clearance end mill for the pocket, and the same two again for the plug (a second board: inbox #388)
+    let jobs = build_jobs(&[il], &default_tools(), &[ri.paths], &m, "t");
+    assert_eq!(jobs.iter().map(|j| j.filename.ends_with("_PLUG")).collect::<Vec<_>>(), [false, false, true, true]);
 }
 
 #[test]
@@ -922,5 +924,16 @@ fn files_follow_the_toolpath_list_with_a_new_file_when_the_bit_changes() {
     assert_eq!(build_jobs(&v, &tools, &vg, &m, "t").len(), 2);
     // merged: one file per bit, as before
     let merged = Material { merge: true, ..Material::default() };
-    assert_eq!(files(&merged).len(), 2);
+    assert_eq!(files(&merged).len(), 2);    // an inlay's plug (inbox #388) is cut from a second board: its own files, named so, merged or not
+    let inlay = [op("Inlay", 0)];
+    let plug = |name: &str, tool: i32| Toolpath { plug: true, ..tp(name, tool) };
+    let ig = vec![vec![tp("Inlay [1]", -1), tp("Inlay [2]", 1), plug("Inlay [3]", -1), plug("Inlay [4]", 1)]];
+    for m in [&m, &merged] {
+        let jobs = build_jobs(&inlay, &tools, &ig, m, "t");
+        let names: Vec<&str> = jobs.iter().map(|j| j.filename.as_str()).collect();
+        assert_eq!(jobs.len(), 4, "pocket and plug, a file per bit each: {names:?}");
+        assert!(!names[0].ends_with("_PLUG") && !names[1].ends_with("_PLUG") && names[2].ends_with("_PLUG") && names[3].ends_with("_PLUG"), "{names:?}");
+        assert!(jobs[2].notes.iter().any(|n| n.contains("SECOND board")) && jobs[0].notes.iter().all(|n| !n.contains("PLUG")));
+    }
 }
+

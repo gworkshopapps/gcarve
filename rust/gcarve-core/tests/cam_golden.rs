@@ -50,7 +50,7 @@ fn path(v: &Value) -> Toolpath {
             Move { kind: kind(a[0].as_u64().unwrap()), x: a[1].as_f64(), y: a[2].as_f64(), z: a[3].as_f64(), i: f(&a[4]), j: f(&a[5]) }
         })
         .collect();
-    Toolpath { name: v["name"].as_str().unwrap().into(), tool: v["tool"].as_i64().unwrap() as i32, feed_xy: f(&v["feed_xy"]), feed_z: f(&v["feed_z"]), moves, comp: 0 }
+    Toolpath { name: v["name"].as_str().unwrap().into(), tool: v["tool"].as_i64().unwrap() as i32, feed_xy: f(&v["feed_xy"]), feed_z: f(&v["feed_z"]), moves, comp: 0, plug: false }
 }
 fn paths(v: &Value) -> Vec<Toolpath> {
     v.as_array().unwrap().iter().map(path).collect()
@@ -137,6 +137,9 @@ fn generators_match_cpp() {
         // run back along the line at full depth now comes before the last lift. Compared without that run, and
         // the G-code text is not compared.
         let full_depth_run = name == "profile_open_on_ramp";
+        // inbox #388: an inlay's plug goes out in its own files (C++ wrote pocket and plug into one file per bit, at
+        // the same place on the same board); the moves are compared, the G-code files are not
+        let plug_apart = name == "inlay_star_no_clear";
         // ticket #344: with a clearing end mill the V-bit no longer walks the skeleton through the floor the end mill
         // cleared (C++ did), so only the end-mill paths and the warnings are compared; cam_test checks the V-bit path
         let trimmed = matches!(name, "vcarve_clearance_tool" | "vcarve_start_depth" | "inlay_square");
@@ -221,7 +224,7 @@ fn generators_match_cpp() {
             if strs(&c["safety"]) != cam::safety_issues(&ops, &tools, &gen, &m) {
                 return Err("safety lines differ".to_string());
             }
-            if !holes_first && !passes_in_order && !full_depth_run && !trimmed && !pruned && strs(&c["taps"]) != taps {
+            if !holes_first && !passes_in_order && !full_depth_run && !plug_apart && !trimmed && !pruned && strs(&c["taps"]) != taps {
                 return Err("WinCNC output differs".to_string());
             }
             Ok((d_raw, d))

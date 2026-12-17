@@ -747,7 +747,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
     let sample = 0.004_f64.max((r.w / r.nx as f64).min(r.h / r.ny as f64)); // along-line sampling
     let along_x = op.raster_angle % 180 == 0;
     if let (true, Some(rt)) = (op.rough, rough_tool) {
-        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0 };
+        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false };
         let sd = crate::cam::step_down(op.rough_stepdown, rt); // never 0: z -= 0 looped for ever
         let mut z = -sd;
         while z > -r.depth - 1e-9 {
@@ -759,7 +759,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
             res.paths.push(rough);
         }
     }
-    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0 };
+    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
     match rest.filter(|_| !op.waterline) {
         Some([]) => {
             res.warnings.push(format!("{}: rest machining needs an earlier 3D toolpath on this model; cutting everything", op.name));

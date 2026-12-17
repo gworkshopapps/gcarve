@@ -39,12 +39,14 @@ pub struct Toolpath {
     pub moves: Vec<Move>,
     /// cutter compensation the post writes round the cutting moves: 41 = G41 (cutter left), 42 = G42, 0 = none
     pub comp: u8,
+    /// the plug of an Inlay toolpath: cut from a second board, so it never shares a file with the pocket
+    pub plug: bool,
 }
 
 /// No bit override by default (`tool` -1 = the operation's bit): 0 would send the moves to the first bit's file.
 impl Default for Toolpath {
     fn default() -> Self {
-        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0 }
+        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0, plug: false }
     }
 }
 
