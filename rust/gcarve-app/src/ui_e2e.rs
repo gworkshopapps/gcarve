@@ -1608,3 +1608,37 @@ fn a_sheet_tabs_menu_adds_duplicates_moves_and_removes_sheets() {
     h.run_steps(4);
     assert_eq!(names(&mut h).len(), n0 + 2, "undo brings the sheet back");
 }
+
+/// inbox #380: a sheet tab keeps the view, so the Inlay Wizard's 4 in plug sheet was a speck in the corner of a view
+/// set for a 40 x 90 in board. A board the kept view shows tiny is fitted; boards of a like size keep the view.
+#[test]
+fn a_small_sheet_is_fitted_when_its_tab_is_picked_after_a_big_one() {
+    let mut h = harness(false);
+    let mut d = h.state_mut().test_doc();
+    d.material.w = 40.0;
+    d.material.h = 90.0;
+    let small = gcarve_core::document::Material { w: 4.0, h: 4.0, name: "Plug".into(), ..d.material.clone() };
+    d.sheets = vec![d.material.clone(), small, d.material.clone()];
+    d.active_sheet = 0;
+    h.state_mut().test_open("two.tlp", gcarve_core::project::save_project(&d).as_bytes());
+    h.run_steps(6);
+    let span = |h: &mut H, w: f64, t: f64| {
+        let (a, b) = (h.state_mut().test_to_screen(0.0, 0.0).expect("a view"), h.state_mut().test_to_screen(w, t).expect("a view"));
+        ((b.x - a.x).abs(), (b.y - a.y).abs())
+    };
+    let area = h.state_mut().test_canvas_rect();
+    let big = span(&mut h, 40.0, 90.0);
+    h.state_mut().test_push("sheet:1");
+    h.run_steps(4);
+    assert_eq!(h.state_mut().test_doc().active_sheet, 1);
+    let (w, t) = span(&mut h, 4.0, 4.0);
+    assert!(w > area.width() / 4.0 || t > area.height() / 4.0, "the small board fills the view: {w} x {t} px in {area:?}");
+    // back to the big one (the view now shows it far too large to see), then on to its twin: that one keeps the view
+    h.state_mut().test_push("sheet:0");
+    h.run_steps(4);
+    let again = span(&mut h, 40.0, 90.0);
+    h.state_mut().test_push("sheet:2");
+    h.run_steps(4);
+    assert_eq!(span(&mut h, 40.0, 90.0), again, "boards of one size keep the view");
+    let _ = big;
+}

@@ -39,11 +39,13 @@ pub struct Settings {
     pub probe_lift: f64,
     pub warm_rpm: i32,
     pub warm_sec: i32,
+    /// the screen shows and takes millimetres (inbox #384); everything stored here stays in inches
+    pub mm: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { host: "192.168.5.1".into(), port: 23, transport: 0, serial_port: String::new(), baud: 115200, jog_step: 0.1, jog_feed: 200.0, travel: [60.0, 96.0, 6.0], plate: 0.75, probe_max: 2.0, probe_feed: 5.0, probe_lift: 0.25, warm_rpm: 8000, warm_sec: 60 }
+        Settings { host: "192.168.5.1".into(), port: 23, transport: 0, serial_port: String::new(), baud: 115200, jog_step: 0.1, jog_feed: 200.0, travel: [60.0, 96.0, 6.0], plate: 0.75, probe_max: 2.0, probe_feed: 5.0, probe_lift: 0.25, warm_rpm: 8000, warm_sec: 60, mm: false }
     }
 }
 

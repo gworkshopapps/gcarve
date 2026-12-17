@@ -19,6 +19,11 @@ use crate::theme;
 const OK_GREEN: Color32 = Color32::from_rgb(0x3f, 0xbf, 0x7f);
 const STOP_RED: Color32 = Color32::from_rgb(0xd2, 0x3c, 0x22);
 const AXIS: [Color32; 3] = [Color32::from_rgb(0xff, 0x7a, 0x7a), Color32::from_rgb(0x7b, 0xd8, 0x8f), Color32::from_rgb(0x6c, 0xb6, 0xff)];
+/// mm per inch: settings, positions and feeds are inches inside; `Settings::mm` only changes the screen
+const MM: f64 = 25.4;
+/// jog steps offered, in the screen's unit
+const STEPS_IN: [f64; 5] = [0.001, 0.01, 0.1, 1.0, 4.0];
+const STEPS_MM: [f64; 5] = [0.01, 0.1, 1.0, 10.0, 100.0];
 const TRANSPORTS: [&str; 3] = ["Simulator", "Network (grblHAL)", "USB (serial)"]; // i18n
 
 #[derive(Default)]
@@ -30,8 +35,57 @@ struct StartDialog {
     from: String,
 }
 
+/// Desktop: the link is also driven between frames. A window that is minimized or covered gets no frames, and the
+/// frame loop was the only thing feeding the controller: its buffer ran dry and the bit stood still at depth with the
+/// spindle on (inbox #385). Between frames the link sits in `slot` and this thread calls `Link::update`; a frame takes
+/// it back for as long as it draws (`.1` = the screen has it; the other one is an empty stand-in).
+#[cfg(not(target_arch = "wasm32"))]
+struct Keeper {
+    slot: std::sync::Arc<std::sync::Mutex<(Link, bool)>>,
+    t0: std::time::Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Keeper {
+    fn new() -> Self {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new((Link::default(), true)));
+        let (weak, t0) = (std::sync::Arc::downgrade(&slot), std::time::Instant::now());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let Some(slot) = weak.upgrade() else { return };
+            let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.1 {
+                g.0.update(t0.elapsed().as_secs_f64());
+            }
+        });
+        Keeper { slot, t0 }
+    }
+    /// the one clock of the link: the frames and the thread must agree on it
+    fn now(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+    /// start of a frame: the screen holds the link
+    fn take(&self, link: &mut Link) {
+        let mut g = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.1 {
+            std::mem::swap(link, &mut g.0);
+            g.1 = true;
+        }
+    }
+    /// end of a frame: the thread keeps the machine fed until the next one
+    fn give(&self, link: &mut Link) {
+        let mut g = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if g.1 {
+            std::mem::swap(link, &mut g.0);
+            g.1 = false;
+        }
+    }
+}
+
 pub struct ControlApp {
     link: Link,
+    #[cfg(not(target_arch = "wasm32"))]
+    keeper: Keeper,
     cfg: Settings,
     files: Files,
     preview: Preview,
@@ -78,8 +132,14 @@ fn state_color(s: &str) -> Color32 {
         theme::text_dim()
     }
 }
-fn fmt(v: f64) -> String {
-    format!("{}{v:.4}", if v >= 0.0 { " " } else { "" })
+/// a position in inches, as the screen shows it
+fn fmt(v: f64, mm: bool) -> String {
+    let sp = if v >= 0.0 { " " } else { "" };
+    if mm { format!("{sp}{:.3}", v * MM) } else { format!("{sp}{v:.4}") }
+}
+/// the boxes of the surfacing dialog in the screen's unit
+fn surfacing_defaults(mm: bool) -> [String; 8] {
+    if mm { ["600", "600", "25", "40", "0.5", "1", "2500", "18000"] } else { ["24", "24", "1.0", "40", "0.02", "1", "100", "18000"] }.map(String::from)
 }
 fn num(s: &str) -> Option<f64> {
     s.trim().trim_end_matches(|c: char| c.is_alphabetic() || c == '/').trim().parse().ok()
@@ -94,6 +154,25 @@ fn filled(ui: &mut egui::Ui, enabled: bool, text: &str, fill: Color32, width: f3
 }
 
 impl ControlApp {
+    /// (screen units per inch, unit name)
+    fn unit(&self) -> (f64, &'static str) {
+        if self.cfg.mm { (MM, "mm") } else { (1.0, "in") }
+    }
+    fn set_mm(&mut self, mm: bool) {
+        if self.cfg.mm == mm {
+            return;
+        }
+        // the jog step goes to the same place in the other unit's row (0.1 in <-> 1 mm)
+        let (from, to) = if mm { (STEPS_IN, STEPS_MM) } else { (STEPS_MM, STEPS_IN) };
+        let shown = self.cfg.jog_step * self.unit().0;
+        let i = (0..from.len()).min_by(|a, b| (from[*a] - shown).abs().total_cmp(&(from[*b] - shown).abs())).unwrap_or(2);
+        self.cfg.mm = mm;
+        self.cfg.jog_step = to[i] / self.unit().0;
+        self.jog_feed = format!("{:.0}", self.cfg.jog_feed * self.unit().0);
+        (self.settings, self.surfacing) = (None, None); // their boxes were filled in the other unit
+        self.cfg.save();
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<String>) -> Self {
         theme::init();
         theme::apply(&cc.egui_ctx);
@@ -115,10 +194,12 @@ impl ControlApp {
         #[cfg(target_arch = "wasm32")]
         let _ = file;
         let mut app = ControlApp {
-            jog_feed: format!("{:.0}", cfg.jog_feed),
+            jog_feed: format!("{:.0}", cfg.jog_feed * if cfg.mm { MM } else { 1.0 }),
             port_text: cfg.port.to_string(),
             serial_ports: Link::serial_ports(),
             link,
+            #[cfg(not(target_arch = "wasm32"))]
+            keeper: Keeper::new(),
             cfg,
             files: Files::default(),
             preview: Preview::default(),
@@ -149,7 +230,7 @@ impl ControlApp {
                 }
                 Ok("control-surface") => {
                     app.link.connect_sim();
-                    app.surfacing = Some(["24", "24", "1.0", "40", "0.02", "1", "100", "18000"].map(String::from));
+                    app.surfacing = Some(surfacing_defaults(app.cfg.mm));
                 }
                 Ok("control-run") => {
                     app.link.connect_sim();
@@ -283,8 +364,9 @@ impl ControlApp {
                 if connected { self.link.disconnect() } else { self.connect() }
             }
             if IconButton::new("board").tip(i18n::t("Machine settings (travel, touch plate, warm-up)")).show(ui).clicked() {
+                let k = self.unit().0; // the first seven are lengths or feeds
                 let c = &self.cfg;
-                self.settings = Some([c.travel[0], c.travel[1], c.travel[2], c.plate, c.probe_max, c.probe_feed, c.probe_lift, f64::from(c.warm_rpm), f64::from(c.warm_sec)].map(|v| format!("{}", (v * 1000.0).round() / 1000.0)));
+                self.settings = Some([c.travel[0] * k, c.travel[1] * k, c.travel[2] * k, c.plate * k, c.probe_max * k, c.probe_feed * k, c.probe_lift * k, f64::from(c.warm_rpm), f64::from(c.warm_sec)].map(|v| format!("{}", (v * 1000.0).round() / 1000.0)));
             }
             // state pill
             let state = self.link.state().to_string();
@@ -307,10 +389,25 @@ impl ControlApp {
     }
 
     fn left(&mut self, ui: &mut egui::Ui) {
+        let ((k, un), mm) = (self.unit(), self.cfg.mm);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            section(ui, if mm { i18n::t("POSITION (work, mm)") } else { i18n::t("POSITION (work, in)") });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (name, to) in [("mm", true), ("in", false)] {
+                    if ui.add(egui::Button::new(RichText::new(name).size(11.0)).selected(mm == to)).tip(i18n::t("Show positions, jog steps and feeds in this unit. The program's own units are not changed.")).clicked() {
+                        pick = Some(to);
+                    }
+                }
+            });
+        });
+        if let Some(to) = pick {
+            self.set_mm(to); // the rest of this frame still draws in the old unit
+        }
         let l = &mut self.link;
         let (idle, free) = (l.idle(), !l.streaming || l.tool_wait().is_some()); // a tool change frees jog / zero / probe
-        ui.spacing_mut().item_spacing.y = 10.0;
-        section(ui, i18n::t("POSITION (work, in)"));
         let (w, m) = (l.st.wpos(), l.st.mpos);
         for (i, a) in ["X", "Y", "Z"].into_iter().enumerate() {
             ui.horizontal(|ui| {
@@ -318,8 +415,8 @@ impl ControlApp {
                 ui.vertical(|ui| {
                     ui.set_width(104.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(fmt([w.x, w.y, w.z][i])).monospace().size(24.0).color(theme::text()));
-                    ui.add(egui::Label::new(RichText::new(format!("machine {}", fmt([m.x, m.y, m.z][i]))).monospace().size(11.0).color(theme::text_dim())).extend());
+                    ui.label(RichText::new(fmt([w.x, w.y, w.z][i], mm)).monospace().size(24.0).color(theme::text()));
+                    ui.add(egui::Label::new(RichText::new(format!("machine {}", fmt([m.x, m.y, m.z][i], mm))).monospace().size(11.0).color(theme::text_dim())).extend());
                 });
                 if button(ui, idle && free, i18n::t("Zero")).clicked() {
                     l.zero_axes(a);
@@ -349,10 +446,11 @@ impl ControlApp {
         section(ui, "JOG");
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for s in [0.001, 0.01, 0.1, 1.0, 4.0] {
+            for shown in if mm { STEPS_MM } else { STEPS_IN } {
+                let s = shown / k;
                 let on = (self.cfg.jog_step - s).abs() < 1e-9;
-                let b = egui::Button::new(RichText::new(format!("{s}")).size(11.0)).selected(on).min_size(egui::vec2(52.0, 26.0));
-                if ui.add(b).clicked() {
+                let b = egui::Button::new(RichText::new(format!("{shown}")).size(11.0)).selected(on).min_size(egui::vec2(52.0, 26.0));
+                if ui.add(b).tip(format!("{shown} {un}")).clicked() {
                     self.cfg.jog_step = s;
                     self.cfg.save();
                 }
@@ -360,12 +458,12 @@ impl ControlApp {
         });
         ui.horizontal(|ui| {
             ui.label(i18n::t("Jog feed"));
-            if theme::unit_field(ui, &mut self.jog_feed, "in/min", 110.0).lost_focus() {
+            if theme::unit_field(ui, &mut self.jog_feed, if mm { "mm/min" } else { "in/min" }, 110.0).lost_focus() {
                 if let Some(v) = num(&self.jog_feed).filter(|v| *v > 0.0) {
-                    self.cfg.jog_feed = v;
+                    self.cfg.jog_feed = v / k;
                     self.cfg.save();
                 }
-                self.jog_feed = format!("{:.0}", self.cfg.jog_feed);
+                self.jog_feed = format!("{:.0}", self.cfg.jog_feed * k);
             }
         });
         let jog_ok = (idle || l.state() == "Jog") && free;
@@ -400,7 +498,7 @@ impl ControlApp {
             if button(ui, idle && free && !l.probing, if l.probing { i18n::t("Probing…") } else { i18n::t("Probe Z") }).clicked() {
                 l.probe_z(self.cfg.plate, self.cfg.probe_max, self.cfg.probe_feed, self.cfg.probe_lift);
             }
-            dim(ui, format!("plate {:.3} in", self.cfg.plate));
+            dim(ui, format!("plate {:.3} {un}", self.cfg.plate * k));
         });
         theme::hline(ui);
         section(ui, crate::i18n::t("FOLLOW THE SURFACE"));
@@ -430,7 +528,7 @@ impl ControlApp {
         });
         match l.height_map.as_ref().map(|m| (m.nx, m.ny, m.range())) {
             Some((nx, ny, range)) => {
-                dim(ui, format!("{nx} × {ny} points, {range:.3} in between the highest and the lowest"));
+                dim(ui, format!("{nx} × {ny} points, {:.3} {un} between the highest and the lowest", range * k));
                 ui.add_enabled(!l.streaming, crate::widgets::CheckBox::new(&mut l.level_on, i18n::t("Follow the surface when the program runs")));
             }
             None => l.level_on = false,
@@ -462,7 +560,7 @@ impl ControlApp {
             ui.add(egui::Label::new(name).truncate());
         });
         if button(ui, free, i18n::t("Surface the spoilboard…")).on_hover_text(i18n::t("Makes a flattening program for the area you give: zero X/Y at its corner and Z on the spoilboard top first")).clicked() {
-            self.surfacing = Some(["24", "24", "1.0", "40", "0.02", "1", "100", "18000"].map(String::from));
+            self.surfacing = Some(surfacing_defaults(self.cfg.mm));
         }
         if !self.queue.is_empty() {
             ui.label(RichText::new(i18n::t("From GCarve")).size(11.0).color(theme::text_dim()));
@@ -482,7 +580,8 @@ impl ControlApp {
         let p = &self.link.program;
         if !p.lines.is_empty() {
             let has = p.min.x < 1e299;
-            let r = |a: f64, b: f64| if has { format!("{a:.3} … {b:.3}") } else { "0.000 … 0.000".into() };
+            let (k, un) = self.unit();
+            let r = |a: f64, b: f64| if has { format!("{:.3} … {:.3} {un}", a * k, b * k) } else { "0.000 … 0.000".into() };
             let row_h = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 16.0); // label rows, like the Qt GridLayout
             egui::Grid::new("info").spacing([10.0, 2.0]).show(ui, |ui| {
                 for (k, v) in [(crate::i18n::t("Lines"), p.lines.len().to_string()), (crate::i18n::t("Est. time"), format!("{:.1} min", p.minutes)), (crate::i18n::t("X range"), r(p.min.x, p.max.x)), (crate::i18n::t("Y range"), r(p.min.y, p.max.y)), (crate::i18n::t("Z range"), r(p.min.z, p.max.z))] {
@@ -577,7 +676,9 @@ impl ControlApp {
                 }
             }
         });
-        dim(ui, crate::i18n::tf("Feed {f} in/min · Spindle {s} RPM", &[("f", &format!("{:.0}", self.link.st.feed)), ("s", &format!("{:.0}", self.link.st.rpm))]));
+        let (k, _) = self.unit();
+        let line = if self.cfg.mm { "Feed {f} mm/min · Spindle {s} RPM" } else { "Feed {f} in/min · Spindle {s} RPM" }; // i18n
+        dim(ui, crate::i18n::tf(line, &[("f", &format!("{:.0}", self.link.st.feed * k)), ("s", &format!("{:.0}", self.link.st.rpm))]));
     }
 
     fn console(&mut self, ui: &mut egui::Ui) {
@@ -599,12 +700,14 @@ impl ControlApp {
     }
 
     fn surfacing_ui(&mut self, ctx: &egui::Context) {
+        let (k, un) = self.unit();
+        let feed = if self.cfg.mm { "mm/min" } else { "in/min" };
         let Some(buf) = &mut self.surfacing else { return };
         let (mut ok, mut close) = (false, false);
         crate::widgets::Dialog::new(i18n::t("Surface the spoilboard")).show(ctx, |ui| {
             small_wrap(ui, i18n::t("Flattens the area from the work zero: set X/Y zero at its front-left corner and Z zero on the spoilboard top. The bit's center goes to every edge, so the whole area is cut."));
             egui::Grid::new("surfacing").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
-                for (i, (label, unit)) in [(i18n::t("Width (X)"), "in"), (i18n::t("Length (Y)"), "in"), (i18n::t("Bit diameter"), "in"), (i18n::t("Stepover"), "%"), (i18n::t("Depth per pass"), "in"), (i18n::t("Passes"), ""), (i18n::t("Feed"), "in/min"), (i18n::t("Spindle"), "rpm")].into_iter().enumerate() {
+                for (i, (label, unit)) in [(i18n::t("Width (X)"), un), (i18n::t("Length (Y)"), un), (i18n::t("Bit diameter"), un), (i18n::t("Stepover"), "%"), (i18n::t("Depth per pass"), un), (i18n::t("Passes"), ""), (i18n::t("Feed"), feed), (i18n::t("Spindle"), "rpm")].into_iter().enumerate() {
                     ui.label(label);
                     crate::widgets::unit_number(ui, &mut buf[i], unit, 120.0, |t| num(t).is_some());
                     ui.end_row();
@@ -615,7 +718,8 @@ impl ControlApp {
         if ok {
             // every box is needed: an empty spindle box was "M3 S0" (cutting with the spindle off), an empty
             // stepover the smallest one
-            let v: Vec<f64> = buf.iter().map(|s| num(s).unwrap_or(0.0)).collect();
+            // the program is written in inches: sizes, depth and feed come out of the screen's unit
+            let v: Vec<f64> = buf.iter().enumerate().map(|(i, s)| num(s).unwrap_or(0.0) / if [0, 1, 2, 4, 6].contains(&i) { k } else { 1.0 }).collect();
             if v[0] <= 0.0 || v[1] <= 0.0 || v[2] <= 0.0 || v[3] <= 0.0 || v[4] <= 0.0 || v[6] <= 0.0 || v[7] <= 0.0 {
                 self.link.last_error = i18n::t("Surfacing: width, length, bit, stepover, depth, feed and spindle speed must be above zero").into();
             } else {
@@ -629,19 +733,21 @@ impl ControlApp {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context) {
+        let ((k, un), mm) = (self.unit(), self.cfg.mm);
+        let feed = if mm { "mm/min" } else { "in/min" };
         let Some(buf) = &mut self.settings else { return };
         let mut close = false;
         let mut ok = false;
         crate::widgets::Dialog::new(i18n::t("Machine settings")).show(ctx, |ui| {
             egui::Grid::new("machine-settings").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                 let rows: [(Option<&str>, &str, &str); 9] = [
-                    (Some(i18n::t("Travel X / Y / Z (in)")), "X", "in"),
-                    (None, "Y", "in"),
-                    (None, i18n::t("Z (down from the top)"), "in"),
-                    (Some(i18n::t("Touch plate")), i18n::t("Plate thickness"), "in"),
-                    (None, i18n::t("Max probe travel"), "in"),
-                    (None, i18n::t("Probe feed"), "in/min"),
-                    (None, i18n::t("Lift after touch"), "in"),
+                    (Some(if mm { i18n::t("Travel X / Y / Z (mm)") } else { i18n::t("Travel X / Y / Z (in)") }), "X", un),
+                    (None, "Y", un),
+                    (None, i18n::t("Z (down from the top)"), un),
+                    (Some(i18n::t("Touch plate")), i18n::t("Plate thickness"), un),
+                    (None, i18n::t("Max probe travel"), un),
+                    (None, i18n::t("Probe feed"), feed),
+                    (None, i18n::t("Lift after touch"), un),
                     (Some(i18n::t("Spindle warm-up")), "RPM", "rpm"),
                     (None, i18n::t("Seconds"), "s"),
                 ];
@@ -658,7 +764,7 @@ impl ControlApp {
             (ok, close) = crate::widgets::ok_cancel(ui);
         });
         if ok {
-            let v: Vec<Option<f64>> = buf.iter().map(|s| num(s)).collect();
+            let v: Vec<Option<f64>> = buf.iter().enumerate().map(|(i, s)| num(s).map(|x| if i < 7 { x / k } else { x })).collect();
             let c = &mut self.cfg;
             let set = |dst: &mut f64, i: usize| {
                 if let Some(x) = v[i].filter(|x| *x >= 0.0) {
@@ -744,9 +850,22 @@ impl eframe::App for ControlApp {
         crate::app::end_process_on_mac();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keeper.take(&mut self.link);
+        self.frame(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keeper.give(&mut self.link);
+    }
+}
+
+impl ControlApp {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let was_streaming = self.link.streaming;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.link.update(self.keeper.now());
+        #[cfg(target_arch = "wasm32")]
         self.link.update(now);
         self.demo_step(now);
         if self.link.connected() || self.demo.is_some() {
@@ -803,5 +922,34 @@ impl eframe::App for ControlApp {
         self.surfacing_ui(&ctx);
         self.start_ui(&ctx);
         crate::widgets::focus_ring(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// inbox #385: with no frames at all (window covered or minimized) the link still talks to the machine
+    #[test]
+    fn the_link_is_kept_running_between_frames() {
+        let keeper = Keeper::new();
+        let mut link = Link::default();
+        link.connect_sim();
+        assert!(!link.st.valid, "nothing was read yet");
+        keeper.give(&mut link);
+        assert!(!link.connected(), "the screen holds the stand-in between frames");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        keeper.take(&mut link);
+        assert!(link.connected() && link.st.valid, "the keeper polled the controller while no frame ran: {:?}", link.log);
+        // while a frame holds it, the thread leaves it alone, and a second take changes nothing
+        keeper.take(&mut link);
+        assert!(link.connected());
+    }
+
+    #[test]
+    fn positions_read_in_the_screens_unit() {
+        assert_eq!(fmt(1.0, false), " 1.0000");
+        assert_eq!(fmt(1.0, true), " 25.400");
+        assert_eq!(fmt(-0.5, true), "-12.700");
     }
 }

@@ -78,6 +78,20 @@ impl Canvas {
         self.mutated();
     }
 
+    /// A sheet tab keeps the view, which suits boards of one size. After a change to a board that the view shows
+    /// tiny (under a quarter of it both ways) or not at all, fit that board: an inlay plug of 4 in was a speck in
+    /// the corner of a view set for a 40 x 90 in board, and read as "nothing on the screen" (inbox #380).
+    pub fn show_board_if_lost(&mut self) {
+        let Some((zoom, origin)) = self.view.as_ref().map(|v| (v.zoom, v.origin)) else { return };
+        let mut area = self.view_area(self.last_rect);
+        area.max.y -= self.bottom_inset;
+        let (w, h) = (self.doc.material.w as f32 * zoom, self.doc.material.h as f32 * zoom);
+        let board = egui::Rect::from_min_max(egui::pos2(origin.x, origin.y - h), egui::pos2(origin.x + w, origin.y));
+        if area.width() > 0.0 && (!area.intersects(board) || (w < area.width() / 4.0 && h < area.height() / 4.0)) {
+            self.zoom_board(self.last_rect);
+        }
+    }
+
     /// A new sheet with this board, unnamed and not anyone's back side; it becomes the active one.
     pub fn add_sheet(&mut self) {
         let doc = &mut self.doc;

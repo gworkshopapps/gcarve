@@ -1488,6 +1488,7 @@ impl App {
                         return;
                     }
                     self.canvas.go_to_sheet(i.max(0) as usize);
+                    self.canvas.show_board_if_lost();
                 }
             }
             ("layersel", v) => {

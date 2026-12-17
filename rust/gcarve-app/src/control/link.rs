@@ -1,6 +1,7 @@
 //! One connection to a GRBL-family controller (TCP or USB serial, desktop) or the built-in simulator (everywhere),
 //! C++ `app/machine.*` MachineLink. Protocol logic lives in gcarve_core::grbl; this moves bytes, polls status at 10 Hz
-//! and applies the safety rules. No threads besides the TCP connect: the UI calls `update(now)` every frame.
+//! and applies the safety rules. No threads of its own besides the TCP connect: the screen calls `update(now)` every frame, and on the desktop
+//! its keeper thread does between frames (a covered or minimized window gets none).
 
 #[allow(unused_imports)] // a file may only use it under one cfg
 use gcarve_ui::i18n;

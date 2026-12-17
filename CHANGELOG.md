@@ -2,6 +2,17 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.72 (2026-12-17)
+
+Fixed
+- GCarve Control: a running job no longer stalls when the Control window is covered, minimized or loses focus. The program is now fed to the machine in the background, whatever the window is doing.
+
+New
+- GCarve Control: an in / mm switch above the position read-out. Positions, jog steps, jog feed, the touch plate, program ranges, Machine settings and the spoilboard surfacing box follow it. The program's own units are not changed.
+
+Improved
+- Sheet tabs: switching to a sheet whose board is much smaller than the one you were on (an inlay plug beside a full sheet, for example) now zooms to that board instead of leaving it as a speck in the corner.
+
 ## 0.1.71 (2026-12-16)
 
 New
