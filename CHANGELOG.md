@@ -6,6 +6,7 @@ What changed in each GCarve desktop release, newest first. Downloads are on the 
 
 New
 - V-bit inlays: the plug is now carved in a narrow channel around its own shape and cut free with tabs, instead of clearing a whole box around it. Less time and less wasted wood. New Toolpath > Inlay opens the Inlay Wizard, which puts the plug on its own sheet. Inlay toolpaths in older drawings keep the old method: make the inlay again to use the new one.
+- 3D Models > From selected vectors: turns closed shapes into a raised 3D shape with a round, angled or flat profile, ready to combine with other models and cut with a 3D toolpath.
 - Machines: Carbide 3D Nomad 883 and Nomad 883 Pro.
 
 Fixed
