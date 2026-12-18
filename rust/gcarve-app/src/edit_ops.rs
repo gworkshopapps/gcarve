@@ -936,8 +936,10 @@ impl Canvas {
 
     /// Toolpaths › Inlay Wizard…: the selected closed shapes become an inlay. This sheet gets the female toolpath; a new
     /// sheet "Inlay plug" (a board just big enough) gets the plug, mirrored because it goes in face down.
-    /// V-bit (`flat` false): female V-carve to a flat floor `depth`; plug = V-carve of the margin box minus the design
-    /// starting `gap` down (the glue gap), floors cleared by an end mill on both. Flat: the design's corners are rounded
+    /// V-bit (`flat` false): female V-carve to a flat floor `depth`; plug = V-carve of a channel that follows the design
+    /// (inbox #388 / #393: it was a box round it), starting `gap` down (the glue gap), then cut free along the channel
+    /// `margin` out from the design, where its wall has reached the floor: wood left standing outside would hit the
+    /// pocket's board before the plug is in. Floors cleared by an end mill on both. Flat: the design's corners are rounded
     /// to the end mill both ways (`fillet_contours` outer + inner, so the pocket and the plug's outside profile can
     /// each cut that shape exactly); female = that shape pocketed; plug = it shrunk by `gap` (the fit, per side), cut
     /// round on the outside 1/16 in deeper than the pocket so it stands proud to be planed flush.
@@ -970,26 +972,39 @@ impl Canvas {
         let front = self.doc.active_sheet;
         let layer = self.doc.layer_named(i18n::t("Inlay"));
         let female_ids: Vec<i32> = if flat { female.into_iter().map(|c| self.doc.add(c, Some(layer))).collect() } else { self.sel.iter().copied().collect() };
-        // the plug board: the design (+ the V-bit's margin box) with 1/2 in of board round it, mirrored left to right
-        let room = if flat { 0.5 } else { margin + 0.5 };
+        // V-bit: the plug's wall leans out `slope` from the design to the floor. It is cut free `shoulder` out, by the end
+        // mill running in the channel; the channel is wide enough for that bit beside the wall, its outer wall is waste.
+        let slope = vbit.map_or(0.0, |v| (depth - gap) * (self.doc.tools[v as usize].angle / 2.0).to_radians().tan());
+        let shoulder = margin.max(slope);
+        let reach = shoulder + 2.0 * r + slope;
+        // parts closer than the end mill can pass between stay on one plug; holes are cleared, not cut through
+        let round = |d: f64| -> Vec<Contour> {
+            let grown = offset_contours(&offset_contours(&plug, d + r, true), -r, true);
+            let boxes: Vec<Vec<Pt>> = grown.iter().map(|c| flatten(c, 0.001)).collect();
+            grown.iter().enumerate().filter(|(i, _)| !boxes.iter().enumerate().any(|(j, o)| j != *i && gcarve_core::geom::point_in_poly(boxes[*i][0], o.len(), |k| (o[k].x, o[k].y)))).map(|(_, c)| c.clone()).collect()
+        };
+        let (channel, cut) = if flat { (Vec::new(), Vec::new()) } else { (round(reach), round(shoulder)) };
+        // the plug board: the design (+ the V-bit's channel) with 1/2 in of board round it, mirrored left to right
+        let room = if flat { 0.5 } else { reach + 0.5 };
         let mirror = Affine { a: -1.0, d: 1.0, e: room + b.x1, f: room - b.y0, ..Default::default() };
         self.doc.sync_sheet();
         let t = depth + 0.25;
         self.doc.sheets.push(Material { name: i18n::t("Inlay plug").into(), back_of: None, w: b.w() + 2.0 * room, h: b.h() + 2.0 * room, t, ..self.doc.material.clone() });
         self.doc.set_active_sheet(self.doc.sheets.len() as i32 - 1);
         let mut plug_ids: Vec<i32> = plug.iter().map(|c| self.doc.add(transformed(c, &mirror), Some(layer))).collect();
-        if !flat {
-            plug_ids.push(self.doc.add(make_rect(0.5, 0.5, b.w() + 2.0 * room - 0.5, b.h() + 2.0 * room - 0.5), Some(layer)));
-        }
+        plug_ids.extend(channel.iter().map(|c| self.doc.add(transformed(c, &mirror), Some(layer))));
+        let cut_ids: Vec<i32> = cut.iter().map(|c| self.doc.add(transformed(c, &mirror), Some(layer))).collect();
+        let pieces = cut_ids.len();
         let plug_sheet = self.doc.active_sheet;
         self.doc.set_active_sheet(front);
         let ops = if let Some(v) = vbit {
-            [
+            vec![
                 Op { kind: OpType::VCarve, name: i18n::t("Inlay pocket").into(), tool: v, clear_tool: mill, shape_ids: female_ids, depth, flat_depth: depth, sheet_scope: front, ..Default::default() },
                 Op { kind: OpType::VCarve, name: i18n::t("Inlay plug").into(), tool: v, clear_tool: mill, shape_ids: plug_ids, depth, flat_depth: depth, start_depth: gap, sheet_scope: plug_sheet, ..Default::default() },
+                Op { kind: OpType::Profile, name: i18n::t("Inlay plug cut-out").into(), tool: mill, shape_ids: cut_ids, depth: t, side: Side::Outside, tabs: true, tab_count: 4, tab_width: 0.25, tab_corners: true, sheet_scope: plug_sheet, ..Default::default() },
             ]
         } else {
-            [
+            vec![
                 Op { kind: OpType::Pocket, name: i18n::t("Inlay pocket").into(), tool: mill, shape_ids: female_ids, depth, sheet_scope: front, ..Default::default() },
                 Op { kind: OpType::Profile, name: i18n::t("Inlay plug").into(), tool: mill, shape_ids: plug_ids, depth: depth + 0.0625, side: Side::Outside, sheet_scope: plug_sheet, ..Default::default() },
             ]
@@ -999,7 +1014,7 @@ impl Canvas {
         self.status = if flat {
             i18n::tf("Inlay Wizard: \"Inlay pocket\" here (corners rounded to the {r} bit), the plug on sheet \"Inlay plug\", mirrored, {gap} smaller all round. Glue it in face down, plane it flush.", &[("r", &(units::text(&self.doc, 2.0 * r))), ("gap", &(units::text(&self.doc, gap)))])
         } else {
-            i18n::tf("Inlay Wizard: \"Inlay pocket\" V-carved here, the plug on sheet \"Inlay plug\", mirrored, starting {gap} down (glue gap). Glue it in face down, then saw or plane the plug board off.", &[("gap", &(units::text(&self.doc, gap)))])
+            i18n::tf("Inlay Wizard: \"Inlay pocket\" V-carved here, the plug on sheet \"Inlay plug\", mirrored, starting {gap} down (glue gap). Glue it in face down, then saw or plane the plug board off. It is cut free round its shape with tabs, in {n} piece(s).", &[("gap", &(units::text(&self.doc, gap))), ("n", &pieces)])
         };
     }
 
@@ -2151,7 +2166,83 @@ mod vector_tool_tests {
                 assert!(plug.depth > pocket.depth && plug.side == gcarve_core::document::Side::Outside);
             } else {
                 assert_eq!((plug.start_depth, plug.flat_depth), (0.1, 0.2));
-                assert_eq!(plug.shape_ids.len(), 2, "the design and the box round it");
+                assert_eq!(plug.shape_ids.len(), 2, "the design and the channel round it");
+            }
+        }
+    }
+
+    /// Both boards simulated, the plug flipped over and pushed in: it stops on its own walls, as deep as the glue gap
+    /// setting says, and nothing else of the freed piece touches the pocket's board first (inbox #388, #393).
+    #[test]
+    fn a_v_bit_plug_is_cut_free_round_its_shape_and_seats_in_the_pocket() {
+        use gcarve_core::document::{TextItem, ToolType};
+        let heart: Vec<Pt> = (0..120).map(|i| { let a = i as f64 / 120.0 * std::f64::consts::TAU; pt(5.0 + 0.125 * 16.0 * a.sin().powi(3), 5.0 + 0.125 * (13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos())) }).collect();
+        let shapes = [("heart", Some(heart)), ("triangle", Some(vec![pt(3.0, 3.0), pt(7.0, 3.0), pt(5.0, 6.5)])), ("letters", None)];
+        for (name, outline) in shapes {
+            for margin in [0.0, 0.1, 0.25] {
+                let mut c = Canvas::default();
+                c.doc.tools.clear(); // the wizard adds its own two bits, whatever other tests left in the library
+                match &outline {
+                    Some(p) => { c.doc.add(gcarve_core::geom::make_polyline(p, true), None); }
+                    None => {
+                        c.place_text(TextItem { text: "OAK".into(), family: crate::text::FAMILIES[0].into(), height: 2.0, ..Default::default() }, pt(8.0, 8.0), None);
+                    }
+                }
+                c.sel = c.doc.shapes.iter().map(|s| s.id).collect();
+                let (depth, gap) = (0.2, 0.1);
+                c.inlay(false, depth, gap, margin);
+                assert_eq!(c.doc.ops.len(), 3, "{name}: {}", c.status);
+                let by = |c: &Canvas, i: usize| c.doc.ops[i].shape_ids.iter().map(|k| c.doc.find(*k).unwrap().c.clone()).collect::<Vec<_>>();
+                let (design, cut) = (by(&c, 0), by(&c, 2));
+                let mut fields = Vec::new();
+                for j in 0..2 {
+                    c.doc.set_active_sheet(j);
+                    let gen = gcarve_core::pipeline::regenerate(&c.doc);
+                    // thin letters (a font test running beside this one swaps the font) leave no room for the end mill: fine
+                    let odd: Vec<_> = gen.warnings.iter().filter(|w| !w.ends_with("V-bit clears it")).collect();
+                    assert!(odd.is_empty(), "{name} {margin}: {odd:?}");
+                    let paths: Vec<_> = gen.paths.iter().enumerate().flat_map(|(i, ps)| ps.iter().map(move |p| (i, p))).map(|(i, p)| (p.clone(), c.doc.tools[if p.tool >= 0 { p.tool } else { c.doc.ops[i].tool } as usize].clone())).collect();
+                    fields.push(gcarve_core::sim::simulate(&paths.iter().map(|(p, t)| (p, t)).collect::<Vec<_>>(), &c.doc.material, 1_500_000));
+                }
+                let at = |f: &gcarve_core::sim::HeightField, x: f64, y: f64| {
+                    let (i, j) = (((x - f.x0) / f.res).floor() as i32, ((y - f.y0) / f.res).floor() as i32);
+                    if i < 0 || j < 0 || i >= f.nx || j >= f.ny { 0.0 } else { f.depth[j as usize * f.nx as usize + i as usize] as f64 }
+                };
+                // the plug board's x, y of a point of the front board (the mirror `inlay` used)
+                let (mut b, mut p) = (Rect::default(), Rect::default());
+                design.iter().for_each(|k| b.add_rect(&bounds(k)));
+                by(&c, 1)[..design.len()].iter().for_each(|k| p.add_rect(&bounds(k)));
+                let there = |x: f64, y: f64| (p.x1 - (x - b.x0), p.y0 + (y - b.y0));
+                let polys: Vec<Vec<Pt>> = cut.iter().map(|k| flatten(k, 0.001)).collect();
+                let (mut least, mut where_) = (f64::MAX, (0.0, 0.0));
+                let (mut y, step) = (b.y0 - 0.5, 0.01);
+                while y < b.y1 + 0.5 {
+                    let mut x = b.x0 - 0.5;
+                    while x < b.x1 + 0.5 {
+                        let (u, v) = there(x, y);
+                        if polys.iter().any(|q| gcarve_core::geom::point_in_poly(pt(u, v), q.len(), |k| (q[k].x, q[k].y))) {
+                            let sum = at(&fields[0], x, y) + at(&fields[1], u, v);
+                            if sum < least { (least, where_) = (sum, (x, y)); }
+                        }
+                        x += step;
+                    }
+                    y += step;
+                }
+                assert!((least - gap).abs() < 0.02, "{name} {margin}: the plug goes in {least:.3}, not {gap}, held at {where_:?}");
+                // the wood used: the channel and the cut go no further out than the margin, the bit and the two walls
+                let far = margin.max(0.1) + 0.25 + 0.1 + 0.02;
+                let mill = c.doc.tools.iter().find(|t| t.kind == ToolType::EndMill && (t.diameter - 0.25).abs() < 1e-9);
+                assert!(mill.is_some());
+                let used = { let mut r = Rect::default(); by(&c, 1).iter().for_each(|k| r.add_rect(&bounds(k))); r };
+                assert!(used.w() <= b.w() + 2.0 * far && used.h() <= b.h() + 2.0 * far, "{name} {margin}");
+                let issues = gcarve_core::pipeline::order_issues(&c.doc);
+                assert!(issues.is_empty(), "{name} {margin}: {issues:?}");
+                if let Ok(out) = std::env::var("GCARVE_INLAY_OUT") {
+                    let gen = gcarve_core::pipeline::regenerate(&c.doc);
+                    let (rgba, w, h, _) = crate::setupsheet::carved(&c.doc, &gen, 600_000).unwrap();
+                    image::RgbaImage::from_raw(w, h, rgba).unwrap().save(format!("{out}/{name}-{margin}.png")).unwrap();
+                    println!("{name} {margin}: minutes {:?} pieces {}", gen.minutes, cut.len());
+                }
             }
         }
     }

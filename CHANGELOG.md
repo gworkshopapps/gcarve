@@ -2,6 +2,20 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.74 (2026-12-18)
+
+New
+- V-bit inlays: the plug is now carved in a narrow channel around its own shape and cut free with tabs, instead of clearing a whole box around it. Less time and less wasted wood. New Toolpath > Inlay opens the Inlay Wizard, which puts the plug on its own sheet. Inlay toolpaths in older drawings keep the old method: make the inlay again to use the new one.
+- Machines: Carbide 3D Nomad 883 and Nomad 883 Pro.
+
+Fixed
+- V-carving with a flat depth: sharp corners after a long straight run were cut up to about 0.05 in too shallow. They now reach their full depth.
+- Opening a file that cannot be read (a network drive that timed out, for example) shows a message instead of closing the app.
+- DXF files made of tens of thousands of loose lines open quickly instead of appearing to hang.
+
+Improved
+- The PRO badge and the tool strip arrows are tidier.
+
 ## 0.1.73 (2026-12-17)
 
 Fixed

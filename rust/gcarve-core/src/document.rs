@@ -670,6 +670,14 @@ pub struct Relief {
     pub unit: f64,
     /// the model's triangles as read from its file, kept for this session so it can be turned (not saved)
     pub tris: Option<std::sync::Arc<Vec<crate::relief::Triangle>>>,
+    /// a shape raised from closed vectors (Rust only, JSON "shape" when set; Aspire's Create Shape): 0 = not one,
+    /// 1 round (a dome), 2 angled (a bevel or pyramid, flat on top once it reaches `depth`), 3 flat (a plateau)
+    pub shape: u8,
+    /// wall angle at the outline, degrees: how steeply a round shape starts, the slope of an angled one
+    pub shape_angle: f64,
+    /// the outlines it was raised from, in the frame of its first placement (`shape_box`); kept so the profile and
+    /// angle can be changed later. Even-odd: an outline inside another is a hole.
+    pub shape_src: Vec<crate::geom::Contour>,
 }
 
 impl Default for Relief {
@@ -698,6 +706,9 @@ impl Default for Relief {
             clip_lo: 0.0,
             clip_hi: 1.0,
             smooth: 0,
+            shape: 0,
+            shape_angle: 45.0,
+            shape_src: Vec::new(),
             free: false,
             up: 0,
             spin: 0,

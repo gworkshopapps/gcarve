@@ -160,11 +160,11 @@ impl MouseMap {
 }
 
 /// A mouse wheel notch (zoom) vs a trackpad swipe (pan / orbit). Native: wheels report lines. Browsers report pixels
-/// for both; a wheel notch is a large, vertical-only, whole-number step.
+/// for both; a wheel notch is a vertical-only, whole-number step (on a Mac 4.000244: fixed-point rounding).
 /// ponytail: heuristic for the web; a smooth-scrolling mouse may read as a trackpad (then it pans; pinch still zooms)
 pub fn wheel_is_mouse(unit: egui::MouseWheelUnit, d: egui::Vec2) -> bool {
     match unit {
-        egui::MouseWheelUnit::Point => d.x == 0.0 && d.y.fract() == 0.0,
+        egui::MouseWheelUnit::Point => d.x == 0.0 && (d.y - d.y.round()).abs() < 0.01,
         _ => true,
     }
 }
@@ -213,6 +213,7 @@ mod tests {
         assert!(!wheel_is_mouse(egui::MouseWheelUnit::Point, egui::vec2(0.0, -3.5)));
         assert!(!wheel_is_mouse(egui::MouseWheelUnit::Point, egui::vec2(12.0, -60.0)));
         assert!(wheel_is_mouse(egui::MouseWheelUnit::Point, egui::vec2(0.0, -4.0)), "a small wheel step (macOS acceleration)");
+        assert!(wheel_is_mouse(egui::MouseWheelUnit::Point, egui::vec2(0.0, -4.000244)), "a Mac browser's wheel notch");
         // one gesture keeps its kind: a trackpad swipe ending in whole-number steps doesn't start zooming
         let mut k = WheelKind::default();
         assert!(!k.is_mouse(1.0, egui::MouseWheelUnit::Point, egui::vec2(0.5, -3.5)));

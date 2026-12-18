@@ -80,7 +80,7 @@ impl Files {
         } else {
             rfd::AsyncFileDialog::new().add_filter(i18n::t("All supported"), OPEN_EXTS).add_filter(i18n::t("GCarve project"), &["tlp"]).add_filter(i18n::t("Job template"), &["tlpt"]).add_filter(i18n::t("VCarve project"), &["crv"]).add_filter(i18n::t("Carbide Create project"), &["c2d"]).add_filter(i18n::t("GSketch model"), &["gsk"]).add_filter(i18n::t("Vector files"), VECTOR_EXTS).add_filter(i18n::t("LightBurn project"), &["lbrn2"]).add_filter(i18n::t("G-code"), GCODE_EXTS)
         };
-        let tx = self.tx.clone();
+        let (tx, msg) = (self.tx.clone(), self.msg_tx.clone());
         let ctx = ctx.clone();
         let task = async move {
             if let Some(f) = dialog.pick_file().await {
@@ -88,7 +88,9 @@ impl Files {
                 let path = Some(f.path().to_path_buf());
                 #[cfg(target_arch = "wasm32")]
                 let path = None;
-                let _ = tx.send(Picked { name: f.file_name(), bytes: f.read().await, path, import });
+                if let Some(bytes) = read_picked(&f, &msg).await {
+                    let _ = tx.send(Picked { name: f.file_name(), bytes, path, import });
+                }
                 ctx.request_repaint();
             }
         };
@@ -116,13 +118,15 @@ impl Files {
         }
         #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
         let dialog = rfd::AsyncFileDialog::new().add_filter(filter, exts);
-        let tx = self.aux_tx.clone();
+        let (tx, msg) = (self.aux_tx.clone(), self.msg_tx.clone());
         let ctx = ctx.clone();
         let task = async move {
             let fs = dialog.pick_files().await.unwrap_or_default();
             let t = if fs.len() > 1 { tag_many } else { tag };
             for f in fs {
-                let _ = tx.send((t, f.file_name(), f.read().await));
+                if let Some(bytes) = read_picked(&f, &msg).await {
+                    let _ = tx.send((t, f.file_name(), bytes));
+                }
             }
             ctx.request_repaint();
         };
@@ -147,11 +151,13 @@ impl Files {
         }
         #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
         let dialog = rfd::AsyncFileDialog::new().add_filter(filter, exts);
-        let tx = self.aux_tx.clone();
+        let (tx, msg) = (self.aux_tx.clone(), self.msg_tx.clone());
         let ctx = ctx.clone();
         let task = async move {
             if let Some(f) = dialog.pick_file().await {
-                let _ = tx.send((tag, f.file_name(), f.read().await));
+                if let Some(bytes) = read_picked(&f, &msg).await {
+                    let _ = tx.send((tag, f.file_name(), bytes));
+                }
                 ctx.request_repaint();
             }
         };
@@ -194,14 +200,9 @@ impl Files {
     /// Queue a file read from disk (command line, recent files, jobs, drops); `import` = into the current document.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&self, path: &std::path::Path) {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = self.tx.send(Picked { name, bytes, path: Some(path.to_path_buf()), import: false });
-            }
-            Err(e) => {
-                let _ = self.msg_tx.send(crate::i18n::tf("Cannot open {p}: {e}", &[("p", &path.display()), ("e", &e)]));
-            }
+        if let Some(bytes) = read_or_tell(path, &self.msg_tx) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = self.tx.send(Picked { name, bytes, path: Some(path.to_path_buf()), import: false });
         }
     }
 
@@ -228,6 +229,24 @@ impl Files {
                 }
             }
         });
+    }
+}
+
+/// A file's bytes, or a "Cannot open" message (a network or cloud drive that stopped answering, no permission).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_or_tell(path: &std::path::Path, msg: &Sender<String>) -> Option<Vec<u8>> {
+    std::fs::read(path).map_err(|e| msg.send(crate::i18n::tf("Cannot open {p}: {e}", &[("p", &path.display()), ("e", &e)]))).ok()
+}
+
+/// What was picked in a file dialog. Never rfd's own `read()` on the desktop: it panics when the read fails
+/// (error log #481, "Operation timed out").
+async fn read_picked(f: &rfd::FileHandle, msg: &Sender<String>) -> Option<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return read_or_tell(f.path(), msg);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = msg;
+        Some(f.read().await)
     }
 }
 
@@ -943,6 +962,14 @@ mod zip_tests {
 
 #[cfg(test)]
 mod scrub_tests {
+    #[test]
+    fn a_picked_file_that_cannot_be_read_gives_a_message_not_a_crash() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let gone = rfd::FileHandle::from(std::env::temp_dir().join("gcarve-no-such-file.tlp"));
+        assert!(super::pollster_block_on(super::read_picked(&gone, &tx)).is_none());
+        assert!(rx.try_recv().unwrap().contains("gcarve-no-such-file.tlp"));
+    }
+
     #[test]
     fn file_names_are_taken_out_of_reported_messages() {
         assert_eq!(super::scrub("Customer Smith sign.pdf: Nothing to import.", "Customer Smith sign.pdf"), "file.pdf: Nothing to import.");

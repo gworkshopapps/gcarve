@@ -870,6 +870,230 @@ fn box_blur(v: &[f32], w: usize, h: usize, k: usize) -> Vec<f32> {
     pass(&pass(v, true), false)
 }
 
+// ---- shapes raised from vectors ---------------------------------------------------------------------------------
+
+/// `Relief::shape` names, in order (0 = not a shape)
+pub const SHAPES: [&str; 4] = ["", "round", "angled", "flat"];
+/// longest side of a shape's height map, cells
+const SHAPE_CELLS: usize = 500;
+
+/// The box a shape's outlines take, one cell wider all round (the rim outside the outline is the base).
+pub fn shape_box(src: &[Contour]) -> Option<Rect> {
+    let mut b = Rect::default();
+    let mut any = false;
+    for c in src.iter().filter(|c| c.closed) {
+        for p in crate::geom::flatten(c, crate::geom::FLATTEN_TOL) {
+            b.add(p);
+            any = true;
+        }
+    }
+    let pad = b.w().max(b.h()) / SHAPE_CELLS as f64;
+    (any && b.w() > 1e-6 && b.h() > 1e-6).then_some(Rect { x0: b.x0 - pad, y0: b.y0 - pad, x1: b.x1 + pad, y1: b.y1 + pad })
+}
+
+/// Squared distance, in cells, from every cell to the nearest cell that is not `inside` (Felzenszwalb and
+/// Huttenlocher's two-pass transform: exact, linear in the number of cells). Every column and row must hold an
+/// outside cell (`shape_box` leaves a rim), or that line keeps the stand-in "far" value.
+fn dist2_to_outside(inside: &[bool], w: usize, h: usize) -> Vec<f64> {
+    const FAR: f64 = 1e15; // f64: ulp 0.125 here, so q² still counts against it
+    // lower envelope of the parabolas (q - i)² + f[i] along one line
+    let pass = |f: &[f64], out: &mut [f64]| {
+        let n = f.len();
+        let (mut v, mut z) = (vec![0usize; n], vec![0f64; n + 1]);
+        let mut k = 0usize;
+        (z[0], z[1]) = (f64::NEG_INFINITY, f64::INFINITY);
+        for q in 1..n {
+            let cross = |p: usize| ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+            let mut s = cross(v[k]);
+            while s <= z[k] {
+                k -= 1; // z[0] is -inf, so k never goes below 0
+                s = cross(v[k]);
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = f64::INFINITY;
+        }
+        k = 0;
+        for (q, o) in out.iter_mut().enumerate() {
+            while z[k + 1] < q as f64 {
+                k += 1;
+            }
+            *o = (q as f64 - v[k] as f64).powi(2) + f[v[k]];
+        }
+    };
+    let mut g: Vec<f64> = inside.iter().map(|&i| if i { FAR } else { 0.0 }).collect();
+    let (mut col, mut out) = (vec![0f64; h], vec![0f64; h]);
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = g[y * w + x];
+        }
+        pass(&col, &mut out);
+        for y in 0..h {
+            g[y * w + x] = out[y];
+        }
+    }
+    let mut row = vec![0f64; w];
+    for y in 0..h {
+        pass(&g[y * w..(y + 1) * w], &mut row);
+        g[y * w..(y + 1) * w].copy_from_slice(&row);
+    }
+    g
+}
+
+/// Height field of a shape raised from its outlines (`Relief::shape_src`, even-odd), over `shape_box`:
+/// - round: an arc that leaves the outline at `shape_angle` and is level where the shape is widest, `depth` tall
+/// - angled: straight up at `shape_angle` from the outline, flat once it is `depth` tall
+/// - flat: `depth` everywhere inside
+///
+/// The placement (x, y, w, h) is not touched: moving or stretching the component moves or stretches the shape.
+/// ponytail: the round profile is measured against the widest part of the whole shape, so thin strokes of a letter
+/// stay low; a profile per local width (the medial axis) is the upgrade if letters should all dome alike.
+pub fn rasterize_shape(r: &mut Relief) {
+    r.height.clear();
+    (r.nx, r.ny) = (0, 0);
+    let Some(b) = shape_box(&r.shape_src).filter(|_| r.shape != 0) else { return };
+    let cell = b.w().max(b.h()) / SHAPE_CELLS as f64;
+    let (w, h) = (((b.w() / cell).round() as usize).max(2), ((b.h() / cell).round() as usize).max(2));
+    // even-odd scanline fill at the cell centres
+    let polys: Vec<Vec<Pt>> = r.shape_src.iter().filter(|c| c.closed).map(|c| crate::geom::flatten(c, cell / 4.0)).collect();
+    let mut inside = vec![false; w * h];
+    let mut xs: Vec<f64> = Vec::new();
+    for iy in 0..h {
+        let y = b.y0 + (iy as f64 + 0.5) * b.h() / h as f64;
+        xs.clear();
+        for poly in &polys {
+            for i in 0..poly.len() {
+                let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+                if (p.y > y) != (q.y > y) {
+                    xs.push(p.x + (y - p.y) / (q.y - p.y) * (q.x - p.x));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            let at = |x: f64| ((x - b.x0) / b.w() * w as f64 - 0.5).ceil().clamp(0.0, w as f64) as usize;
+            for ix in at(pair[0])..at(pair[1]) {
+                inside[iy * w + ix] = true;
+            }
+        }
+    }
+    // distance from the outline, inches (a cell centre next to the outline is half a cell in)
+    let cw = b.w() / w as f64;
+    let dist: Vec<f64> = dist2_to_outside(&inside, w, h).iter().map(|&d2| (d2.sqrt() - 0.5).max(0.0) * cw).collect();
+    let widest = dist.iter().copied().fold(0.0, f64::max);
+    if widest <= 0.0 {
+        return;
+    }
+    let a = r.shape_angle.clamp(1.0, 89.0).to_radians();
+    let depth = r.depth.max(1e-6);
+    r.height = dist
+        .iter()
+        .zip(&inside)
+        .map(|(&d, &on)| {
+            let v = if !on {
+                0.0
+            } else {
+                match r.shape {
+                    1 => {
+                        // arc of radius R through the outline at angle a, level at the widest point
+                        let rad = widest / a.sin();
+                        let top = rad * (1.0 - a.cos());
+                        ((rad * rad - (widest - d).powi(2)).max(0.0).sqrt() - rad * a.cos()) / top
+                    }
+                    2 => (d * a.tan() / depth).min(1.0),
+                    _ => 1.0,
+                }
+            };
+            v.clamp(0.0, 1.0) as f32
+        })
+        .collect();
+    (r.nx, r.ny) = (w as i32, h as i32);
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+    use crate::geom::{pt, Node};
+
+    fn ring(pts: &[(f64, f64)]) -> Contour {
+        Contour { nodes: pts.iter().map(|&(x, y)| Node::at(pt(x, y))).collect(), closed: true }
+    }
+    fn circle(cx: f64, cy: f64, rad: f64) -> Contour {
+        ring(&(0..180).map(|i| (cx + rad * (i as f64 * 2.0).to_radians().cos(), cy + rad * (i as f64 * 2.0).to_radians().sin())).collect::<Vec<_>>())
+    }
+    fn shape(kind: u8, angle: f64, depth: f64, src: Vec<Contour>) -> Relief {
+        let mut r = Relief { shape: kind, shape_angle: angle, depth, shape_src: src, ..Default::default() };
+        let b = shape_box(&r.shape_src).unwrap();
+        (r.x, r.y, r.w, r.h) = (b.x0, b.y0, b.w(), b.h());
+        rasterize_shape(&mut r);
+        r
+    }
+    /// height above the base, inches, at a board point
+    fn up(r: &Relief, x: f64, y: f64) -> f64 {
+        r.depth + r.surface_at(x, y)
+    }
+
+    #[test]
+    fn a_dome_is_full_height_in_the_middle_and_at_the_base_on_its_outline() {
+        let r = shape(1, 90.0, 0.5, vec![circle(3.0, 3.0, 2.0)]);
+        assert!((up(&r, 3.0, 3.0) - 0.5).abs() < 0.01, "top {}", up(&r, 3.0, 3.0));
+        assert!(up(&r, 4.98, 3.0) < 0.1 && up(&r, 5.006, 3.0) < 1e-6, "edge {}", up(&r, 4.98, 3.0)); // 5.006: in the base rim
+        // a 90 degree dome over a circle is half an ellipsoid: at half the radius, sqrt(1 - 0.25) of the height
+        assert!((up(&r, 4.0, 3.0) - 0.5 * 0.75f64.sqrt()).abs() < 0.012, "half way {}", up(&r, 4.0, 3.0));
+        // a shallower start angle makes a flatter cap: lower half way out
+        let low = shape(1, 30.0, 0.5, vec![circle(3.0, 3.0, 2.0)]);
+        assert!(up(&low, 4.5, 3.0) < up(&r, 4.5, 3.0) - 0.05);
+    }
+
+    #[test]
+    fn an_angled_shape_rises_at_its_angle_and_goes_flat_at_its_height() {
+        let sq = ring(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+        let r = shape(2, 45.0, 0.5, vec![sq.clone()]);
+        assert!((up(&r, 0.25, 2.0) - 0.25).abs() < 0.02, "45 degrees: as high as far in, {}", up(&r, 0.25, 2.0));
+        assert!((up(&r, 2.0, 2.0) - 0.5).abs() < 1e-6 && (up(&r, 1.0, 2.0) - 0.5).abs() < 1e-6, "flat top");
+        // a hole (an outline inside another) stays at the base, and the shape slopes down to it too
+        let holed = shape(2, 45.0, 0.5, vec![sq.clone(), circle(2.0, 2.0, 0.8)]);
+        assert!(up(&holed, 2.0, 2.0) < 1e-6, "the hole is not raised");
+        assert!((up(&holed, 2.0, 3.0) - 0.2).abs() < 0.03, "0.2 in from the hole's edge: {}", up(&holed, 2.0, 3.0));
+        // flat: a plateau
+        let flat = shape(3, 45.0, 0.3, vec![sq]);
+        assert!((up(&flat, 0.1, 0.1) - 0.3).abs() < 1e-6 && up(&flat, -0.005, 2.0) < 1e-6);
+    }
+
+    /// a look: `GCARVE_SHAPE_OUT=x.tlp cargo test -p gcarve-core --lib shape_sample -- --ignored`, then open it
+    #[test]
+    #[ignore]
+    fn shape_sample() {
+        let Ok(out) = std::env::var("GCARVE_SHAPE_OUT") else { return };
+        let mut d = crate::document::Document::default();
+        (d.material.w, d.material.h, d.material.t) = (18.0, 8.0, 0.75);
+        d.sheets = vec![d.material.clone()];
+        let star = ring(&(0..12).map(|i| { let a = (i as f64 * 30.0 + 90.0).to_radians(); let r = if i % 2 == 0 { 2.6 } else { 1.2 }; (4.0 + r * a.cos(), 4.0 + r * a.sin()) }).collect::<Vec<_>>());
+        let sq = ring(&[(12.0, 1.5), (17.0, 1.5), (17.0, 6.5), (12.0, 6.5)]);
+        for (i, (kind, angle, depth, src)) in [(1u8, 60.0, 0.4, vec![star]), (1, 90.0, 0.4, vec![circle(9.0, 4.0, 2.2)]), (2, 35.0, 0.3, vec![sq, circle(14.5, 4.0, 1.2)])].into_iter().enumerate() {
+            let mut r = shape(kind, angle, depth, src);
+            r.id = i as i32 + 1;
+            r.name = format!("Shape {}", i + 1);
+            d.reliefs.push(r);
+        }
+        d.next_relief_id = 4;
+        std::fs::write(out, crate::project::save_project(&d)).unwrap();
+    }
+
+    #[test]
+    fn a_shape_comes_back_from_a_saved_project_the_same() {
+        let mut d = crate::document::Document::default();
+        let mut r = shape(2, 30.0, 0.4, vec![ring(&[(1.0, 1.0), (5.0, 1.0), (5.0, 3.0), (1.0, 3.0)])]);
+        r.id = 1;
+        d.reliefs.push(r.clone());
+        let back = crate::project::load_project(&crate::project::save_project(&d)).expect("loads").reliefs.remove(0);
+        assert_eq!((back.shape, back.shape_angle, back.shape_src.len()), (2, 30.0, 1));
+        assert_eq!((back.nx, back.ny), (r.nx, r.ny));
+        assert!(back.height.iter().zip(&r.height).all(|(a, b)| (a - b).abs() < 1e-6), "the height is rebuilt the same");
+    }
+}
+
 // ---- 3D components ---------------------------------------------------------------------------------------------
 
 /// `Op::relief` value for a 3D toolpath that cuts every component combined.

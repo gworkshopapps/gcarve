@@ -1668,6 +1668,23 @@ fn trim_skeleton(skel: &[Vec<SkelPt>], max_r: f64) -> Vec<Vec<SkelPt>> {
     out
 }
 
+/// A point where each chain crosses `r`: the depth follows r only up to the flat depth, so a straight run from the floor
+/// out to a sharp corner needs the bend where the bit starts to rise. Without it the bit rose all the way from the
+/// chain's last point on the floor and left the corner too shallow (2026-12-17, the inlay of a triangle didn't seat).
+fn bend_skeleton(skel: &mut [Vec<SkelPt>], r: f64) {
+    for ch in skel {
+        let mut i = 1;
+        while i < ch.len() {
+            let (a, b) = (ch[i - 1], ch[i]);
+            if (a.r - r) * (b.r - r) < 0.0 && (a.r - r).abs().min((b.r - r).abs()) > 1e-6 {
+                ch.insert(i, SkelPt { p: lerp(a.p, b.p, (r - a.r) / (b.r - a.r)), r });
+                i += 1;
+            }
+            i += 1;
+        }
+    }
+}
+
 type Key = (i64, i64);
 fn key(p: Pt) -> Key {
     ((p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64)
@@ -2051,6 +2068,10 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
         let s0 = (max_depth - start) * tan_half;
         let keep = s0 + clear_tool.map_or(0.0, |c| c.diameter / 2.0);
         skeleton = trim_skeleton(&skeleton, keep);
+    }
+
+    if capped {
+        bend_skeleton(&mut skeleton, (max_depth - start) * tan_half);
     }
 
     let mut preclear = Toolpath::default(); // start depth > 0: remove the material above the carving first

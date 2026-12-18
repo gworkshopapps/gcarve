@@ -176,7 +176,31 @@ fn generators_match_cpp() {
             let keep = |v: Vec<Toolpath>| -> Vec<Toolpath> { v.into_iter().filter(|t| t.tool != -1).collect() };
             compare(&keep(paths(cpp)), &keep(res.paths.clone()))
         };
-        let (raw, r_cmp) = if full_depth_run {
+        // 2026-12-17: the V-bit now has a point where it leaves the flat floor for a corner (C++ rose all the way from the
+        // last point on the floor and left sharp corners too shallow). Compared without those points: every move of
+        // C++ must still be there in order, and whatever is added must be at the flat depth. G-code text not compared.
+        let bends = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
+        let unbend = |cpp: &Value, mut res: cam::CamResult| {
+            let floor = if op.flat_depth > 0.0 { op.flat_depth.min(m.t) } else { m.t };
+            for (a, b) in paths(cpp).iter().zip(&mut res.paths) {
+                let same = |p: &gcarve_core::Move, q: &gcarve_core::Move| {
+                    let near = |u: Option<f64>, v: Option<f64>| u.zip(v).map_or(u == v, |(u, v)| (u - v).abs() < 1e-6);
+                    p.kind == q.kind && near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z)
+                };
+                let mut want = a.moves.iter().peekable();
+                b.moves.retain(|q| {
+                    if want.peek().is_some_and(|p| same(p, q)) {
+                        want.next();
+                        return true;
+                    }
+                    !q.z.is_some_and(|z| (z + floor).abs() < 1e-9)
+                });
+            }
+            res
+        };
+        let (raw, r_cmp) = if bends {
+            (unbend(&c["raw"], raw), unbend(&c["paths"], r.clone()))
+        } else if full_depth_run {
             let cpp_len: Vec<usize> = paths(&c["paths"]).iter().map(|p| p.moves.len()).collect();
             let cut = |mut res: cam::CamResult| {
                 for (p, n) in res.paths.iter_mut().zip(&cpp_len) {
@@ -224,7 +248,7 @@ fn generators_match_cpp() {
             if strs(&c["safety"]) != cam::safety_issues(&ops, &tools, &gen, &m) {
                 return Err("safety lines differ".to_string());
             }
-            if !holes_first && !passes_in_order && !full_depth_run && !plug_apart && !trimmed && !pruned && strs(&c["taps"]) != taps {
+            if !holes_first && !passes_in_order && !full_depth_run && !plug_apart && !bends && !trimmed && !pruned && strs(&c["taps"]) != taps {
                 return Err("WinCNC output differs".to_string());
             }
             Ok((d_raw, d))

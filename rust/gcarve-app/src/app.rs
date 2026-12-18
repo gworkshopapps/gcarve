@@ -1508,6 +1508,9 @@ impl App {
             }
             ("layer", "add") => self.canvas.add_layer(),
             ("layer", "remove") => self.canvas.remove_layer(self.canvas.doc.active_layer),
+            // one way to make an inlay: the wizard, with the plug on its own sheet (inbox #388). Inlay toolpaths in
+            // older drawings still open in their own form and cut as before
+            ("kind", "5") => self.dialogs.request(Request::Inlay, &self.canvas),
             ("kind", v) => {
                 let k = v.parse::<usize>().unwrap_or(0);
                 let sel: Vec<i32> = self.canvas.sel.iter().copied().collect();

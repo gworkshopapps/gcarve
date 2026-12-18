@@ -467,7 +467,10 @@ pub fn rail(ui: &mut egui::Ui, sh: &mut Shell, mode: Mode, current: &str, sel: u
     let top_pad = if gcarve_ui::rail::labels() { 3.0 } else { 1.0 };
     // same control and place as the side panel's: top row, on the edge facing the canvas.
     // « = one column back from two, else fold away; » = two columns
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+    // as tall as the tool options bar beside it (36 px less the rail's top margin), arrows centred on its row
+    let row = 36.0 - gcarve_ui::rail::MARGIN.top as f32;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_min_height(row);
         if !sh.rail_wide && IconButton::new("chevron-right").size(14.0).padding(top_pad).tip(i18n::t("Two columns of tools")).show(ui).clicked() {
             sh.push("rail:wide");
         }

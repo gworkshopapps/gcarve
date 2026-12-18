@@ -60,6 +60,9 @@ impl ReliefDialog {
         // inbox #236: (cut the part free, side facing up, quarter turns)
         let mut shape: Option<(bool, u8, u8)> = None;
         let mut picture = false;
+        // a shape raised from the selected vectors: make one, or a new profile / angle for the current one
+        let mut from_vectors = false;
+        let mut shape_edit: Option<(u8, f64)> = None;
         let mut pic_edit: Option<(bool, u32, bool)> = None;
         // component settings: (combine, slice low %, slice high %, smoothing)
         let mut comp_edit: Option<(u8, f64, f64, u32)> = None;
@@ -150,7 +153,23 @@ impl ReliefDialog {
                             mirror = Some(m);
                         }
                         ui.end_row();
-                        if let Some(r) = doc.reliefs.get(self.cur).filter(|r| r.pic.is_empty()) {
+                        // a shape raised from vectors: its profile and wall angle
+                        if let Some(r) = doc.reliefs.get(self.cur).filter(|r| r.shape != 0) {
+                            let (mut kind, mut angle) = (r.shape, r.shape_angle);
+                            ui.label(i18n::t("Profile"));
+                            let names = [(1u8, i18n::t("Round (a dome)")), (2, i18n::t("Angled (a bevel)")), (3, i18n::t("Flat (a plateau)"))];
+                            let mut changed = super::combo(ui, "relief-shape", &mut kind, &names, 200.0);
+                            ui.end_row();
+                            if kind != 3 {
+                                ui.label(i18n::t("Angle (degrees)")).tip(i18n::t("How steeply the sides rise from the outline. Round: the start of the curve. Angled: the slope, flat on top once it reaches the depth"));
+                                changed |= ui.add(egui::DragValue::new(&mut angle).range(1.0..=89.0).speed(0.5).max_decimals(1).suffix("°")).changed();
+                                ui.end_row();
+                            }
+                            if changed {
+                                shape_edit = Some((kind, angle));
+                            }
+                        }
+                        if let Some(r) = doc.reliefs.get(self.cur).filter(|r| r.pic.is_empty() && r.shape == 0) {
                             let (mut free, mut up, spin) = (r.free, r.up, r.spin);
                             ui.label("");
                             if crate::widgets::checkbox(ui, &mut free, i18n::t("Cut the part free"))
@@ -260,6 +279,10 @@ impl ReliefDialog {
                 if ui.button(i18n::t("Import model…")).clicked() {
                     import = true;
                 }
+                let picked = host.canvas.sel.iter().filter(|id| doc.find(**id).is_some_and(|s| s.c.closed)).count();
+                if ui.add_enabled(picked > 0, egui::Button::new(i18n::t("From selected vectors"))).tip(i18n::t("Raises the selected closed vectors into a 3D shape: round like a dome, angled like a bevel, or flat. An outline inside another is a hole. Text works too.")).clicked() {
+                    from_vectors = true;
+                }
                 if ui.button(i18n::t("From a picture…")).on_hover_text(i18n::t("A photo or logo becomes the height: light parts stay high, dark parts are carved deep (or the other way round for a lithophane)")).clicked() {
                     picture = true;
                 }
@@ -293,6 +316,19 @@ impl ReliefDialog {
             let r = &mut doc.reliefs[self.cur];
             (r.pic_invert, r.pic_smooth, r.pic_levels) = (inv, smooth, levels);
             gcarve_core::relief::rasterize_picture(r);
+            host.canvas.touch();
+        }
+        if from_vectors {
+            if let Some(i) = shape_from_selection(host) {
+                self.cur = i;
+            }
+        }
+        if let Some((kind, angle)) = shape_edit.filter(|_| have) {
+            let doc = &mut host.canvas.doc;
+            doc.checkpoint();
+            let r = &mut doc.reliefs[self.cur];
+            (r.shape, r.shape_angle) = (kind, angle);
+            gcarve_core::relief::rasterize_shape(r);
             host.canvas.touch();
         }
         if let Some(j) = swap.filter(|_| have) {
@@ -532,6 +568,30 @@ pub fn import_picture(name: &str, bytes: &[u8], host: &mut Host) {
     doc.reliefs.push(r);
     host.canvas.touch();
     *host.message = i18n::tf("Made a relief from {stem}. Set its depth and size in 3D Models, then add a 3D Model toolpath (a ball-nose bit finishes it best).", &[("stem", &stem)]);
+}
+
+/// The selected closed vectors raised into a round shape (Aspire's Create Shape), placed over them, added to the
+/// models (on top of the others when there are some). Returns its place in the list.
+pub fn shape_from_selection(host: &mut Host) -> Option<usize> {
+    let doc = &mut host.canvas.doc;
+    let src: Vec<_> = host.canvas.sel.iter().filter_map(|id| doc.find(*id)).filter(|s| s.c.closed).map(|s| s.c.clone()).collect();
+    let Some(b) = gcarve_core::relief::shape_box(&src) else {
+        *host.message = i18n::t("Select one or more closed vectors first").into();
+        return None;
+    };
+    let mut r = Relief { id: doc.next_relief_id, name: i18n::tf("Shape {n}", &[("n", &doc.next_relief_id)]), shape: 1, shape_angle: 45.0, shape_src: src, x: b.x0, y: b.y0, w: b.w(), h: b.h(), depth: 0.25f64.min(doc.material.t * 0.5), ..Default::default() };
+    gcarve_core::relief::rasterize_shape(&mut r);
+    if r.height.is_empty() {
+        *host.message = i18n::t("Those vectors enclose no area to raise").into();
+        return None;
+    }
+    doc.next_relief_id += 1;
+    doc.checkpoint();
+    doc.reliefs.push(r);
+    let at = doc.reliefs.len() - 1;
+    host.canvas.touch();
+    *host.message = i18n::t("Raised the vectors into a 3D shape. Pick its profile and angle in 3D Models, then add a 3D toolpath.").into();
+    Some(at)
 }
 
 /// Desktop: reliefs saved as a source path get their height field back after a project load (a picture's is rebuilt

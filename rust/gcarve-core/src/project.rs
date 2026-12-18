@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 
 use crate::document::*;
-use crate::geom::{transformed, Affine, Node, Pt};
+use crate::geom::{transformed, Affine, Contour, Node, Pt};
 
 const VERSION: i64 = 1;
 
@@ -709,7 +709,10 @@ fn save_project_as(d: &Document, ind: bool) -> String {
             if r.unit > 0.0 {
                 ob.insert("unit".into(), json!(r.unit));
             }
-            if r.pic.is_empty() && !r.height.is_empty() {
+            if r.shape != 0 {
+                // a shape raised from vectors carries its outlines and profile; the height is worked out again on load
+                ob.insert("shape".into(), json!({"kind": crate::relief::SHAPES[r.shape.min(3) as usize], "angle": r.shape_angle, "src": r.shape_src.iter().map(|c| json!({"closed": c.closed, "nodes": c.nodes.iter().map(node_json).collect::<Vec<_>>()})).collect::<Vec<_>>()}));
+            } else if r.pic.is_empty() && !r.height.is_empty() {
                 // a 3D model's height map travels with the project (opens on any computer and on the web)
                 ob.insert("heights".into(), json!({"nx": r.nx, "ny": r.ny, "data": crate::relief::pack_heights(&r.height)}));
             }
@@ -859,11 +862,16 @@ pub fn load_project(text: &str) -> Result<Document, String> {
             spin: int(o, "spin", 0).clamp(0, 3) as u8,
             unit: num(o, "unit", 0.0).max(0.0),
             rot: { let a = arr(get(o, "rot")); [0, 1, 2].map(|i| a.get(i).map_or(0.0, |v| to_f64(v, 0.0))) },
+            shape: crate::relief::SHAPES.iter().position(|k| !k.is_empty() && *k == s(get(o, "shape"), "kind", "")).unwrap_or(0) as u8,
+            shape_angle: num(get(o, "shape"), "angle", 45.0).clamp(1.0, 89.0),
+            shape_src: arr(get(get(o, "shape"), "src")).iter().map(|c| Contour { closed: flag(c, "closed", true), nodes: arr(get(c, "nodes")).iter().map(node_from).collect() }).collect(),
             ..Default::default()
         })
         .zip(arr(get(&root, "reliefs")))
         .map(|(mut r, o)| {
-            if r.pic.is_empty() {
+            if r.shape != 0 {
+                crate::relief::rasterize_shape(&mut r);
+            } else if r.pic.is_empty() {
                 // a saved 3D model's height map (older projects have only the file path: the app re-reads it)
                 let hm = get(o, "heights");
                 let (nx, ny) = (int(hm, "nx", 0), int(hm, "ny", 0));

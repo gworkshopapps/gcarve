@@ -579,7 +579,7 @@ fn the_tasks_the_app_offers_end_in_clean_g_code() {
         }
     }
     // plain jobs: a rectangle by a click with the Rectangle tool, then toolpaths on it, then Export
-    for (kinds, what) in [(&["kind:0"][..], "rectangle + profile"), (&["kind:1"][..], "rectangle + pocket"), (&["inlay"][..], "rectangle + Inlay Wizard"),
+    for (kinds, what) in [(&["kind:0"][..], "rectangle + profile"), (&["kind:1"][..], "rectangle + pocket"), (&["inlay"][..], "rectangle + Inlay Wizard"), (&["kind:5"][..], "rectangle + New Inlay (the wizard)"),
         (&["kind:8"][..], "rectangle + chamfer"), (&["kind:9"][..], "rectangle + prism"),
         (&["kind:10"][..], "rectangle + texture"), (&["kind:6"][..], "rectangle + flute"), (&["kind:4"][..], "circle + bore")] {
         let mut h = harness(false);

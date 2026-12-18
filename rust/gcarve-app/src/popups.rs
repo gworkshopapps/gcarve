@@ -579,7 +579,7 @@ impl Dialogs {
             }
             Request::Selector => self.selector = Some([String::new(), String::new()]),
             Request::RotaryLayout => self.rlayout = Some([String::from("1"), units::text(doc, 4.0), units::text(doc, 0.0), units::text(doc, doc.material.w)]),
-            Request::Inlay => self.inlay = Some(([0.2, 0.1, 0.25].map(|v| units::text(doc, v)), false)),
+            Request::Inlay => self.inlay = Some(([0.2, 0.1, 0.1].map(|v| units::text(doc, v)), false)),
             Request::Stencil => self.stencil = Some((units::text(doc, 0.125), true)),
             Request::Suggest => self.suggest = Some(gcarve_core::suggest::suggest(doc)),
             Request::Hinge => self.hinge = Some(([0.25, 1.5, 0.25].map(|v| units::text(doc, v)), true)),
@@ -765,7 +765,7 @@ impl Dialogs {
                         ui.end_row();
                     }
                 });
-                let say = if flat { i18n::t("The selected shapes' corners are rounded to a 1/8 in end mill, pocketed here; the plug goes on a new sheet, mirrored and a fit gap smaller, cut 1/16 in deeper than the pocket. 0.005 in is a snug fit.") } else { i18n::t("The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, carved from the glue gap down so it wedges in tight. A 1/4 in end mill clears the floors.") };
+                let say = if flat { i18n::t("The selected shapes' corners are rounded to a 1/8 in end mill, pocketed here; the plug goes on a new sheet, mirrored and a fit gap smaller, cut 1/16 in deeper than the pocket. 0.005 in is a snug fit.") } else { i18n::t("The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, carved from the glue gap down so it wedges in tight. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.") };
                 ui.label(egui::RichText::new(say).small().color(crate::theme::text_dim()));
                 let (o, c) = W::ok_cancel(ui);
                 ok |= o;

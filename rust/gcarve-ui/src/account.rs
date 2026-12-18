@@ -187,13 +187,13 @@ pub fn bar_button(ui: &mut egui::Ui, cloud: &Cloud) -> egui::Response {
     let pro = user.is_some() && cloud.paying();
     let text = match user {
         None => i18n::t("Sign in"),
-        Some(_) if pro => "Pro",
+        Some(_) if pro => "PRO",
         Some(_) => "",
     };
-    let size = if pro { 10.0 } else { 12.0 };
-    let galley = (!text.is_empty()).then(|| ui.painter().layout_no_wrap(text.to_owned(), theme::font(size), theme::text_dim()));
+    let font = if pro { egui::FontId::new(9.5, widgets::bold_family()) } else { theme::font(12.0) };
+    let galley = (!text.is_empty()).then(|| ui.painter().layout_no_wrap(text.to_owned(), font, theme::text_dim()));
     // the Pro tag has its own 4 px of room either side of the word
-    let tw = galley.as_ref().map_or(0.0, |g| 4.0 + g.size().x + if pro { 8.0 } else { 0.0 });
+    let tw = galley.as_ref().map_or(0.0, |g| 4.0 + g.size().x + if pro { 10.0 } else { 0.0 });
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(DOT + tw + PAD * 2.0, DOT + PAD * 2.0), egui::Sense::click());
     let (name, tip) = match user {
         None => (i18n::t("Sign in").to_string(), i18n::t("Sign in or create a free account").to_string()),
@@ -225,12 +225,13 @@ pub fn bar_button(ui: &mut egui::Ui, cloud: &Cloud) -> egui::Response {
         }
     }
     if let Some(g) = galley {
-        let at = egui::pos2(c.x + DOT / 2.0 + 4.0 + if pro { 4.0 } else { 0.0 }, rect.center().y - g.size().y / 2.0);
+        let at = egui::pos2(c.x + DOT / 2.0 + 4.0 + if pro { 5.0 } else { 0.0 }, rect.center().y - g.size().y / 2.0);
         if pro {
-            let tag = egui::Rect::from_min_size(at, g.size()).expand2(egui::vec2(4.0, 1.0));
-            p.rect(tag, 3.0, egui::Color32::TRANSPARENT, egui::Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
+            // a filled pill, the accent of the account circle beside it
+            let tag = egui::Rect::from_min_size(at, g.size()).expand2(egui::vec2(5.0, 2.0));
+            p.rect_filled(tag, tag.height() / 2.0, theme::accent());
         }
-        p.galley(at, g, if pro { theme::accent() } else { ink });
+        p.galley(at, g, if pro { theme::ON_ACCENT } else { ink });
     }
     resp
 }

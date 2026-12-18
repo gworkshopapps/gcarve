@@ -1,6 +1,7 @@
 // "The carpenter stretcheth out his rule; he marketh it out with a line; he fitteth it with planes, and he marketh it out with the compass." Isaiah 44:13 (KJV)
 //! Vector geometry shared by the editor, importers and toolpath code (C++ `core/geom.*`). Units: inches, Y up.
 
+use std::collections::{HashMap, VecDeque};
 use std::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -392,56 +393,65 @@ pub fn make_ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Contour {
 }
 
 /// Chain open contours whose endpoints coincide within tol. Already-closed contours pass through.
-/// ponytail: O(n^2) endpoint search; add a spatial hash if DXF files with >10k loose segments get slow.
+/// Endpoints sit in a grid, so a drawing of loose lines joins in one go (a search through all of them for every step
+/// froze the browser for minutes on 58,000 LINEs); of several that fit, the first in the file is taken.
 pub fn join_contours(input: Vec<Contour>, tol: f64) -> Vec<Contour> {
     let mut out = Vec::new();
-    let mut open = Vec::new();
+    let mut open: Vec<Option<Contour>> = Vec::new();
     for c in input {
-        if c.closed || c.nodes.len() < 2 { out.push(c) } else { open.push(c) }
+        if c.closed || c.nodes.len() < 2 { out.push(c) } else { open.push(Some(c)) }
     }
-    while let Some(mut chain) = open.pop() {
-        let mut grew = true;
-        while grew && !chain.closed {
-            grew = false;
-            if dist(chain.nodes[0].p, chain.nodes.last().unwrap().p) <= tol && chain.nodes.len() > 2 {
+    let size = (tol * 2.0).max(1e-9);
+    let cell = |p: Pt| ((p.x / size).floor() as i64, (p.y / size).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (k, c) in open.iter().enumerate() {
+        let n = &c.as_ref().unwrap().nodes;
+        for p in [n[0].p, n[n.len() - 1].p] {
+            grid.entry(cell(p)).or_default().push(k);
+        }
+    }
+    while let Some(next) = open.pop() {
+        let Some(c) = next else { continue };
+        let mut chain: VecDeque<Node> = c.nodes.into();
+        loop {
+            let (beg, end) = (chain[0].p, chain[chain.len() - 1].p);
+            if dist(beg, end) <= tol && chain.len() > 2 {
                 break;
             }
-            let mut k = 0;
-            while k < open.len() && !grew {
-                let end = chain.nodes.last().unwrap().p;
-                let beg = chain.nodes[0].p;
-                let o = &mut open[k];
-                let at_end = if dist(end, o.nodes[0].p) <= tol {
-                    true
-                } else if dist(end, o.nodes.last().unwrap().p) <= tol {
-                    reverse(o);
-                    true
-                } else if dist(beg, o.nodes.last().unwrap().p) <= tol {
-                    false
-                } else if dist(beg, o.nodes[0].p) <= tol {
-                    reverse(o);
-                    false
-                } else {
-                    k += 1;
-                    continue;
-                };
-                let mut o = open.remove(k);
-                if at_end {
-                    let last = chain.nodes.last_mut().unwrap();
-                    last.out = o.nodes[0].out;
-                    last.has_out = o.nodes[0].has_out;
-                    chain.nodes.extend_from_slice(&o.nodes[1..]);
-                } else {
-                    let ol = o.nodes.last_mut().unwrap();
-                    ol.out = chain.nodes[0].out;
-                    ol.has_out = chain.nodes[0].has_out;
-                    o.nodes.extend_from_slice(&chain.nodes[1..]);
-                    chain = o;
+            let mut best: Option<usize> = None;
+            for q in [end, beg] {
+                let (x, y) = cell(q);
+                for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                    let Some(ks) = grid.get_mut(&(x.saturating_add(dx), y.saturating_add(dy))) else { continue };
+                    ks.retain(|&k| open.get(k).is_some_and(|o| o.is_some()));
+                    // (a cell lists its contours in file order)
+                    let hit = ks.iter().copied().find(|&k| {
+                        let n = &open[k].as_ref().unwrap().nodes;
+                        dist(q, n[0].p) <= tol || dist(q, n[n.len() - 1].p) <= tol
+                    });
+                    best = best.into_iter().chain(hit).min();
                 }
-                grew = true;
+            }
+            let Some(mut o) = best.and_then(|k| open[k].take()) else { break };
+            let (first, last) = (o.nodes[0].p, o.nodes[o.nodes.len() - 1].p);
+            let at_end = dist(end, first) <= tol || dist(end, last) <= tol;
+            if if at_end { dist(end, first) > tol } else { dist(beg, last) > tol } {
+                reverse(&mut o);
+            }
+            if at_end {
+                let l = chain.back_mut().unwrap();
+                l.out = o.nodes[0].out;
+                l.has_out = o.nodes[0].has_out;
+                chain.extend(&o.nodes[1..]);
+            } else {
+                let f = chain.pop_front().unwrap();
+                let ol = o.nodes.last_mut().unwrap();
+                ol.out = f.out;
+                ol.has_out = f.has_out;
+                o.nodes.iter().rev().for_each(|&n| chain.push_front(n));
             }
         }
-        let mut b = Builder { c: chain };
+        let mut b = Builder { c: Contour { nodes: chain.into(), closed: false } };
         if b.c.nodes.len() > 2 && dist(b.c.nodes[0].p, b.c.nodes.last().unwrap().p) <= tol {
             b.close();
         }
@@ -504,6 +514,90 @@ mod tests {
         assert!((before.w() - after.w()).abs() < 1e-6);
         let h = nearest(&make_rect(0.0, 0.0, 2.0, 2.0), pt(1.0, -0.5));
         assert!(near(h.d, 0.5) && h.seg == 0 && near(h.t, 0.5));
+    }
+
+    /// The plain search `join_contours` replaced: every step looks through every contour left.
+    fn join_slowly(input: Vec<Contour>, tol: f64) -> Vec<Contour> {
+        let mut out = Vec::new();
+        let mut open = Vec::new();
+        for c in input {
+            if c.closed || c.nodes.len() < 2 { out.push(c) } else { open.push(c) }
+        }
+        while let Some(mut chain) = open.pop() {
+            let mut grew = true;
+            while grew && !chain.closed {
+                grew = false;
+                if dist(chain.nodes[0].p, chain.nodes.last().unwrap().p) <= tol && chain.nodes.len() > 2 {
+                    break;
+                }
+                let mut k = 0;
+                while k < open.len() && !grew {
+                    let end = chain.nodes.last().unwrap().p;
+                    let beg = chain.nodes[0].p;
+                    let o = &mut open[k];
+                    let at_end = if dist(end, o.nodes[0].p) <= tol {
+                        true
+                    } else if dist(end, o.nodes.last().unwrap().p) <= tol {
+                        reverse(o);
+                        true
+                    } else if dist(beg, o.nodes.last().unwrap().p) <= tol {
+                        false
+                    } else if dist(beg, o.nodes[0].p) <= tol {
+                        reverse(o);
+                        false
+                    } else {
+                        k += 1;
+                        continue;
+                    };
+                    let mut o = open.remove(k);
+                    if at_end {
+                        let last = chain.nodes.last_mut().unwrap();
+                        last.out = o.nodes[0].out;
+                        last.has_out = o.nodes[0].has_out;
+                        chain.nodes.extend_from_slice(&o.nodes[1..]);
+                    } else {
+                        let ol = o.nodes.last_mut().unwrap();
+                        ol.out = chain.nodes[0].out;
+                        ol.has_out = chain.nodes[0].has_out;
+                        o.nodes.extend_from_slice(&chain.nodes[1..]);
+                        chain = o;
+                    }
+                    grew = true;
+                }
+            }
+            let mut b = Builder { c: chain };
+            if b.c.nodes.len() > 2 && dist(b.c.nodes[0].p, b.c.nodes.last().unwrap().p) <= tol {
+                b.close();
+            }
+            out.push(b.c);
+        }
+        out
+    }
+
+    #[test]
+    fn joining_through_the_grid_gives_what_the_plain_search_gives() {
+        let mut r = 7u64;
+        let mut rnd = |n: u64| {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (r >> 33) % n
+        };
+        for round in 0..3000 {
+            // few spots and a little jitter: forks, rings, doubled lines, near misses, curves
+            let (side, tol) = (2 + rnd(6), [5e-4, 0.1, 0.0][round % 3]);
+            let cs: Vec<Contour> = (0..rnd(40))
+                .map(|_| {
+                    let mut c = make_polyline(&(0..1 + rnd(4)).map(|_| pt(rnd(side) as f64 - 2.0 + rnd(4) as f64 * 2e-4, rnd(side) as f64 + rnd(3) as f64 * 0.06)).collect::<Vec<_>>(), rnd(9) == 0);
+                    for n in &mut c.nodes {
+                        (n.has_in, n.has_out, n.inh, n.out) = (rnd(2) == 0, rnd(2) == 0, pt(rnd(99) as f64, 0.0), pt(rnd(99) as f64, 1.0));
+                    }
+                    c
+                })
+                .collect();
+            assert_eq!(join_contours(cs.clone(), tol), join_slowly(cs, tol), "round {round}");
+        }
+        // 60,000 loose lines, half of them one long run
+        let many = (0..60_000).map(|i| { let (x, y) = if i % 2 == 0 { (i as f64, 0.0) } else { (i as f64 * 3.0, 9.0) }; make_polyline(&[pt(x, y), pt(x + 2.0, y)], false) }).collect();
+        assert_eq!(join_contours(many, 5e-4).len(), 30_001);
     }
 
     #[test]
