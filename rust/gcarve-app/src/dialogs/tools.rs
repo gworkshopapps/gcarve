@@ -171,7 +171,7 @@ impl ToolsDialog {
         let (pre_s, pre_a) = self.advice(doc, &self.p_material.clone(), "pFeedXY", "pFeedZ", &self.p_rpm, "pStepdown");
         let unit = if doc.bare_unit_in > 0.0 { doc.bare_unit_in } else { 1.0 };
         let unit_name = crate::units::name(doc);
-        let used = |i: usize| doc.ops.iter().filter(|o| o.tool as usize == i || (o.clear_tool >= 0 && o.clear_tool as usize == i)).count();
+        let used = |i: usize| doc.ops.iter().filter(|o| o.tool as usize == i || o.clear_tools().any(|t| t as usize == i)).count();
         let q = self.query.trim().to_lowercase();
         let mut shown: Vec<usize> = (0..doc.tools.len()).filter(|&i| q.is_empty() || format!("{} {} {}", doc.tools[i].name, kind_label(&doc.tools[i]), doc.tools[i].group).to_lowercase().contains(&q)).collect();
         // folders: bits without one first, then each folder A–Z under its heading (list order kept inside)
@@ -526,11 +526,8 @@ impl ToolsDialog {
                     } else if op.tool as usize > i {
                         op.tool -= 1;
                     }
-                    if op.clear_tool as usize == i && op.clear_tool >= 0 {
-                        op.clear_tool = -1;
-                    } else if op.clear_tool as usize > i && op.clear_tool >= 0 {
-                        op.clear_tool -= 1;
-                    }
+                    let gone = i as i32;
+                    op.map_clear_tools(|t| if t == gone { -1 } else { t - i32::from(t > gone) });
                 }
                 self.load(doc, i.saturating_sub(1));
                 saved = true;

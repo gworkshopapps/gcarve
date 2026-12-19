@@ -2,6 +2,24 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.75 (2026-12-19)
+
+New
+- V-Carve with a flat depth takes several clearance tools: the largest end mill clears the floor, each smaller one cuts only what is left, then the V-bit does the walls. One toolpath, one flat depth, one file per bit. VCarve projects (.crv) with several clearance tools open that way too.
+- Inlay Wizard: "Gap between the boards" sets the space left for the saw.
+
+Fixed
+- Inlay Wizard (V-bit): the plug now goes into the pocket to its full depth, less the glue gap, and its points stay sharp. Before, it went in only as far as the glue gap (half way with the suggested numbers), and the rest of its wall was rounded at the points. If you made an inlay with an older version, make it again from your original shape.
+- V-carving with a flat depth and a clearance tool: where the end mill did not fit, thin ridges were left on the floor. The V-bit now clears them.
+- V-carving with a clearance tool: the end mill now always goes before the V-bit, works down in its own pass depth, and clears to the start depth before it cuts the floor.
+- Copying a toolpath to another project keeps its clearance tool.
+- DXF files of 3D models with an empty value in them open instead of showing "no 3D faces in the file".
+- Undoing a new toolpath while its settings are open no longer stops the app.
+- Uploading a post-processor saved as UTF-16 works, and a zipped font with stray files in it opens.
+
+Improved
+- Files GCarve can't open (SketchUp, Vectric Aspire, Parasolid, HEIC photos and others) say what to export instead.
+
 ## 0.1.74 (2026-12-18)
 
 New

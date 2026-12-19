@@ -2688,6 +2688,7 @@
 "Cut list: {e}": "カットリスト: {e}",
 "Nothing to import. {note}": "読み込むものがありません。{note}",
 "This text file isn't G-code. GCarve opens G-code saved as .txt, and cut lists as .csv (name, width, height, count).": "このテキストファイルはGコードではありません。GCarveは.txtで保存したGコードと、.csvのカットリスト（名前、幅、高さ、数）を開けます。",
+"GCarve can't open SketchUp files (.skp). Open it in GSketch (free, gsketch.app) and choose Send to GCarve for its flat parts, or export it from SketchUp as STL (3D) or DXF (outlines) and open that.": "GCarveはSketchUpファイル（.skp）を開けません。GSketch（無料、gsketch.app）で開いて「GCarveに送る」で平らな部品を送るか、SketchUpからSTL（3D）またはDXF（輪郭）で書き出して、そのファイルを開いてください。",
 "GCarve can't open .{ext} files. It opens GCarve projects (.tlp) and job templates (.tlpt), VCarve projects (.crv), Carbide Create projects (.c2d), SVG, DXF, AutoCAD DWG, PDF, Illustrator (.ai) and EPS, HPGL plot files (.plt), LightBurn (.lbrn2), 3D models (.stl .3mf .obj), G-code (.tap .nc .gcode) and pictures (PNG, JPEG, WebP, TIFF) to trace.": "GCarveは.{ext}ファイルを開けません。開けるのは、GCarveプロジェクト（.tlp）とジョブテンプレート（.tlpt）、VCarveプロジェクト（.crv）、Carbide Createプロジェクト（.c2d）、SVG、DXF、AutoCAD DWG、PDF、Illustrator（.ai）とEPS、HPGLプロットファイル（.plt）、LightBurn（.lbrn2）、3Dモデル（.stl .3mf .obj）、Gコード（.tap .nc .gcode）、トレース用の画像（PNG、JPEG、WebP、TIFF）です。",
 "Zip and other archive files are not accepted.": "zipなどのアーカイブファイルは受け付けません。",
 "Midpoint": "中点",

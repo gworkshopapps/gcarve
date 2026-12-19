@@ -102,6 +102,12 @@ fn mtext_plain(s: &str) -> String {
     out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
+/// The text with plain LF line ends (old Mac files end lines with a lone CR: lines() only splits on LF). Blank lines
+/// stay: an empty value is half of a code / value pair.
+fn lf(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { text.into() }
+}
+
 /// The 3DFACE entities of a file as triangles, in the file's own units (a 3D model saved as DXF: error log 2026-12,
 /// 5,184 faces and no drawing). A face with four different corners gives two.
 // ponytail: faces only where they stand in the file (INSERT placements not applied), no POLYLINE polyface meshes;
@@ -109,7 +115,8 @@ fn mtext_plain(s: &str) -> String {
 pub fn faces(text: &str) -> Vec<crate::relief::Triangle> {
     use crate::relief::{Pt3, Triangle};
     let mut out = Vec::new();
-    let mut lines = text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty());
+    let text = lf(text);
+    let mut lines = text.lines().map(str::trim);
     let mut face: Option<[f64; 12]> = None;
     let flush = |f: Option<[f64; 12]>, out: &mut Vec<Triangle>| {
         if let Some(v) = f {
@@ -136,8 +143,8 @@ pub fn faces(text: &str) -> Vec<crate::relief::Triangle> {
 }
 
 fn import(text: &str, keep_text: bool) -> ImportResult {
-    // 1. pairs (old Mac files end lines with a lone CR: lines() only splits on LF)
-    let text = if text.contains('\r') { std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n")) } else { std::borrow::Cow::Borrowed(text) };
+    // 1. pairs
+    let text = lf(text);
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let pairs: Vec<(i32, String)> = lines.as_chunks::<2>().0.iter().map(|l| (atoi(l[0]), l[1].to_string())).collect();
 
@@ -650,6 +657,13 @@ mod curve_tests {
         assert_eq!(t.len(), 3); // a triangle (fourth corner repeats the third) and a quad
         assert!(t[0].c.x == 4.0 && t[0].c.y == 3.0 && t[2].c.x == 0.0 && t[2].c.z == 2.0);
         assert!(import_dxf(&src).contours.is_empty() && import_dxf(&src).note.contains("3DFACE"));
+        // an empty value (a text style without a big font) before the faces: dropping it put every later pair out of
+        // step and no face was found (error log #486)
+        let blank = format!("0\nSECTION\n2\nTABLES\n0\nSTYLE\n3\ntxt\n4\n\n0\nENDSEC\n{src}");
+        for text in [blank.clone(), blank.replace('\n', "\r\n"), blank.replace('\n', "\r")] {
+            assert!(import_dxf(&text).note.contains("3DFACE"));
+            assert_eq!(faces(&text).len(), 3);
+        }
     }
 
     #[test]

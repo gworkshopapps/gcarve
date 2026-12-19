@@ -47,7 +47,7 @@ fn load_rgb(bytes: &[u8], w: usize, h: usize) -> Vec<[u8; 3]> {
 
 /// A PNG / JPEG as 8-bit gray (transparent = white), scaled down to `max_px` on the long side. Also Photo V-Carve.
 pub fn load_gray(name: &str, bytes: &[u8], max_px: u32) -> Result<(Vec<u8>, usize, usize), String> {
-    let img = crate::files::picture(bytes).map_err(|e| format!("{name}: {e}"))?;
+    let img = crate::files::picture(bytes).map_err(|e| crate::files::picture_error(name, bytes, &e))?;
     let img = if img.width().max(img.height()) > max_px { img.resize(max_px, max_px, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);

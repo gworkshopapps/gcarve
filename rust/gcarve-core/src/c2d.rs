@@ -57,13 +57,15 @@ fn not_c2d(found: &str) -> String {
     format!("This isn't a Carbide Create project (.c2d) GCarve can read. {found}")
 }
 
-fn looks_like(bytes: &[u8]) -> String {
+/// What a file is instead of the project it was opened as (shared with the .crv reader)
+pub(crate) fn looks_like(bytes: &[u8]) -> String {
     match bytes {
         [] => "The file is empty.".into(),
         [b'P', b'K', ..] => "It is a zip archive.".into(),
         [0x1f, 0x8b, ..] => "It is a gzip archive.".into(),
         _ if bytes.iter().all(|&b| b == 0) => "The file holds only zeros: it was not saved or copied completely.".into(),
         _ if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => "Its text is cut off or damaged.".into(),
+        _ if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') => "It is a web page or other text (a download that went wrong?).".into(),
         _ => format!("It starts with {}.", bytes.iter().take(8).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")),
     }
 }

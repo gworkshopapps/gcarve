@@ -397,6 +397,9 @@ pub struct Op {
     pub chamfer_width: f64,
     /// v-carve: end mill that clears the flat floor (-1 = the V-bit does it); relief: roughing tool
     pub clear_tool: i32,
+    /// v-carve with a flat depth: more clearing end mills after `clear_tool` (GitHub #1); largest first, each cuts only
+    /// what the ones before it could not reach (JSON "clearTools" when there are any)
+    pub clear_more: Vec<i32>,
     /// drawn in the 2D/3D previews (still exported)
     pub visible: bool,
     /// texture: 0..1 random change of stroke length and depth
@@ -555,6 +558,7 @@ impl Default for Op {
             ramp_out: 0.0,
             chamfer_width: 0.0,
             clear_tool: -1,
+            clear_more: Vec::new(),
             visible: true,
             op_group: String::new(),
             vary: 0.0,
@@ -963,6 +967,19 @@ pub struct Layer {
 impl Default for Layer {
     fn default() -> Self {
         Layer { name: "Layer 1".into(), color: "#d7dae0".into(), visible: true, locked: false, keep_out: false, clamp_height: 0.0 }
+    }
+}
+
+impl Op {
+    /// The clearing bits' library indexes (`clear_tool`, then `clear_more`), the ones that are set.
+    pub fn clear_tools(&self) -> impl Iterator<Item = i32> + '_ {
+        std::iter::once(self.clear_tool).chain(self.clear_more.iter().copied()).filter(|&t| t >= 0)
+    }
+    /// Renumbers the clearing bits (a bit deleted, a paste, a template); -1 from `to` drops the bit.
+    pub fn map_clear_tools(&mut self, mut to: impl FnMut(i32) -> i32) {
+        let mut v: Vec<i32> = self.clear_tools().map(&mut to).filter(|&t| t >= 0).collect();
+        self.clear_tool = if v.is_empty() { -1 } else { v.remove(0) };
+        self.clear_more = v;
     }
 }
 

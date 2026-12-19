@@ -1000,28 +1000,39 @@ pub fn generate_pocket_two(op: &Op, tool: &Tool, contours: &[Contour], m: &Mater
     if polys.is_empty() {
         return res;
     }
-    // the pocket's finished outline (walls keep the allowance), what the big bit reaches of it, and the rest
     let region = offset_region(&union_subjects_d(&polys, FillRule::EvenOdd, PREC), -op.allowance);
-    let (rb, rs) = (big.diameter / 2.0, tool.diameter / 2.0);
-    let reached = offset_region(&offset_region(&region, -rb), rb);
-    let rest = difference_d(&region, &reached, FillRule::NonZero, PREC);
-    // slivers thinner than a few thousandths are only the rounding of the arcs: nothing to cut there
-    let rest = offset_region(&offset_region(&rest, -0.003), 0.003);
-    if rest.is_empty() {
+    let Some(mut fine) = rest_pocket(op, tool, &region, big.diameter / 2.0, m) else {
         res.warnings.retain(|w| !w.contains("too small")); // nothing left for the small bit either way
         return res;
-    }
+    };
     if res.paths.is_empty() {
         res.warnings.clear(); // the big bit doesn't fit at all: the small one does the whole pocket
         return generate_pocket(op, tool, contours, m);
     }
-    // the small bit pockets the rest, widened by its own diameter so it enters from the cleared side, inside the walls
-    let area = intersect_d(&offset_region(&rest, 2.0 * rs), &region, FillRule::NonZero, PREC);
-    let small = Op { allowance: 0.0, raster: false, ..op.clone() };
-    let mut fine = generate_pocket(&small, tool, &region_contours(&area), m);
     res.paths.append(&mut fine.paths);
     res.warnings.extend(fine.warnings.into_iter().filter(|w| !w.contains("too small")));
     res
+}
+
+/// The part of `region` a bit of radius `done` cannot reach: its corners and narrow parts.
+fn rest_region(region: &PathsD, done: f64) -> PathsD {
+    let reached = offset_region(&offset_region(region, -done), done);
+    let rest = difference_d(region, &reached, FillRule::NonZero, PREC);
+    // slivers thinner than a few thousandths are only the rounding of the arcs: nothing to cut there
+    offset_region(&offset_region(&rest, -0.003), 0.003)
+}
+
+/// Rest machining: what a bit of radius `done` left of `region` (a pocket's finished outline, walls keep the allowance),
+/// pocketed with a smaller `tool`. None = nothing left.
+fn rest_pocket(op: &Op, tool: &Tool, region: &PathsD, done: f64, m: &Material) -> Option<CamResult> {
+    let rest = rest_region(region, done);
+    if rest.is_empty() {
+        return None;
+    }
+    // the small bit pockets the rest, widened by its own diameter so it enters from the cleared side, inside the walls
+    let area = intersect_d(&offset_region(&rest, tool.diameter), region, FillRule::NonZero, PREC);
+    let small = Op { allowance: 0.0, raster: false, ..op.clone() };
+    Some(generate_pocket(&small, tool, &region_contours(&area), m))
 }
 
 /// Raster pocket clearing (VCarve "Raster"): back-and-forth rows `step` apart along `op.raster_angle` inside
@@ -1949,6 +1960,12 @@ fn region_contours(p: &PathsD) -> Vec<Contour> {
 }
 
 pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear_tool: Option<&Tool>) -> CamResult {
+    generate_vcarve_with(op, tool, contours, m, &clear_tool.map(|t| (op.clear_tool, t)).into_iter().collect::<Vec<_>>())
+}
+
+/// `generate_vcarve` with any number of clearing end mills (library index, bit). The largest clears the flat floor, each
+/// smaller one only what is left (rest machining), then the V-bit does the walls. The toolpaths come in that order.
+pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear: &[(i32, &Tool)]) -> CamResult {
     const V_STEP: f64 = 0.01; // ring spacing, inches
     let mut res = CamResult::default();
     if tool.kind != ToolType::VBit || tool.angle <= 0.0 || tool.angle >= 180.0 {
@@ -2006,32 +2023,87 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
             op.name, deepest_v, cone_depth
         ));
     }
-    let mut clearance = Toolpath::default(); // optional end-mill pass over the flat floor
+    let mut mills: Vec<(i32, &Tool)> = clear.iter().copied().filter(|(_, c)| c.kind == ToolType::EndMill && c.diameter > 0.0).collect();
+    mills.sort_by(|a, b| b.1.diameter.total_cmp(&a.1.diameter)); // stable: the order picked decides between equals
+    mills.dedup_by(|b, a| a.1.diameter - b.1.diameter < 1e-6);
+    if clear.len() > 1 {
+        for (_, c) in clear.iter().filter(|(_, c)| c.kind != ToolType::EndMill) {
+            res.warnings.push(format!("{}: {} is not an end mill, so it clears nothing", op.name, c.name));
+        }
+    }
+    let mut preclear = Toolpath::default(); // start depth > 0: remove the material above the carving first
+    let mut pre_warn = Vec::new();
+    if start > 1e-9 {
+        match mills.first() {
+            Some(&(i, ct)) => {
+                let flat = Op { kind: OpType::Pocket, depth: start, stepdown: 0.0, entry: Entry::Plunge, allowance: 0.0, bind: BTreeMap::new(), ..op.clone() };
+                let pk = generate_pocket(&flat, ct, &region_contours(&region), m);
+                if let Some(p) = pk.paths.into_iter().next() {
+                    preclear = p;
+                    preclear.name = format!("{} [clear to start depth]", op.name);
+                    preclear.tool = i;
+                }
+                pre_warn.extend(pk.warnings);
+            }
+            None => pre_warn.push(format!("{}: start depth needs a clearance end mill to remove the material above it", op.name)),
+        }
+    }
+    let mut clearance: Vec<Toolpath> = Vec::new(); // optional end-mill passes over the flat floor, largest bit first
+    let mut finest = 0.0; // radius of the smallest bit that cleared some of it
     if capped {
         if op.flat_depth <= 0.0 {
             res.warnings.push(format!("{}: shape is too wide to carve to a point within the material; floor clamped to the thickness", op.name));
         }
         let s0 = (max_depth - start) * tan_half;
-        let use_clear = clear_tool.filter(|c| c.kind == ToolType::EndMill && c.diameter > 0.0);
-        if let Some(ct) = use_clear {
+        if !mills.is_empty() {
             // V-bit: one lap along the floor boundary so the wall meets the floor cleanly; end mill: offset pocket of the floor
             let edge = offset_region(&region, -s0);
             if !edge.is_empty() {
                 levels.push(Level { paths: edge.clone(), z: -max_depth });
             }
-            // ponytail: single depth pass at the flat depth; add stepdown passes if someone clears deep floors with a small end mill
-            let flat = Op { kind: OpType::Pocket, depth: max_depth, stepdown: max_depth, entry: Entry::Plunge, ..op.clone() };
+            // in passes of each end mill's own pass depth (the op's is the V-bit's)
+            let flat = Op { kind: OpType::Pocket, depth: max_depth, stepdown: 0.0, entry: Entry::Plunge, ..op.clone() };
             let floor_region = region_contours(&edge);
-            let pk = if floor_region.is_empty() { CamResult::default() } else { generate_pocket(&flat, ct, &floor_region, m) };
-            match pk.paths.into_iter().next() {
-                Some(p) if !p.moves.is_empty() => {
-                    clearance = p;
-                    clearance.name = format!("{} [clearance]", op.name);
+            let walls = offset_region(&edge, -op.allowance);
+            for (k, &(i, ct)) in mills.iter().enumerate() {
+                let mut pk = if floor_region.is_empty() {
+                    CamResult::default()
+                } else if clearance.is_empty() {
+                    // the same bit has already taken the wood down to the start depth: only the rest of the way
+                    let above = if k == 0 && !preclear.moves.is_empty() { start } else { 0.0 };
+                    let mut pk = generate_pocket(&Op { depth: max_depth - above, ..flat.clone() }, ct, &floor_region, m);
+                    for z in pk.paths.iter_mut().flat_map(|p| &mut p.moves).filter_map(|mv| mv.z.as_mut()).filter(|z| **z <= 1e-9) {
+                        *z -= above;
+                    }
+                    pk
+                } else {
+                    rest_pocket(&flat, ct, &walls, finest, m).unwrap_or_default()
+                };
+                if let Some(mut p) = (!pk.paths.is_empty()).then(|| pk.paths.remove(0)).filter(|p| !p.moves.is_empty()) {
+                    p.name = if clearance.is_empty() { format!("{} [clearance]", op.name) } else { format!("{} [clearance, bit {}]", op.name, clearance.len() + 1) };
+                    p.tool = i;
+                    finest = ct.diameter / 2.0;
+                    clearance.push(p);
                 }
-                _ => res.warnings.push(format!("{}: clearance tool is too big for the flat area, V-bit clears it", op.name)),
+            }
+            if clearance.is_empty() {
+                res.warnings.push(format!("{}: clearance tool is too big for the flat area, V-bit clears it", op.name));
+            } else {
+                // where no end mill fits the V-bit clears the floor: it cut only the middle and the edge, and a ridge up to
+                // half the end mill's radius high stood between them (an inlay's plug sat on it, #393). Rings this close
+                // leave about 0.005 in.
+                let step = (0.01 * tan_half).clamp(0.005, 0.02);
+                let mut p = rest_region(&edge, finest);
+                while !p.is_empty() {
+                    levels.push(Level { paths: p.clone(), z: -max_depth });
+                    if p.iter().map(Vec::len).sum::<usize>() > 2000 {
+                        p = simplify_paths(&p, TOL / 10.0, true);
+                    }
+                    p = offset_region(&p, -step);
+                }
             }
         }
-        if use_clear.is_none() || clearance.moves.is_empty() {
+        if clearance.is_empty() {
             // the V-bit clears the floor with its flat width at that depth
             let width = 2.0 * s0;
             let step = V_STEP.max(0.4 * width);
@@ -2061,12 +2133,12 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
         }
     }
 
-    if !clearance.moves.is_empty() {
+    if !clearance.is_empty() {
         // ticket #344: the end mill already cleared the floor, so the V-bit only follows the skeleton where the floor is
         // too narrow for the end mill (r within s0 + its radius); walking the whole skeleton at the flat depth ran
         // down every letter's middle and out to each corner, over wood that was gone, and roughed up the walls
         let s0 = (max_depth - start) * tan_half;
-        let keep = s0 + clear_tool.map_or(0.0, |c| c.diameter / 2.0);
+        let keep = s0 + finest;
         skeleton = trim_skeleton(&skeleton, keep);
     }
 
@@ -2074,22 +2146,7 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
         bend_skeleton(&mut skeleton, (max_depth - start) * tan_half);
     }
 
-    let mut preclear = Toolpath::default(); // start depth > 0: remove the material above the carving first
-    if start > 1e-9 {
-        match clear_tool.filter(|c| c.kind == ToolType::EndMill) {
-            Some(ct) => {
-                let flat = Op { kind: OpType::Pocket, depth: start, stepdown: 0.0, entry: Entry::Plunge, allowance: 0.0, bind: BTreeMap::new(), ..op.clone() };
-                let pk = generate_pocket(&flat, ct, &region_contours(&region), m);
-                if let Some(p) = pk.paths.into_iter().next() {
-                    preclear = p;
-                    preclear.name = format!("{} [clear to start depth]", op.name);
-                    preclear.tool = op.clear_tool;
-                }
-                res.warnings.extend(pk.warnings);
-            }
-            None => res.warnings.push(format!("{}: start depth needs a clearance end mill to remove the material above it", op.name)),
-        }
-    }
+    res.warnings.extend(pre_warn);
 
     let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
     let mut first = true;
@@ -2102,7 +2159,9 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
         for sp in skeleton.iter().flatten() {
             deepest = deepest.max(max_depth.min(start + sp.r / tan_half));
         }
-        let mut l = start + stepdown;
+        // where the end mill took the wood down to the start depth it left its own radius standing along the outline: the
+        // V-bit's first laps are above the start depth then, outside the outline by as much as its cone is wide there
+        let mut l = if preclear.moves.is_empty() { start + stepdown } else { stepdown };
         while stepdown > 0.0 && l < deepest - 1e-3 {
             for mut p in offset_region(&region, -(l - start) * tan_half) {
                 if p.len() < 3 {
@@ -2284,14 +2343,10 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
     }
     cur = last_xy(&tp, cur);
     rapid_to(&mut tp, cur, Some(m.retract_z));
-    if !preclear.moves.is_empty() {
-        res.paths.insert(0, preclear);
-    }
+    // end mills first, the V-bit last (C++ had the V-bit before the floor was cleared): fewer bit changes too
+    res.paths.extend((!preclear.moves.is_empty()).then_some(preclear));
+    res.paths.extend(clearance);
     res.paths.push(tp);
-    if !clearance.moves.is_empty() {
-        clearance.tool = op.clear_tool;
-        res.paths.push(clearance);
-    }
     res
 }
 
@@ -2924,6 +2979,12 @@ fn relieved(op: &Op, tool: &Tool, contours: &[Contour]) -> Vec<Contour> {
 }
 
 pub fn generate(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear_tool: Option<&Tool>) -> CamResult {
+    generate_with(op, tool, contours, m, &clear_tool.map(|t| (op.clear_tool, t)).into_iter().collect::<Vec<_>>())
+}
+
+/// `generate` with every clearing bit of the op (`Op::clear_tools`); kinds that take one use the first.
+pub fn generate_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear: &[(i32, &Tool)]) -> CamResult {
+    let clear_tool = clear.first().map(|c| c.1);
     let eased;
     let flat_bit = !matches!(tool.kind, ToolType::VBit);
     let relief = op.corner_relief > 0 && flat_bit && match op.kind {
@@ -2944,7 +3005,7 @@ pub fn generate(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear_
         OpType::Pocket if op.rounding > 0.0 => generate_rounding(op, tool, contours, m),
         OpType::Pocket => generate_pocket_two(op, tool, contours, m, clear_tool),
         OpType::Drill => generate_drill(op, tool, contours, m),
-        OpType::VCarve => generate_vcarve(op, tool, contours, m, clear_tool),
+        OpType::VCarve => generate_vcarve_with(op, tool, contours, m, clear),
         OpType::Bore => generate_bore(op, tool, contours, m),
         OpType::Inlay => generate_inlay(op, tool, contours, m, clear_tool),
         OpType::Flute if op.section > 0 => match contours.split_last() {
@@ -2968,7 +3029,8 @@ pub fn generate(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear_
     }
     // the onion skin lap frees the parts: it stays after everything else of this toolpath
     let skin = r.paths.last().is_some_and(|p| p.name == format!("{} (skin)", op.name)).then(|| r.paths.pop()).flatten();
-    if !op.keep_order {
+    // the paths of a V-carve / inlay are stages of one shape (down to the start depth, then the floor): never swapped
+    if !op.keep_order && !matches!(op.kind, OpType::VCarve | OpType::Inlay) {
         order_toolpaths(&mut r.paths, Pt::default(), op.kind == OpType::Profile); // one path per shape (profiles): visit them in a short tour too
     }
     r.paths.extend(skin);

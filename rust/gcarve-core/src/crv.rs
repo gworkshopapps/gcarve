@@ -29,8 +29,12 @@ use crate::geom::{dist, flatten, pt, transformed, Affine, Builder, Contour, Pt};
 /// panic or an endless loop (every chain is bounded by the number of sectors).
 pub fn cfb_streams(b: &[u8]) -> Result<HashMap<String, Vec<u8>>, String> {
     const MAGIC: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-    let bad = || "This .crv file is damaged (or isn't a VCarve project).".to_string();
-    if b.len() < 512 || b[..8] != MAGIC {
+    // the error log keeps no files: say what the file is, so a report tells a wrong file from a cut-short one
+    let bad = || format!("This .crv file is damaged: part of it is missing ({} KB; was it copied or downloaded completely?).", b.len() / 1024);
+    if b.get(..8) != Some(&MAGIC[..]) {
+        return Err(format!("This isn't a VCarve project (.crv) GCarve can read. {}", crate::c2d::looks_like(b)));
+    }
+    if b.len() < 512 {
         return Err(bad());
     }
     let u16_at = |p: usize| b.get(p..p + 2).map(|s| u16::from_le_bytes([s[0], s[1]]) as usize);
@@ -813,8 +817,12 @@ fn toolpaths(d: &[u8], objs: &HashMap<&[u8], Vec<i32>>, tabs: &HashMap<i32, Vec<
                 op.start_depth = len("StartDepth");
                 if num("_vcpdDoFlatBottom") == 1.0 {
                     op.flat_depth = len("FlatDepth");
-                    if let Some(clear) = distinct.iter().find(|t| t.kind != ToolType::VBit).filter(|_| num("_vcpdUseAreClearTool") == 1.0) {
-                        op.clear_tool = add_tool(doc, clear);
+                    if num("_vcpdUseAreClearTool") == 1.0 {
+                        let mut mills: Vec<_> = distinct.iter().filter(|t| t.kind != ToolType::VBit).collect();
+                        mills.sort_by(|a, b| b.diameter.total_cmp(&a.diameter));
+                        let mut mills = mills.into_iter().map(|t| add_tool(doc, t)).collect::<Vec<_>>().into_iter();
+                        op.clear_tool = mills.next().unwrap_or(-1);
+                        op.clear_more = mills.collect();
                     }
                 }
             }
@@ -885,6 +893,18 @@ mod tests {
         b.extend(1u32.to_le_bytes());
         b.extend(le(extra));
         b
+    }
+
+    #[test]
+    fn a_refused_file_says_what_it_is() {
+        let err = |b: &[u8]| import_crv(b).unwrap_err();
+        assert!(err(b"").ends_with("The file is empty."));
+        assert!(err(b"PK\x03\x04zip").ends_with("It is a zip archive."));
+        assert!(err(b"<!DOCTYPE html><html>").contains("web page"));
+        let mut cut = vec![0u8; 600];
+        cut[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+        assert!(err(&cut[..100]).contains("part of it is missing"), "OLE header cut short");
+        assert!(err(&cut).contains("part of it is missing"), "OLE header with nonsense in it");
     }
 
     #[test]

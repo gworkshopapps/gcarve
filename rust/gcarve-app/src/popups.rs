@@ -516,8 +516,8 @@ pub struct Dialogs {
     box_inside: bool,
     /// Jigsaw Puzzle: width, height, columns, rows texts + the knob seed
     puzzle: Option<([String; 4], u64)>,
-    /// Inlay Wizard: depth, gap, margin texts + flat (end mill) instead of V-bit
-    inlay: Option<([String; 3], bool)>,
+    /// Inlay Wizard: depth, gap, margin, space between the boards texts + flat (end mill) instead of V-bit
+    inlay: Option<([String; 4], bool)>,
     /// Living Hinge: column spacing, slot length, bridge texts + slots run up the board
     hinge: Option<([String; 3], bool)>,
     /// Joinery: board thickness, fit, slot length, tightest, loosest texts; how many; false = slots, true = fit test
@@ -579,7 +579,7 @@ impl Dialogs {
             }
             Request::Selector => self.selector = Some([String::new(), String::new()]),
             Request::RotaryLayout => self.rlayout = Some([String::from("1"), units::text(doc, 4.0), units::text(doc, 0.0), units::text(doc, doc.material.w)]),
-            Request::Inlay => self.inlay = Some(([0.2, 0.1, 0.1].map(|v| units::text(doc, v)), false)),
+            Request::Inlay => self.inlay = Some(([0.2, 0.02, 0.1, 0.05].map(|v| units::text(doc, v)), false)),
             Request::Stencil => self.stencil = Some((units::text(doc, 0.125), true)),
             Request::Suggest => self.suggest = Some(gcarve_core::suggest::suggest(doc)),
             Request::Hinge => self.hinge = Some(([0.25, 1.5, 0.25].map(|v| units::text(doc, v)), true)),
@@ -758,14 +758,14 @@ impl Dialogs {
                     ui.selectable_value(&mut flat, true, i18n::t("Flat (end mill) inlay"));
                 });
                 egui::Grid::new("inlay").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
-                    let labels = if flat { [i18n::t("Pocket depth"), i18n::t("Fit gap (per side)"), ""] } else { [i18n::t("Pocket depth"), i18n::t("Glue gap"), i18n::t("Plug margin")] };
+                    let labels = if flat { [i18n::t("Pocket depth"), i18n::t("Fit gap (per side)"), "", ""] } else { [i18n::t("Pocket depth"), i18n::t("Glue gap"), i18n::t("Plug margin"), i18n::t("Gap between the boards")] };
                     for (i, label) in labels.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
                         ui.label(format!("{label} ({doc_unit})"));
                         units::num_field(ui, label, &mut f[i], &canvas.doc, true, 110.0);
                         ui.end_row();
                     }
                 });
-                let say = if flat { i18n::t("The selected shapes' corners are rounded to a 1/8 in end mill, pocketed here; the plug goes on a new sheet, mirrored and a fit gap smaller, cut 1/16 in deeper than the pocket. 0.005 in is a snug fit.") } else { i18n::t("The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, carved from the glue gap down so it wedges in tight. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.") };
+                let say = if flat { i18n::t("The selected shapes' corners are rounded to a 1/8 in end mill, pocketed here; the plug goes on a new sheet, mirrored and a fit gap smaller, cut 1/16 in deeper than the pocket. 0.005 in is a snug fit.") } else { i18n::t("The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.") };
                 ui.label(egui::RichText::new(say).small().color(crate::theme::text_dim()));
                 let (o, c) = W::ok_cancel(ui);
                 ok |= o;
@@ -777,7 +777,7 @@ impl Dialogs {
                     Some(e) => canvas.status = e.clone(),
                     None => {
                         let n: Vec<f64> = v.into_iter().map(Result::unwrap).collect();
-                        canvas.inlay(flat, n[0], n[1], n[2]);
+                        canvas.inlay(flat, n[0], n[1], n[2], n[3]);
                         keep = false;
                     }
                 }

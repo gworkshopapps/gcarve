@@ -19,7 +19,7 @@ fn section(ui: &mut egui::Ui, t: &str) {
 
 /// the bits the toolpaths use (op bits and clearing bits), in tool order
 fn used_tools(doc: &Document) -> Vec<usize> {
-    let set: BTreeSet<usize> = doc.ops.iter().flat_map(|o| [o.tool, o.clear_tool]).filter_map(|t| usize::try_from(t).ok()).filter(|&t| t < doc.tools.len()).collect();
+    let set: BTreeSet<usize> = doc.ops.iter().flat_map(|o| std::iter::once(o.tool).chain(o.clear_tools())).filter_map(|t| usize::try_from(t).ok()).filter(|&t| t < doc.tools.len()).collect();
     set.into_iter().collect()
 }
 

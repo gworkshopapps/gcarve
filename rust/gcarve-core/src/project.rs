@@ -448,6 +448,9 @@ pub(crate) fn op_json(op: &Op, tools: &[Tool]) -> Value {
     if !op.bind.is_empty() {
         m.insert("bind".into(), bind_json(&op.bind));
     }
+    if !op.clear_more.is_empty() {
+        m.insert("clearTools".into(), json!(op.clear_more));
+    }
     if let Some(t) = usize::try_from(op.tool).ok().and_then(|i| tools.get(i)) {
         m.insert("toolName".into(), Value::from(t.name.as_str())); // for matching across projects
     }
@@ -489,6 +492,7 @@ pub(crate) fn op_from(o: &Value, tool_count: i32) -> Op {
         peck: num(o, "peck", 0.0),
         flat_depth: num(o, "flatDepth", 0.0),
         clear_tool: clamp(int(o, "clearTool", -1), -1, tool_count - 1),
+        clear_more: arr(get(o, "clearTools")).iter().map(|v| to_int(v, -1)).filter(|&t| t >= 0 && t < tool_count).collect(),
         start_depth: num(o, "startDepth", 0.0),
         glue_gap: num(o, "glueGap", 0.1),
         inlay_margin: num(o, "inlayMargin", 0.5),
@@ -950,8 +954,13 @@ pub fn save_clip(d: &Document, ids: &BTreeSet<i32>) -> String {
         if op.shape_ids.is_empty() || !op.shape_ids.iter().all(|id| ids.contains(id)) {
             continue;
         }
-        ops.push(op_json(op, &d.tools));
-        if let Ok(t) = usize::try_from(op.tool) {
+        let mut o = op_json(op, &d.tools);
+        let clear: Vec<&str> = op.clear_tools().filter_map(|t| d.tools.get(t as usize)).map(|t| t.name.as_str()).collect();
+        if !clear.is_empty() {
+            o["clearNames"] = json!(clear); // the numbers mean nothing in another project
+        }
+        ops.push(o);
+        for t in std::iter::once(op.tool).chain(op.clear_tools()).filter_map(|t| usize::try_from(t).ok()) {
             if t < d.tools.len() && !used_tools.contains(&t) {
                 used_tools.push(t);
             }
@@ -1016,6 +1025,11 @@ pub fn load_clip(text: &str, d: &mut Document, offset: Pt) -> BTreeSet<i32> {
     for o in arr(get(&root, "ops")) {
         let mut op = op_from(o, d.tools.len() as i32);
         op.tool = tool_index_for(&mut d.tools, &s(o, "toolName", ""), &clip_tools);
+        let names: Vec<&str> = arr(get(o, "clearNames")).iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() {
+            let mut at = names.iter().map(|n| tool_index_for(&mut d.tools, n, &clip_tools));
+            (op.clear_tool, op.clear_more) = (at.next().unwrap_or(-1), at.collect());
+        }
         let ids: Vec<i32> = op.shape_ids.iter().filter_map(|id| id_map.get(id).copied()).collect();
         if ids.is_empty() {
             continue;

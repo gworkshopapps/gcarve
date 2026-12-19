@@ -154,7 +154,7 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
     let used: std::collections::BTreeSet<usize> = doc.ops.iter().filter(|o| o.tool >= 0).map(|o| o.tool as usize).collect();
     if m.tool_slots > 0 {
         // tool changer: every bit the job loads needs its own pocket in the rack
-        let loaded: std::collections::BTreeSet<usize> = doc.ops.iter().flat_map(|o| [o.tool, o.clear_tool]).filter(|&t| t >= 0 && (t as usize) < eff.len()).map(|t| t as usize).collect();
+        let loaded: std::collections::BTreeSet<usize> = doc.ops.iter().flat_map(|o| std::iter::once(o.tool).chain(o.clear_tools())).filter(|&t| t >= 0 && (t as usize) < eff.len()).map(|t| t as usize).collect();
         if loaded.len() > m.tool_slots as usize {
             out.push(format!("This job uses {} bits but the {} tool changer has {} slots.", loaded.len(), m.name, m.tool_slots));
         }
@@ -267,7 +267,8 @@ pub fn regenerate_some(doc: &Document, want: &dyn Fn(usize) -> bool) -> Generate
             if cs.is_empty() {
                 cam::CamResult { paths: Vec::new(), warnings: Vec::new() }
             } else {
-                cam::generate(op, &tool, &cs, &doc.material, clear.as_ref())
+                let more: Vec<(i32, Tool)> = op.clear_tools().filter(|&t| (t as usize) < doc.tools.len()).map(|t| (t, tool_for_cut(doc, t as usize))).collect();
+                cam::generate_with(op, &tool, &cs, &doc.material, &more.iter().map(|(i, t)| (*i, t)).collect::<Vec<_>>())
             }
         };
         cam::array_copies(op, &mut r.paths);

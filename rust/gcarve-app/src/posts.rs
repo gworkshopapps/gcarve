@@ -27,6 +27,7 @@ impl UserPosts {
     /// replaces an earlier upload with the same id. Returns the new id.
     pub fn add(&mut self, name: &str, text: &str) -> Result<String, String> {
         // by what is in the file, not its name (error log 2026-11-26: a Vectric post saved under another ending was read as JSON)
+        let text = text.trim_start_matches('\u{feff}'); // a UTF-8 byte-order mark hid the first line (error log #362)
         let mut p = if text.trim_start().starts_with('{') { post_from_json(text)? } else { post_from_vectric_pp(text)? };
         if p.id.is_empty() || p.id == "custom" || post_library().iter().any(|b| b.id == p.id) {
             p.id = name.rsplit_once('.').map(|(a, _)| a).unwrap_or(name).to_ascii_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
@@ -94,6 +95,10 @@ mod tests {
         let mut u = super::UserPosts::default();
         assert!(u.add("Mach2-3 (mm) (*.txt)", pp).is_ok(), "a Vectric post under another ending");
         assert!(u.add("mine.pp", r#"{"id":"mine","footer":"M5\n"}"#).is_ok(), "JSON under .pp");
+        // error log #362: posts saved by Windows editors as UTF-16 or with a byte-order mark
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(pp.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert!(u.add("w.pp", &crate::files::text_of(&utf16)).is_ok(), "UTF-16");
+        assert_eq!(u.add("b.pp", &format!("\u{feff}{pp}")).unwrap(), "user-pp-r", "UTF-8 with a BOM keeps its POST_NAME");
     }
 
     #[test]

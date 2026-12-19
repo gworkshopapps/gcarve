@@ -727,6 +727,34 @@ pub fn picture(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
     image::load_from_memory(bytes).or_else(|e| tiff_fallback(bytes).ok_or(e))
 }
 
+/// What to tell someone whose picture would not open: names what the file really is when its first bytes say so
+/// (a phone's HEIC, a GIF, a web page saved under a .jpg name ...) and what to do; otherwise the decoder's own words.
+pub fn picture_error(name: &str, bytes: &[u8], e: &image::ImageError) -> String {
+    let head = &bytes[..bytes.len().min(256)];
+    let text = String::from_utf8_lossy(head).trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+    let kind = if bytes.is_empty() {
+        return format!("{name} is empty (0 bytes): the download or copy did not finish. Get the file again.");
+    } else if head.get(4..8) == Some(b"ftyp") {
+        match head.get(8..12) {
+            Some(b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" | b"avif" | b"avis") => "a HEIC / AVIF photo (the format phones save)",
+            _ => "a video",
+        }
+    } else if head.starts_with(b"GIF8") {
+        "a GIF"
+    } else if head.starts_with(b"BM") {
+        "a BMP"
+    } else if head.starts_with(b"%PDF") {
+        "a PDF"
+    } else if text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")) {
+        "an SVG drawing"
+    } else if text.starts_with('<') {
+        "a web page, not the picture itself"
+    } else {
+        return format!("{name}: {e}");
+    };
+    format!("{name} is {kind}, whatever its name says. Save it as a PNG or JPEG and pick that.")
+}
+
 fn tiff_fallback(bytes: &[u8]) -> Option<image::DynamicImage> {
     use tiff::decoder::{Decoder, DecodingResult};
     let mut d = Decoder::new(std::io::Cursor::new(bytes)).ok()?;
@@ -803,6 +831,8 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
             Ok((d, note)) => Loaded::Project(Box::new(d), note),
             Err(e) => Loaded::Error(e),
         },
+        // Aspire users try their project first (error log 403): say what to export instead
+        "crv3d" => Loaded::Error("GCarve can't open Vectric Aspire projects (.crv3d). In Aspire export the 3D models as STL and the vectors as DXF or SVG, and open those; VCarve projects (.crv) open as they are.".into()),
         "c2d" => match gcarve_core::c2d::import_c2d(bytes) {
             Ok((mut d, note, texts)) => {
                 c2d_texts(&mut d, &texts);
@@ -860,8 +890,10 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
             Err(e) => Loaded::Error(format!("{name}: {e}")),
         },
         "step" | "stp" | "sldprt" | "sldasm" | "iges" | "igs" | "f3d" | "ipt" | "3dm" | "x_t" | "x_b" | "sat" | "catpart" | "prt" | "par" => Loaded::Error(format!(
-            "GCarve can't read .{ext} (3D CAD) files. In your CAD program export the outline you want to cut as DXF, DWG or SVG (or the shape as STL) and open that."
+            "GCarve can't read .{ext} (3D CAD) files. In your CAD program export the outline you want to cut as DXF, DWG or SVG, or the 3D shape as STEP or STL, and open that."
         )),
+        // the general list names no way on for a SketchUp model (error log 496); GSketch reads .skp
+        "skp" => Loaded::Error(crate::i18n::t("GCarve can't open SketchUp files (.skp). Open it in GSketch (free, gsketch.app) and choose Send to GCarve for its flat parts, or export it from SketchUp as STL (3D) or DXF (outlines) and open that.").into()),
         _ => Loaded::Error(crate::i18n::tf("GCarve can't open .{ext} files. It opens GCarve projects (.tlp) and job templates (.tlpt), VCarve projects (.crv), Carbide Create projects (.c2d), SVG, DXF, AutoCAD DWG, PDF, Illustrator (.ai) and EPS, HPGL plot files (.plt), LightBurn (.lbrn2), 3D models (.stl .3mf .obj), G-code (.tap .nc .gcode) and pictures (PNG, JPEG, WebP, TIFF) to trace.", &[("ext", &ext)])),
     }
 }
@@ -1208,6 +1240,33 @@ mod archive_tests {
     }
 
     #[test]
+    fn a_parasolid_file_is_told_what_to_export_instead() {
+        for name in ["bracket.x_t", "BRACKET.X_B", "part.sat"] {
+            match load(&mut Document::default(), name, b"**ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+                Loaded::Error(e) => assert!(e.contains("3D CAD") && e.contains("STEP"), "{name}: {e}"),
+                _ => panic!("{name} was not refused"),
+            }
+        }
+    }
+
+    /// an Aspire project is refused with what to export instead (error log 403)
+    #[test]
+    fn an_aspire_project_says_what_to_export() {
+        match load(&mut Document::default(), "sign.CRV3D", b"\xd0\xcf\x11\xe0") {
+            Loaded::Error(e) => assert!(e.contains("Aspire") && e.contains("STL")),
+            _ => panic!("a .crv3d must be refused"),
+        }
+    }
+
+    #[test]
+    fn a_sketchup_file_is_pointed_to_gsketch() {
+        match load(&mut Document::default(), "Shelf.SKP", b"\xff\xfe\xff\x0eS\0k\0e\0t\0c\0h\0U\0p\0") {
+            Loaded::Error(e) => assert!(e.contains("GSketch") && e.contains("STL"), "{e}"),
+            _ => panic!("a .skp must be refused"),
+        }
+    }
+
+    #[test]
     fn archives_are_refused_whatever_they_are_called_but_a_3mf_passes() {
         let mut doc = Document::default();
         for (name, bytes) in [("job.zip", &b"anything"[..]), ("drawing.svg", b"PK\x03\x04...."), ("a.dxf", &[0x1f, 0x8b, 8, 0]), ("x.rar", b"Rar!\x1a\x07\x00"), ("model.7z", b"")] {
@@ -1279,5 +1338,21 @@ mod error_log_2026_12_tests {
         assert!(matches!(load(&mut Document::default(), "part.DXF", dxf.as_bytes()), Loaded::Model));
         assert_eq!(model_tris("part.DXF", dxf.as_bytes()).unwrap().len(), 2);
         assert!(model_tris("flat.dxf", b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod picture_error_tests {
+    /// a file that is not what its name says is named for what it is; an unknown one keeps the decoder's words
+    #[test]
+    fn a_wrongly_named_picture_is_called_what_it_is() {
+        let say = |bytes: &[u8]| super::picture_error("a.jpg", bytes, &super::picture(bytes).unwrap_err());
+        assert!(say(b"\0\0\0\x18ftypheic\0\0\0\0").contains("HEIC"));
+        assert!(say(b"\0\0\0\x18ftypisom\0\0\0\0").contains("a video"));
+        assert!(say(b"GIF89a....").contains("a GIF"));
+        assert!(say(b"<!DOCTYPE html><html>").contains("web page"));
+        assert!(say(b"<?xml version=\"1.0\"?>\n<svg>").contains("SVG"));
+        assert!(say(b"").contains("empty"));
+        assert!(say(b"\x01\x02\x03\x04 nothing known").starts_with("a.jpg: "));
     }
 }

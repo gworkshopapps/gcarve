@@ -100,10 +100,19 @@ for (const t of ["keydown", "keyup"]) window.addEventListener(t, e => { if (type
   let reported = 0;
   const report = (source, message) => {
     // errors from a visitor's browser extensions (wallets, translators…) reach this handler too: not ours
-    if (/metamask|window\.ethereum|-extension:\/\/|ResizeObserver loop|^Script error\.?$|Window message .* timed out/i.test(String(message))) return;
+    // a bare "undefined" / "null" (a promise rejected with nothing, 2026-12-08: Safari, twice) says nothing anyone can
+    // follow up, and nothing in GCarve's page code or snippets rejects without a reason
+    if (/metamask|window\.ethereum|-extension:\/\/|ResizeObserver loop|^Script error\.?$|Window message .* timed out|^(undefined|null)$/i.test(String(message))) return;
+    // the app's "Send problem reports" switch (gcarve-ui cloud::set_reports) covers these too
+    try { if (localStorage.getItem("gcarve.reports") === "0") return; } catch (_) {}
+    // the wasm trap that follows every Rust panic: the panic hook has already reported it with its message (#446)
+    if (/unreachable/.test(String(message)) && document.getElementById("gcarve-crash")) return;
     if (reported++ > 2) return;
     try { fetch("/api/error", { method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
-      body: JSON.stringify({ source, message: String(message).slice(0, 400), where: navigator.userAgent.slice(0, 120) }) }); } catch (_) {}
+      body: JSON.stringify({ source, message: String(message).slice(0, 400), where: navigator.userAgent.slice(0, 120) }) })
+      // offline, this report's own failure would come back as an unhandled "Failed to fetch" and be sent as a fault
+      // of its own once the line is back (error log #389, 2026-12-11, Android)
+      .catch(() => {}); } catch (_) {}
   };
   // the file name and line make a "Cannot read properties of undefined" findable (one such report, 2026-10-16, had neither)
   // + the first stack frames: they name the browser call the program made (a "reading 'length'" from gcarve.js says
@@ -112,7 +121,10 @@ for (const t of ["keydown", "keyup"]) window.addEventListener(t, e => { if (type
   // no file name and only eval'd frames = a script some extension put into the page (2026-11-21/22: "appendChild …
   // Unexpected token '<'" from <anonymous>), never ours: ours all load from files
   window.addEventListener("error", e => !e.filename && /<anonymous>/.test(String(e.error && e.error.stack)) ? 0 : report("load", (e.message || e.error) + (e.filename ? " @" + e.filename.split("/").pop().split("?")[0] + ":" + e.lineno + ":" + e.colno : "") + (e.error ? " | " + frames(e.error) : "")));
-  window.addEventListener("unhandledrejection", e => report("load", e.reason));
+  // with its first frames too: a Safari extension's rejection then names its safari-web-extension:// file and is
+  // dropped by report(); ours name the call (2026-12-08: a bare "TimeoutError: operation timed out", 4 times, Safari,
+  // nothing in GCarve's page code times out)
+  window.addEventListener("unhandledrejection", e => report("load", e.reason + (e.reason && e.reason.stack ? " | " + frames(e.reason) : "")));
   // the download fills the bar (the size of the uncompressed program is stamped in by build-web.sh); without it, or
   // when the body can't be streamed, the bar keeps sweeping
   const program = async () => {
@@ -132,7 +144,12 @@ for (const t of ["keydown", "keyup"]) window.addEventListener(t, e => { if (type
       got += value ? value.length : 0; bar.style.width = Math.min(98, 2 + got * 96 / size) + "%"; c.enqueue(value);
     } }), { headers: { "Content-Type": "application/wasm" } });
   };
-  init({ module_or_path: program() }).then(() => { try { sessionStorage.removeItem("gc-relink"); } catch (_) {} }).catch(e => {
+  // a connection that drops in the middle of the download ("Failed to read from a ReadableStream", Android Chrome,
+  // 2026-12-08) fails the compile, not the fetch above: start the whole download again, twice at most
+  const net = e => /network|failed to fetch|readablestream|load failed/i.test(String(e));
+  const start = n => init({ module_or_path: program() }).catch(e => n < 3 && net(e)
+    ? new Promise(f => setTimeout(f, 1000 * n)).then(() => start(n + 1)) : Promise.reject(e));
+  start(1).then(() => { try { sessionStorage.removeItem("gc-relink"); } catch (_) {} }).catch(e => {
     // a page kept from an earlier build (iPhone Safari, home-screen app) pairs an old program with the new script:
     // load the page once more, fresh, before giving up (2026-11-12/13: "LinkError … must be callable" twice, iPhone)
     try {
@@ -148,6 +165,8 @@ for (const t of ["keydown", "keyup"]) window.addEventListener(t, e => { if (type
     // say so plainly and point at the desktop app, instead of showing the compiler's words
     if (/CompileError|experimental-wasm|externref/.test(String(e))) {
       box.innerHTML = "This browser is too old to run GCarve. Update it (Chrome, Edge, Firefox or Safari from the last few years), or <a href=\"/download/\">get the free desktop app</a>.";
+    } else if (net(e)) {
+      box.textContent = "The connection dropped while GCarve was downloading. Check your connection and reload the page.";
     } else {
       box.textContent = "GCarve couldn't start in this browser: " + e;
     }

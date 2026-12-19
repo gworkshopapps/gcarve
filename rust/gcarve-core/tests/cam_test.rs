@@ -389,13 +389,13 @@ fn vcarve() {
     // clearance tool: end mill clears the flat floor as a second path on its own tool; the V-bit keeps the walls
     let vcl = Op { tool: 2, flat_depth: 0.1, clear_tool: 0, ..vc.clone() };
     let rc = generate_vcarve(&vcl, &vb, &[make_rect(0.0, 0.0, 2.0, 2.0)], &m, Some(&em));
-    assert!(rc.paths.len() == 2 && rc.paths[1].tool == 0 && rc.paths[1].name.contains("clearance"));
-    for mv in linear(&rc.paths[1]) {
+    assert!(rc.paths.len() == 2 && rc.paths[0].tool == 0 && rc.paths[0].name.contains("clearance")); // the end mill first
+    for mv in linear(&rc.paths[0]) {
         let (x, y, z) = xyz(mv);
         let d = x.min(2.0 - x).min(y).min(2.0 - y);
         assert!(near_e(z, -0.1, 1e-9) && d >= 0.1 + 0.125 - 2e-3);
     }
-    for mv in linear(&rc.paths[0]) {
+    for mv in linear(&rc.paths[1]) {
         assert!(mv.z.unwrap() >= -0.1 - 1e-9);
         // ticket #344: the V-bit stays out of the floor the end mill cleared (it ran the whole skeleton through it)
         let (x, y, _) = xyz(mv);
@@ -403,7 +403,7 @@ fn vcarve() {
         assert!(d <= 0.1 + em.diameter / 2.0 + 1e-6, "V-bit at {x},{y} is {d} in from the wall");
     }
     let jobs2 = build_jobs(&[vcl], &default_tools(), &[rc.paths], &m, "t");
-    assert!(jobs2.len() == 2 && jobs2[0].tool == vb.name && jobs2[1].tool == em.name); // one file per tool
+    assert!(jobs2.len() == 2 && jobs2[0].tool == em.name && jobs2[1].tool == vb.name); // one file per tool
     // end mill is refused
     assert!(generate_vcarve(&vc, &em, &[make_rect(0.0, 0.0, 0.8, 0.8)], &m, None).paths.is_empty());
 
@@ -414,7 +414,7 @@ fn vcarve() {
     for mv in linear(&rs.paths[0]) {
         assert!(near_e(mv.z.unwrap(), -0.1, 1e-9));
     }
-    assert!(linear(&rs.paths[1]).map(|m| m.z.unwrap()).fold(-1.0, f64::max) <= -0.1 + 1e-9);
+    assert!(rs.paths.last().unwrap().tool < 0 && linear(rs.paths.last().unwrap()).map(|m| m.z.unwrap()).fold(-1.0, f64::max) <= -0.1 + 1e-9);
     assert!(!generate_vcarve(&vs, &vb, &[make_rect(0.0, 0.0, 0.8, 0.8)], &m, None).warnings.is_empty());
 
     // inlay: female + male (mirrored, start at glue gap), two tools
@@ -431,6 +431,57 @@ fn vcarve() {
     // V-bit + clearance end mill for the pocket, and the same two again for the plug (a second board: inbox #388)
     let jobs = build_jobs(&[il], &default_tools(), &[ri.paths], &m, "t");
     assert_eq!(jobs.iter().map(|j| j.filename.ends_with("_PLUG")).collect::<Vec<_>>(), [false, false, true, true]);
+}
+
+/// GitHub #1: 1/4 in, then 1/8 in only where the 1/4 could not reach, then the V-bit, from one V-carve.
+#[test]
+fn a_v_carve_clears_its_floor_with_several_end_mills() {
+    use gcarve_core::cam::generate_with;
+    use gcarve_core::sim::simulate;
+    let (m, bits) = (mat(), default_tools());
+    let (quarter, vb) = (bits[0].clone(), bits[2].clone());
+    let eighth = Tool { name: "eighth".into(), diameter: 0.125, stepdown: 0.06, ..quarter.clone() };
+    // a wide field with a neck only the 1/8 in bit fits down, and sharp corners
+    let shape = [make_polyline(&[pt(1.0, 1.0), pt(4.0, 1.0), pt(4.0, 2.0), pt(6.0, 2.0), pt(6.0, 2.4), pt(4.0, 2.4), pt(4.0, 4.0), pt(1.0, 4.0)], true)];
+    let op = Op { kind: OpType::VCarve, name: "V".into(), tool: 2, flat_depth: 0.1, clear_tool: 1, clear_more: vec![0], ..Default::default() };
+    // picked smallest first: still cut largest first
+    let r = generate_with(&op, &vb, &shape, &m, &[(1, &eighth), (0, &quarter)]);
+    assert_eq!(r.paths.iter().map(|p| p.tool).collect::<Vec<_>>(), [0, 1, -1], "{:?}", r.warnings);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let cut = |p: &Toolpath| { let mut at = (0.0, 0.0); let mut l = 0.0; for mv in &p.moves { let q = (mv.x.unwrap_or(at.0), mv.y.unwrap_or(at.1)); if mv.kind != MoveType::Rapid { l += f64::hypot(q.0 - at.0, q.1 - at.1); } at = q; } l };
+    let alone = generate_with(&op, &vb, &shape, &m, &[(1, &eighth)]);
+    assert!(cut(&r.paths[1]) < 0.5 * cut(&alone.paths[0]), "the 1/8 in bit only does the rest: {} of {}", cut(&r.paths[1]), cut(&alone.paths[0]));
+    // each bit keeps to its own pass depth: 0.1 in takes the 1/8 in bit two passes
+    let levels: std::collections::BTreeSet<i32> = linear(&r.paths[1]).filter_map(|mv| mv.z).map(|z| (z * 1000.0).round() as i32).collect();
+    assert_eq!(levels.len(), 2, "{levels:?}");
+    // the carve is the same as with the 1/8 in bit alone
+    let field = |r: &CamResult, mills: &[&Tool]| { let t: Vec<(&Toolpath, &Tool)> = r.paths.iter().map(|p| (p, if p.tool < 0 { &vb } else { mills[p.tool as usize] })).collect(); simulate(&t, &m, 400_000) };
+    let (a, b) = (field(&r, &[&quarter, &eighth]), field(&alone, &[&quarter, &eighth]));
+    assert_eq!((a.nx, a.ny), (b.nx, b.ny));
+    let off = a.depth.iter().zip(&b.depth).filter(|(p, q)| (**p - **q).abs() > 0.01).count();
+    assert!(off < a.depth.len() / 2000, "{off} of {} cells differ", a.depth.len());
+    // one file per bit, in cutting order; the bits survive a save, a copy and a template
+    let tools = [quarter.clone(), eighth.clone(), vb.clone()];
+    let jobs = build_jobs(std::slice::from_ref(&op), &tools, &[r.paths], &m, "t");
+    assert_eq!(jobs.iter().map(|j| j.tool.as_str()).collect::<Vec<_>>(), [quarter.name.as_str(), "eighth", vb.name.as_str()]);
+    let mut d = gcarve_core::document::Document::default();
+    d.tools = tools.to_vec();
+    let id = d.add(shape[0].clone(), None);
+    d.ops.push(Op { shape_ids: vec![id], ..op.clone() });
+    let back = gcarve_core::project::load_project(&gcarve_core::project::save_project(&d)).unwrap();
+    assert_eq!((back.ops[0].clear_tool, &back.ops[0].clear_more), (1, &vec![0]));
+    let mut other = gcarve_core::document::Document::default();
+    other.tools = vec![vb.clone()];
+    gcarve_core::project::load_clip(&gcarve_core::project::save_clip(&d, &std::collections::BTreeSet::from([id])), &mut other, pt(0.0, 0.0));
+    let names: Vec<&str> = other.ops[0].clear_tools().map(|t| other.tools[t as usize].name.as_str()).collect();
+    assert_eq!(names, ["eighth", quarter.name.as_str()]);
+    let t = gcarve_core::template::make_template(&d, "t", "");
+    assert_eq!(t.ops[0].op.clear_tools().map(|i| t.tools[i as usize].name.clone()).collect::<Vec<_>>(), ["eighth", quarter.name.as_str()]);
+    // a start depth: nothing may be cut below wood that is still there
+    let deep = Op { start_depth: 0.1, flat_depth: 0.2, ..op.clone() };
+    let r = generate_with(&deep, &vb, &shape, &m, &[(0, &quarter), (1, &eighth)]);
+    assert_eq!(r.paths.iter().map(|p| p.tool).collect::<Vec<_>>(), [0, 0, 1, -1]);
+    assert!(linear(&r.paths[0]).all(|mv| near_e(mv.z.unwrap(), -0.1, 1e-9)) && linear(&r.paths[1]).all(|mv| near_e(mv.z.unwrap(), -0.2, 1e-9)));
 }
 
 #[test]

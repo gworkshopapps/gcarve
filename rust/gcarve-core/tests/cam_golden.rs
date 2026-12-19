@@ -146,6 +146,17 @@ fn generators_match_cpp() {
         // ticket #344: skeleton spurs that carve under 0.002 in are dropped (C++ ran out to every vertex of a curve), so
         // the moves differ; the carved result is compared instead
         let pruned = matches!(name, "vcarve_ellipse" | "vcarve_letters" | "vcarve_letters_flat_layers");
+        // 2026-12-19: the stages of a V-carve / inlay keep their order, end mills first (C++ ran them in a tour for the
+        // shortest travel and numbered them by it): the same paths are compared whatever their order and number
+        let by_stage = |mut v: Vec<Toolpath>| -> Vec<Toolpath> {
+            v.iter_mut().for_each(|t| t.name.clear());
+            v.sort_by(|a, b| {
+                let first = |t: &Toolpath| t.moves.first().map_or((0.0, 0.0), |m| (m.x.unwrap_or(0.0), m.y.unwrap_or(0.0)));
+                let deep = |t: &Toolpath| t.moves.iter().filter_map(|m| m.z).fold(0.0, f64::min);
+                (a.moves.len(), deep(a), first(a)).partial_cmp(&(b.moves.len(), deep(b), first(b))).unwrap()
+            });
+            v
+        };
         let same_carve = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
             if strs(warn) != res.warnings {
                 return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
@@ -173,7 +184,7 @@ fn generators_match_cpp() {
             if strs(warn) != res.warnings {
                 return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
             }
-            let keep = |v: Vec<Toolpath>| -> Vec<Toolpath> { v.into_iter().filter(|t| t.tool != -1).collect() };
+            let keep = |v: Vec<Toolpath>| -> Vec<Toolpath> { by_stage(v.into_iter().filter(|t| t.tool != -1).collect()) };
             compare(&keep(paths(cpp)), &keep(res.paths.clone()))
         };
         // 2026-12-17: the V-bit now has a point where it leaves the flat floor for a corner (C++ rose all the way from the
@@ -182,7 +193,11 @@ fn generators_match_cpp() {
         let bends = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
         let unbend = |cpp: &Value, mut res: cam::CamResult| {
             let floor = if op.flat_depth > 0.0 { op.flat_depth.min(m.t) } else { m.t };
-            for (a, b) in paths(cpp).iter().zip(&mut res.paths) {
+            let mut cpp = paths(cpp);
+            if plug_apart {
+                (cpp, res.paths) = (by_stage(cpp), by_stage(res.paths)); // paired whatever their order
+            }
+            for (a, b) in cpp.iter().zip(&mut res.paths) {
                 let same = |p: &gcarve_core::Move, q: &gcarve_core::Move| {
                     let near = |u: Option<f64>, v: Option<f64>| u.zip(v).map_or(u == v, |(u, v)| (u - v).abs() < 1e-6);
                     p.kind == q.kind && near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z)
@@ -221,7 +236,13 @@ fn generators_match_cpp() {
         };
         let checks = (|| {
             let r = &r_cmp;
-            let d_raw = if trimmed { end_mill_only(&c["raw"], &c["raw_warnings"], &raw) } else if pruned { same_carve(&c["raw"], &c["raw_warnings"], &raw) } else { check_result(&c["raw"], &c["raw_warnings"], &raw) }.map_err(|e| format!("raw: {e}"))?;
+            let staged = |cpp: &Value, warn: &Value, res: &CamResult| {
+                if strs(warn) != res.warnings {
+                    return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
+                }
+                compare(&by_stage(paths(cpp)), &by_stage(res.paths.clone()))
+            };
+            let d_raw = if plug_apart { staged(&c["raw"], &c["raw_warnings"], &raw) } else if trimmed { end_mill_only(&c["raw"], &c["raw_warnings"], &raw) } else if pruned { same_carve(&c["raw"], &c["raw_warnings"], &raw) } else { check_result(&c["raw"], &c["raw_warnings"], &raw) }.map_err(|e| format!("raw: {e}"))?;
             let d = if trimmed {
                 end_mill_only(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
             } else if pruned {
@@ -237,6 +258,8 @@ fn generators_match_cpp() {
                     return Err("generate: not the same moves in another order".to_string());
                 }
                 0.0
+            } else if plug_apart {
+                staged(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
             } else if holes_first {
                 let mut cpp = paths(&c["paths"]);
                 let (a, b) = cpp.split_at_mut(1);

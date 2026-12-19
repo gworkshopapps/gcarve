@@ -207,7 +207,13 @@ fn main() {
                 if let Ok(el) = doc.create_element("div") {
                     el.set_id("gcarve-crash");
                     let _ = el.set_attribute("style", i18n::t("position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:9999;background:#3a1f1a;color:#fff;border:1px solid #e0603c;border-radius:8px;padding:12px 16px;font:14px system-ui,sans-serif;max-width:90vw"));
-                    el.set_inner_html(i18n::t("GCarve hit a problem and stopped. It has been reported. <a href=\"\" style=\"color:#8ec5ff\">Reload</a> to continue: a copy of your drawing from a few seconds ago is offered back, and you can tell us what you were doing."));
+                    // error log #445: a browser tab has at most 4 GB; say so, or Reload and the same step runs out again
+                    let oom = msg.contains("out of memory");
+                    el.set_inner_html(&if oom {
+                        format!("{} <a href=\"https://gcarve.app/download/\" style=\"color:#8ec5ff\">{}</a>", i18n::t("GCarve ran out of the memory a browser tab may use (4 GB): this drawing or toolpath is too big for the online app. Reload to get your drawing back, then try fewer shapes or a larger stepover, or use the free desktop app, which has no such limit:"), i18n::t("Download GCarve"))
+                    } else {
+                        i18n::t("GCarve hit a problem and stopped. It has been reported. <a href=\"\" style=\"color:#8ec5ff\">Reload</a> to continue: a copy of your drawing from a few seconds ago is offered back, and you can tell us what you were doing.").to_string()
+                    });
                     if let Some(body) = doc.body() {
                         let _ = body.append_child(&el);
                     }

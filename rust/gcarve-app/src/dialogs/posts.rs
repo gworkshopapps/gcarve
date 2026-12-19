@@ -100,7 +100,7 @@ thread_local! {
 /// One of several posts picked at once: added to the list, the board keeps its post.
 pub fn import_batch_file(name: &str, bytes: &[u8], host: &mut Host) {
     let (mut ok, mut bad) = ADDED.get();
-    match host.posts.add(name, &String::from_utf8_lossy(bytes)) {
+    match host.posts.add(name, &crate::files::text_of(bytes)) {
         Ok(_) => ok += 1,
         Err(e) => {
             host.cloud.report("post", &crate::files::scrub(&e, name));
@@ -116,7 +116,7 @@ pub fn import_batch_file(name: &str, bytes: &[u8], host: &mut Host) {
 }
 
 pub fn import_file(name: &str, bytes: &[u8], host: &mut Host) {
-    match host.posts.add(name, &String::from_utf8_lossy(bytes)) {
+    match host.posts.add(name, &crate::files::text_of(bytes)) {
         Ok(id) => {
             host.canvas.doc.checkpoint();
             host.canvas.doc.material.post = id.clone();

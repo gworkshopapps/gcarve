@@ -57,7 +57,7 @@ pub fn make_template(d: &Document, name: &str, description: &str) -> ToolpathTem
         op.group_scope = 0;
         op.relief = -1;
         op.tool = template_tool(&mut t.tools, &d.tools, src.tool).max(0);
-        op.clear_tool = template_tool(&mut t.tools, &d.tools, src.clear_tool);
+        op.map_clear_tools(|i| template_tool(&mut t.tools, &d.tools, i));
         pending.extend(src.bind.values().flat_map(|e| identifiers(e)));
         t.ops.push(TemplateOp { op, layer });
     }
@@ -116,7 +116,7 @@ pub fn apply_template(t: &ToolpathTemplate, d: &mut Document) -> TemplateApplyRe
         let mut op = to.op.clone();
         op.layer_scope = layer as i32;
         op.tool = tool(to.op.tool, d, &mut r).max(0);
-        op.clear_tool = tool(to.op.clear_tool, d, &mut r);
+        op.map_clear_tools(|i| tool(i, d, &mut r));
         d.ops.push(op);
         r.applied += 1;
     }

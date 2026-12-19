@@ -2045,6 +2045,7 @@
 "This SVG holds only a picture, no lines to cut. Open the picture itself and use Vectors › Create › Trace Image…, or put it under the drawing with View › Picture to Draw Over….": "",
 "Nothing to import. {note}": "",
 "This text file isn't G-code. GCarve opens G-code saved as .txt, and cut lists as .csv (name, width, height, count).": "",
+"GCarve can't open SketchUp files (.skp). Open it in GSketch (free, gsketch.app) and choose Send to GCarve for its flat parts, or export it from SketchUp as STL (3D) or DXF (outlines) and open that.": "",
 "GCarve can't open .{ext} files. It opens GCarve projects (.tlp) and job templates (.tlpt), VCarve projects (.crv), Carbide Create projects (.c2d), SVG, DXF, AutoCAD DWG, PDF, Illustrator (.ai) and EPS, HPGL plot files (.plt), LightBurn (.lbrn2), 3D models (.stl .3mf .obj), G-code (.tap .nc .gcode) and pictures (PNG, JPEG, WebP, TIFF) to trace.": "",
 "That .gsk file is damaged.": "",
 "GSketch": "",

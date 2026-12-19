@@ -233,6 +233,9 @@ impl OpDialog {
         if v_like && !(self.flat || k == OpType::Inlay) {
             op.clear_tool = -1;
         }
+        if k != OpType::VCarve || op.clear_tool < 0 {
+            op.clear_more.clear();
+        }
         op.chamfer_width = if k == OpType::Chamfer && self.by_width { f.get_or("chamferWidth", doc, op.chamfer_width).max(0.0) } else { 0.0 };
         op.start_depth = if k == OpType::VCarve || k == OpType::Chamfer { f.get_or("startDepth", doc, op.start_depth).max(0.0) } else { 0.0 };
         op.glue_gap = f.get_or("glueGap", doc, op.glue_gap).max(0.0);
@@ -271,7 +274,9 @@ impl OpDialog {
     /// The toolpath as currently set (for the live preview): its index when editing, None = new; None when it has no shapes yet
     pub fn draft(&self, doc: &Document) -> Option<(Option<usize>, Op)> {
         let op = self.apply(doc);
-        (matches!(op.kind, OpType::Relief | OpType::Imported) || !doc.op_shape_ids(&op).is_empty()).then_some((self.index, op))
+        // an index an Undo took away is a new toolpath, as OK treats it (error #369: the previews indexed past `want`)
+        let index = self.index.filter(|&i| i < doc.ops.len());
+        (matches!(op.kind, OpType::Relief | OpType::Imported) || !doc.op_shape_ids(&op).is_empty()).then_some((index, op))
     }
 
     /// The nearest point on the outline of a shape this toolpath cuts: (distance, point).
@@ -812,7 +817,7 @@ impl OpDialog {
                         ui.label(unit_label(i18n::t("Glue gap"), doc));
                         ui.horizontal(|ui| {
                             self.f.ui(ui, "glueGap", doc);
-                            hint(ui, i18n::t("male start depth; plug height = pocket − gap"));
+                            hint(ui, i18n::t("male start depth: how far the plug goes into the pocket"));
                         });
                         ui.end_row();
                         ui.label(unit_label(i18n::t("Male margin"), doc));
@@ -823,6 +828,29 @@ impl OpDialog {
                         ui.label(i18n::t("Clearance tool"));
                         tool_combo(ui, "clear", &mut self.op.clear_tool, &doc.tools, Some(i18n::t("None (V-bit clears the floor)")), col);
                         ui.end_row();
+                        if !is_inlay && self.op.clear_tool >= 0 {
+                            for (k, t) in self.op.clear_more.iter_mut().enumerate() {
+                                ui.label(i18n::t("then"));
+                                tool_combo(ui, &format!("clear-{k}"), t, &doc.tools, Some(i18n::t("None (take this bit out)")), col);
+                                ui.end_row();
+                            }
+                            self.op.clear_more.retain(|&t| t >= 0);
+                            let mut add = -1;
+                            ui.label("");
+                            tool_combo(ui, "clear-add", &mut add, &doc.tools, Some(i18n::t("Add a smaller clearance tool…")), col);
+                            ui.end_row();
+                            if add >= 0 {
+                                self.op.clear_more.push(add);
+                            }
+                            if !self.op.clear_more.is_empty() {
+                                ui.label("");
+                                ui.vertical(|ui| {
+                                    ui.set_width(col);
+                                    hint(ui, i18n::t("The largest end mill clears the floor, each smaller one cuts only what is left, then the V-bit does the walls."));
+                                });
+                                ui.end_row();
+                            }
+                        }
                     }
                     if is_inlay {
                         ui.label("");
@@ -1180,6 +1208,15 @@ impl OpDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_for_a_toolpath_undone_away_is_a_new_one() {
+        let mut doc = Document::default();
+        doc.add(gcarve_core::geom::make_rect(0.0, 0.0, 1.0, 1.0), None);
+        let mut d = OpDialog::new_for_layer(&doc, OpType::Profile, 0);
+        d.index = Some(1); // the dialog was editing a second toolpath that Undo removed
+        assert_eq!(d.draft(&doc).map(|x| x.0), Some(None));
+    }
 
     #[test]
     fn toolpath_for_a_whole_layer() {

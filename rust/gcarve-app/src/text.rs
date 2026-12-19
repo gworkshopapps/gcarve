@@ -135,10 +135,15 @@ fn unzip_font(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(b"PK") {
         return Ok(bytes);
     }
-    let files = gcarve_core::threemf::zip_entries(&bytes, &[".ttf", ".otf"])?;
-    let mut names: Vec<&String> = files.keys().filter(|n| !n.contains("__MACOSX")).collect();
+    let files = gcarve_core::threemf::zip_entries(&bytes, &[".ttf", ".otf", ".woff", ".woff2"])?;
+    let web = |n: &String| n.to_ascii_lowercase().contains(".woff");
+    let mut names: Vec<&String> = files.keys().filter(|n| !n.contains("__MACOSX") && !web(n)).collect();
     names.sort_by_key(|n| (!n.to_ascii_lowercase().contains("regular"), n.len(), n.to_string()));
-    names.first().map(|n| files[*n].clone()).ok_or_else(|| i18n::t("the zip holds no .ttf or .otf font").into())
+    // the best-named entry that really is a font: zips carry stray "._Name.ttf" files and damaged styles
+    let pick = names.iter().find(|n| Face::parse(&files[**n], 0).is_ok()).or(names.first());
+    // a web-font kit (only .woff inside) gets the web-font advice, not a bare "no font"
+    let none = if files.keys().any(web) { i18n::t("a web font (.woff): download the .ttf or .otf version of it") } else { i18n::t("the zip holds no .ttf or .otf font") };
+    pick.map(|n| files[*n].clone()).ok_or_else(|| none.into())
 }
 
 /// Register a .ttf / .otf and keep it for next time; returns its family name.
@@ -994,6 +999,9 @@ mod tests {
     fn a_zipped_font_download_gives_its_regular_style_and_web_fonts_are_named() {
         let zip = crate::files::zip(&[("__MACOSX/._Font-Regular.ttf".into(), b"junk".to_vec()), ("Font-Bold.ttf".into(), b"bold".to_vec()), ("static/Font-Regular.ttf".into(), gcarve_ui::glyphs::BOLD.to_vec())]);
         assert_eq!(unzip_font(zip).unwrap(), gcarve_ui::glyphs::BOLD);
+        // a stray file with a font's name is passed over for the entry that is a font
+        let stray = crate::files::zip(&[("._Font-Regular.ttf".into(), b"junk".to_vec()), ("Font-Bold.ttf".into(), gcarve_ui::glyphs::BOLD.to_vec())]);
+        assert_eq!(unzip_font(stray).unwrap(), gcarve_ui::glyphs::BOLD);
         assert!(add_font(crate::files::zip(&[("readme.txt".into(), b"x".to_vec())])).unwrap_err().contains("no .ttf"));
         assert!(add_font(b"wOF2 rest".to_vec()).unwrap_err().contains(".woff"));
     }
