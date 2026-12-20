@@ -47,8 +47,19 @@ pub fn import_c2d(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), Stri
         // (error log 414 / 416: one user's file refused six times): such letters become U+FFFD instead of a refusal
         let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let text = String::from_utf8_lossy(text);
-        let v: Value = serde_json::from_str(&text).map_err(|e| not_c2d(&json_trouble(bytes, &e)))?;
-        from_json(&v)
+        // only the first whole object counts: text after it (error log 517) is what is left of a longer file saved over
+        // in place, or padding
+        let mut rest = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+        let v = match rest.next() {
+            Some(v) => v.map_err(|e| not_c2d(&json_trouble(bytes, &e)))?,
+            None => return Err(not_c2d(&looks_like(bytes))),
+        };
+        let extra = text[rest.byte_offset()..].contains(|c: char| c != '\0' && !c.is_whitespace());
+        let (doc, mut note, texts) = from_json(&v)?;
+        if extra {
+            note += "; the file has leftover data after the project, which was ignored: check that everything is there";
+        }
+        Ok((doc, note, texts))
     }
 }
 
@@ -581,6 +592,21 @@ mod tests {
         assert!(err(b"{\"version\": 3}").ends_with("(it holds: version)."));
         // a byte-order mark in front of the text is no reason to refuse
         assert!(super::import_c2d(b"\xef\xbb\xbf{\"DOCUMENT_VALUES\": {\"WIDTH\": 100, \"HEIGHT\": 50, \"THICKNESS\": 10}}").is_ok());
+    }
+
+    #[test]
+    fn a_whole_project_with_leftovers_behind_it_opens_and_says_so() {
+        let good = "{\"DOCUMENT_VALUES\": {\"WIDTH\": 254, \"HEIGHT\": 50, \"THICKNESS\": 10}}\n";
+        let open = |tail: &str| import_c2d(format!("{good}{tail}").as_bytes()).unwrap();
+        for tail in ["    \"uuid\": \"p1\"\n}\n", "}", "{\"DOCUMENT_VALUES\": {\"WIDTH\": 1"] {
+            let (doc, note, _) = open(tail);
+            assert!((doc.material.w - 10.0).abs() < 1e-9 && note.contains("leftover data"), "{tail}: {note}");
+        }
+        for tail in ["", " \r\n", "\0\0\0"] {
+            assert!(!open(tail).1.contains("leftover data"));
+        }
+        // the first object must still be a project
+        assert!(import_c2d(b"{\"version\": 3}\n}").is_err());
     }
 
     use super::*;

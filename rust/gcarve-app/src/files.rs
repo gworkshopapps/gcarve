@@ -894,6 +894,8 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
         )),
         // the general list names no way on for a SketchUp model (error log 496); GSketch reads .skp
         "skp" => Loaded::Error(crate::i18n::t("GCarve can't open SketchUp files (.skp). Open it in GSketch (free, gsketch.app) and choose Send to GCarve for its flat parts, or export it from SketchUp as STL (3D) or DXF (outlines) and open that.").into()),
+        // a script, not a shape (error log 513): say what to export
+        "scad" => Loaded::Error(crate::i18n::t("GCarve can't open OpenSCAD files (.scad): they hold the script, not the shape. In OpenSCAD choose Render, then export a 3D model as STL or a flat drawing as SVG or DXF, and open that.").into()),
         _ => Loaded::Error(crate::i18n::tf("GCarve can't open .{ext} files. It opens GCarve projects (.tlp) and job templates (.tlpt), VCarve projects (.crv), Carbide Create projects (.c2d), SVG, DXF, AutoCAD DWG, PDF, Illustrator (.ai) and EPS, HPGL plot files (.plt), LightBurn (.lbrn2), 3D models (.stl .3mf .obj), G-code (.tap .nc .gcode) and pictures (PNG, JPEG, WebP, TIFF) to trace.", &[("ext", &ext)])),
     }
 }
@@ -1264,6 +1266,11 @@ mod archive_tests {
             Loaded::Error(e) => assert!(e.contains("GSketch") && e.contains("STL"), "{e}"),
             _ => panic!("a .skp must be refused"),
         }
+    }
+
+    #[test]
+    fn an_openscad_script_says_what_to_export() {
+        assert!(matches!(load(&mut Document::default(), "box.scad", b"cube(10);"), Loaded::Error(e) if e.contains("STL") && e.contains("SVG")));
     }
 
     #[test]

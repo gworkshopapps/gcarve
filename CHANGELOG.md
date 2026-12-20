@@ -2,6 +2,13 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.76 (2026-12-20)
+
+Fixed
+- V-carving with a flat depth and no clearance tool: the V-bit's passes over the floor were so far apart that they left ridges. They are now close enough for a flat floor. On a big floor this takes longer, so GCarve tells you the time and suggests a clearance end mill; past about an hour of floor the passes get wider again and the message gives the height of the ridges.
+- A Carbide Create (.c2d) file with leftover data after the project opens, with a note to check that everything is there.
+- Opening an OpenSCAD file (.scad) says what to export from OpenSCAD instead.
+
 ## 0.1.75 (2026-12-19)
 
 New

@@ -17,6 +17,24 @@ fn big_pocket_time() {
     }
 }
 
+/// A V-bit clearing a flat floor by itself: a 30 in shape, and a busy one (400 circles standing in a 20 in panel).
+#[test]
+#[ignore]
+fn v_bit_floor_times() {
+    use gcarve_core::cam::{generate, ToolType};
+    let m = Material { w: 48.0, h: 48.0, ..Default::default() };
+    let vbit = Tool { kind: ToolType::VBit, diameter: 0.5, angle: 90.0, stepdown: 0.25, feed_xy: 100.0, feed_z: 30.0, ..Default::default() };
+    let op = Op { name: "V".into(), kind: OpType::VCarve, flat_depth: 0.1, ..Default::default() };
+    let big = boolean_op(BoolOp::Weld, &[make_ellipse(16.0, 28.0, 12.0, 12.0), make_rect(20.0, 6.0, 44.0, 26.0)], &[]);
+    let mut busy = vec![make_rect(1.0, 1.0, 21.0, 21.0)];
+    busy.extend((0..400).map(|i| make_ellipse(1.5 + (i % 20) as f64, 1.5 + (i / 20) as f64, 0.2, 0.2)));
+    for (what, shapes) in [("big", big), ("busy", busy)] {
+        let t = std::time::Instant::now();
+        let r = generate(&op, &vbit, &shapes, &m, None);
+        println!("{what}: {} moves {:?} {:?}", r.paths.iter().map(|p| p.moves.len()).sum::<usize>(), t.elapsed(), r.warnings);
+    }
+}
+
 /// Every toolpath kind on a large job (a 30 in welded shape on a 4 x 4 ft board): none should take seconds.
 #[test]
 #[ignore]

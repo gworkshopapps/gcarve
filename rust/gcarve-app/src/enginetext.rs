@@ -59,6 +59,7 @@ pub const ENGINE_TEXT: &[&str] = &[ // i18n
     "{name}: carves {deep} in deep but the bit's V is only {v} in deep; the widest parts get stepped walls (use a wider bit or a flat depth)",
     "{name}: shape is too wide to carve to a point within the material; floor clamped to the thickness",
     "{name}: clearance tool is too big for the flat area, V-bit clears it",
+    "{name}: the V-bit clears the whole flat floor by itself: about {min} min, ridges up to {ridge} in; a clearance end mill is faster and leaves it flat",
     "{name}: start depth needs a clearance end mill to remove the material above it",
     "{name}: chamfer size must be > 0",
     "{name}: chamfer is wider than the bit's V (use a wider bit)",

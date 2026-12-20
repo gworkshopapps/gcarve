@@ -484,6 +484,45 @@ fn a_v_carve_clears_its_floor_with_several_end_mills() {
     assert!(linear(&r.paths[0]).all(|mv| near_e(mv.z.unwrap(), -0.1, 1e-9)) && linear(&r.paths[1]).all(|mv| near_e(mv.z.unwrap(), -0.2, 1e-9)));
 }
 
+/// A flat-bottomed V-carve with no clearing end mill: the V-bit's passes must leave the floor flat (they were 0.4 x the
+/// cut width apart: ridges 40 % of the depth high), and the walls where they belong.
+#[test]
+fn a_v_bit_alone_leaves_a_flat_floor() {
+    let m = mat();
+    let shapes = vec![make_rect(1.0, 1.0, 2.0, 1.8), circ(1.5, 1.4, 0.1)]; // small: cells of 0.001 in, a 30 degree bit magnifies them
+    for angle in [30.0, 60.0, 90.0, 120.0] {
+        let tan = (angle / 2.0 * PI / 180.0).tan();
+        let mut v = tool("V", ToolType::VBit, 0.75, 0.0, 100.0, 50.0);
+        v.angle = angle;
+        let op = Op { kind: OpType::VCarve, name: "v".into(), flat_depth: 0.2, ..Op::default() };
+        let r = generate_vcarve(&op, &v, &shapes, &m, None);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let h = simulate(&r.paths.iter().map(|p| (p, &v)).collect::<Vec<_>>(), &m, 1_000_000);
+        let (mut high, mut low) = (0.0f64, 0.0f64);
+        for iy in 0..h.ny {
+            for ix in 0..h.nx {
+                let p = pt(h.x0 + (ix as f64 + 0.5) * h.res, h.y0 + (iy as f64 + 0.5) * h.res);
+                let wall = (p.x - 1.0).min(2.0 - p.x).min(p.y - 1.0).min(1.8 - p.y).min(dist(p, pt(1.5, 1.4)) - 0.1);
+                let ideal = (wall / tan).clamp(0.0, 0.2);
+                let d = h.depth[(iy * h.nx + ix) as usize] as f64;
+                low = low.max(d - ideal - 2.0 * h.res / tan);
+                if wall > 0.2 * tan + 2.0 * h.res {
+                    high = high.max(ideal - d);
+                }
+            }
+        }
+        println!("{angle}: ridge {high:.4}, over {low:.4}, cell {:.4}", h.res);
+        assert!(high < 0.01 + 1.5 * h.res / tan, "{angle} degrees: {high:.4} in left standing on the floor");
+        assert!(low < 0.003, "{angle} degrees: {low:.4} in too deep");
+    }
+    // a big floor says that an end mill would be faster
+    let mut v = tool("V", ToolType::VBit, 1.0, 0.0, 60.0, 30.0);
+    v.angle = 90.0;
+    let op = Op { kind: OpType::VCarve, name: "v".into(), flat_depth: 0.2, ..Op::default() };
+    let r = generate_vcarve(&op, &v, &[make_rect(1.0, 1.0, 13.0, 13.0)], &m, None);
+    assert!(r.warnings.iter().any(|w| w.contains("about 60 min")), "{:?}", r.warnings); // fine passes would take 220
+}
+
 #[test]
 fn bore_and_flute() {
     let (m, em) = (mat(), default_tools()[0].clone());

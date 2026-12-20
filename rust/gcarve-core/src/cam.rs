@@ -1955,6 +1955,28 @@ struct Level {
     z: f64,
 }
 
+/// Minutes of V-bit floor clearing above which a clearing end mill is suggested.
+const SLOW_FLOOR: f64 = 15.0;
+/// Minutes after which the V-bit's passes get wider instead of more.
+const LONGEST_FLOOR: f64 = 60.0;
+
+/// Spacing of a V-bit's passes over a flat floor: the ridge between two passes is step / 2 / tan(half angle), about
+/// 0.005 in here. (0.4 x the cut width, as in C++, left ridges 40 % of the depth high.)
+fn floor_step(tan_half: f64) -> f64 {
+    (0.01 * tan_half).clamp(0.005, 0.02)
+}
+
+/// Closed passes of the V-bit over the floor `p` (tip positions), each a step inside the last, thinned when heavy.
+fn floor_rings(levels: &mut Vec<Level>, mut p: PathsD, step: f64, depth: f64) {
+    while !p.is_empty() {
+        levels.push(Level { paths: p.clone(), z: -depth });
+        if p.iter().map(Vec::len).sum::<usize>() > 2000 {
+            p = simplify_paths(&p, TOL / 10.0, true);
+        }
+        p = offset_region(&p, -step);
+    }
+}
+
 fn region_contours(p: &PathsD) -> Vec<Contour> {
     p.iter().map(contour_of).collect()
 }
@@ -1966,7 +1988,6 @@ pub fn generate_vcarve(op: &Op, tool: &Tool, contours: &[Contour], m: &Material,
 /// `generate_vcarve` with any number of clearing end mills (library index, bit). The largest clears the flat floor, each
 /// smaller one only what is left (rest machining), then the V-bit does the walls. The toolpaths come in that order.
 pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear: &[(i32, &Tool)]) -> CamResult {
-    const V_STEP: f64 = 0.01; // ring spacing, inches
     let mut res = CamResult::default();
     if tool.kind != ToolType::VBit || tool.angle <= 0.0 || tool.angle >= 180.0 {
         res.warnings.push(format!("{}: needs a V-bit tool", op.name));
@@ -2090,46 +2111,25 @@ pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Mate
                 res.warnings.push(format!("{}: clearance tool is too big for the flat area, V-bit clears it", op.name));
             } else {
                 // where no end mill fits the V-bit clears the floor: it cut only the middle and the edge, and a ridge up to
-                // half the end mill's radius high stood between them (an inlay's plug sat on it, #393). Rings this close
-                // leave about 0.005 in.
-                let step = (0.01 * tan_half).clamp(0.005, 0.02);
-                let mut p = rest_region(&edge, finest);
-                while !p.is_empty() {
-                    levels.push(Level { paths: p.clone(), z: -max_depth });
-                    if p.iter().map(Vec::len).sum::<usize>() > 2000 {
-                        p = simplify_paths(&p, TOL / 10.0, true);
-                    }
-                    p = offset_region(&p, -step);
-                }
+                // half the end mill's radius high stood between them (an inlay's plug sat on it, #393)
+                floor_rings(&mut levels, rest_region(&edge, finest), floor_step(tan_half), max_depth);
             }
         }
         if clearance.is_empty() {
-            // the V-bit clears the floor with its flat width at that depth
-            let width = 2.0 * s0;
-            let step = V_STEP.max(0.4 * width);
-            // Small regions: every ring straight from the outline (C++ parity). Busy drawings: each ring from the
-            // last, thinned when heavy (see generate_pocket); offsetting a big region by a growing distance every
-            // time was seconds per ring.
-            if region.iter().map(Vec::len).sum::<usize>() <= 1000 {
-                let mut s = s0;
-                loop {
-                    let p = offset_region(&region, -s);
-                    if p.is_empty() {
-                        break;
-                    }
-                    levels.push(Level { paths: p, z: -max_depth });
-                    s += step;
-                }
-            } else {
-                let mut p = offset_region(&region, -s0);
-                while !p.is_empty() {
-                    levels.push(Level { paths: p.clone(), z: -max_depth });
-                    if p.iter().map(Vec::len).sum::<usize>() > 2000 {
-                        p = simplify_paths(&p, TOL / 10.0, true);
-                    }
-                    p = offset_region(&p, -step);
-                }
+            let edge = offset_region(&region, -s0);
+            // fine passes as long as that takes an hour at most; a bigger floor gets wider ones, never wider than C++'s
+            let area = edge.iter().map(clipper2_rust::area).sum::<f64>().abs();
+            let rate = if tool.feed_xy > 0.0 { tool.feed_xy } else { f64::INFINITY };
+            let step = (area / rate / LONGEST_FLOOR).min(0.4 * 2.0 * s0).max(floor_step(tan_half));
+            let minutes = area / step / rate;
+            if minutes > SLOW_FLOOR {
+                res.warnings.push(format!(
+                    "{}: the V-bit clears the whole flat floor by itself: about {:.0} min, ridges up to {:.3} in; a clearance end mill is faster and leaves it flat",
+                    op.name, minutes, step / 2.0 / tan_half
+                ));
             }
+            levels.clear(); // the edge lap pushed for an end mill that did not fit: the rings start with it
+            floor_rings(&mut levels, edge, step, max_depth);
         }
     }
 

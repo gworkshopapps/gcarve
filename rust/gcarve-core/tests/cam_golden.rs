@@ -137,9 +137,6 @@ fn generators_match_cpp() {
         // run back along the line at full depth now comes before the last lift. Compared without that run, and
         // the G-code text is not compared.
         let full_depth_run = name == "profile_open_on_ramp";
-        // inbox #388: an inlay's plug goes out in its own files (C++ wrote pocket and plug into one file per bit, at
-        // the same place on the same board); the moves are compared, the G-code files are not
-        let plug_apart = name == "inlay_star_no_clear";
         // ticket #344: with a clearing end mill the V-bit no longer walks the skeleton through the floor the end mill
         // cleared (C++ did), so only the end-mill paths and the warnings are compared; cam_test checks the V-bit path
         let trimmed = matches!(name, "vcarve_clearance_tool" | "vcarve_start_depth" | "inlay_square");
@@ -187,35 +184,39 @@ fn generators_match_cpp() {
             let keep = |v: Vec<Toolpath>| -> Vec<Toolpath> { by_stage(v.into_iter().filter(|t| t.tool != -1).collect()) };
             compare(&keep(paths(cpp)), &keep(res.paths.clone()))
         };
-        // 2026-12-17: the V-bit now has a point where it leaves the flat floor for a corner (C++ rose all the way from the
-        // last point on the floor and left sharp corners too shallow). Compared without those points: every move of
-        // C++ must still be there in order, and whatever is added must be at the flat depth. G-code text not compared.
-        let bends = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
-        let unbend = |cpp: &Value, mut res: cam::CamResult| {
-            let floor = if op.flat_depth > 0.0 { op.flat_depth.min(m.t) } else { m.t };
-            let mut cpp = paths(cpp);
-            if plug_apart {
-                (cpp, res.paths) = (by_stage(cpp), by_stage(res.paths)); // paired whatever their order
+        // 2026-12-17 / 12-20: sharp corners are cut to their full depth, and a V-bit clears a flat floor in fine passes
+        // (C++ left ridges 40 % of the depth high). So the moves differ: nothing may be cut shallower than C++ did, and
+        // nothing below the flat depth; cam_test checks the floor and the walls against the ideal shape.
+        let finer = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
+        let no_shallower = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
+            if strs(warn) != res.warnings {
+                return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
             }
-            for (a, b) in cpp.iter().zip(&mut res.paths) {
-                let same = |p: &gcarve_core::Move, q: &gcarve_core::Move| {
-                    let near = |u: Option<f64>, v: Option<f64>| u.zip(v).map_or(u == v, |(u, v)| (u - v).abs() < 1e-6);
-                    p.kind == q.kind && near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z)
-                };
-                let mut want = a.moves.iter().peekable();
-                b.moves.retain(|q| {
-                    if want.peek().is_some_and(|p| same(p, q)) {
-                        want.next();
-                        return true;
-                    }
-                    !q.z.is_some_and(|z| (z + floor).abs() < 1e-9)
-                });
+            // stage by stage, whatever their order: an inlay's two halves lie at different places
+            let all = |v: &[Toolpath]| simulate(&v.iter().map(|p| (p, &tool)).collect::<Vec<_>>(), &m, 150_000);
+            let cpp: Vec<Toolpath> = paths(cpp).into_iter().filter(|t| t.tool == -1).collect();
+            let own: Vec<Toolpath> = res.paths.iter().filter(|t| t.tool == -1).cloned().collect();
+            if cpp.len() != own.len() {
+                return Err(format!("{} paths (C++) vs {} (Rust)", cpp.len(), own.len()));
             }
-            res
+            let (ha, hb) = (all(&cpp), all(&own));
+            let mut worst: f64 = 0.0;
+            for iy in 0..ha.ny {
+                for ix in 0..ha.nx {
+                    let (x, y) = (ha.x0 + (ix as f64 + 0.5) * ha.res, ha.y0 + (iy as f64 + 0.5) * ha.res);
+                    let (jx, jy) = (((x - hb.x0) / hb.res) as i32, ((y - hb.y0) / hb.res) as i32);
+                    let db = if jx >= 0 && jy >= 0 && jx < hb.nx && jy < hb.ny { hb.depth[(jy * hb.nx + jx) as usize] } else { 0.0 };
+                    worst = worst.max((ha.depth[(iy * ha.nx + ix) as usize] - db) as f64);
+                }
+            }
+            let low = |v: &[Toolpath]| v.iter().flat_map(|t| &t.moves).filter_map(|q| q.z).fold(0.0, f64::min);
+            if low(&own) < low(&cpp) - 1e-6 {
+                return Err(format!("goes to {} (C++ {})", low(&own), low(&cpp)));
+            }
+            // the skeleton's thinned spurs and a cell or two of grid on the walls
+            if worst > 0.002 + 2.0 * ha.res { Err(format!("cuts {worst:.4} in shallower")) } else { Ok(worst) }
         };
-        let (raw, r_cmp) = if bends {
-            (unbend(&c["raw"], raw), unbend(&c["paths"], r.clone()))
-        } else if full_depth_run {
+        let (raw, r_cmp) = if full_depth_run {
             let cpp_len: Vec<usize> = paths(&c["paths"]).iter().map(|p| p.moves.len()).collect();
             let cut = |mut res: cam::CamResult| {
                 for (p, n) in res.paths.iter_mut().zip(&cpp_len) {
@@ -236,13 +237,7 @@ fn generators_match_cpp() {
         };
         let checks = (|| {
             let r = &r_cmp;
-            let staged = |cpp: &Value, warn: &Value, res: &CamResult| {
-                if strs(warn) != res.warnings {
-                    return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));
-                }
-                compare(&by_stage(paths(cpp)), &by_stage(res.paths.clone()))
-            };
-            let d_raw = if plug_apart { staged(&c["raw"], &c["raw_warnings"], &raw) } else if trimmed { end_mill_only(&c["raw"], &c["raw_warnings"], &raw) } else if pruned { same_carve(&c["raw"], &c["raw_warnings"], &raw) } else { check_result(&c["raw"], &c["raw_warnings"], &raw) }.map_err(|e| format!("raw: {e}"))?;
+            let d_raw = if finer { no_shallower(&c["raw"], &c["raw_warnings"], &raw) } else if trimmed { end_mill_only(&c["raw"], &c["raw_warnings"], &raw) } else if pruned { same_carve(&c["raw"], &c["raw_warnings"], &raw) } else { check_result(&c["raw"], &c["raw_warnings"], &raw) }.map_err(|e| format!("raw: {e}"))?;
             let d = if trimmed {
                 end_mill_only(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
             } else if pruned {
@@ -258,8 +253,8 @@ fn generators_match_cpp() {
                     return Err("generate: not the same moves in another order".to_string());
                 }
                 0.0
-            } else if plug_apart {
-                staged(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
+            } else if finer {
+                no_shallower(&c["paths"], &c["warnings"], r).map_err(|e| format!("generate: {e}"))?
             } else if holes_first {
                 let mut cpp = paths(&c["paths"]);
                 let (a, b) = cpp.split_at_mut(1);
@@ -271,7 +266,7 @@ fn generators_match_cpp() {
             if strs(&c["safety"]) != cam::safety_issues(&ops, &tools, &gen, &m) {
                 return Err("safety lines differ".to_string());
             }
-            if !holes_first && !passes_in_order && !full_depth_run && !plug_apart && !bends && !trimmed && !pruned && strs(&c["taps"]) != taps {
+            if !holes_first && !passes_in_order && !full_depth_run && !finer && !trimmed && !pruned && strs(&c["taps"]) != taps {
                 return Err("WinCNC output differs".to_string());
             }
             Ok((d_raw, d))
