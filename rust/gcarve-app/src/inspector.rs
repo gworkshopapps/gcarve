@@ -751,7 +751,7 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
             for (g, name) in views {
                 ui.selectable_value(&mut sh.tp_group, g, name);
             }
-        }).response.tip(i18n::t("Folders: yours, drag toolpaths in. By sheet: a heading per sheet with the toolpaths that cut there. By bit: one G-code file per bit"));
+        }).response.tip(i18n::t("Folders: yours, drag toolpaths in. By sheet: a heading per sheet with the toolpaths that cut there. By bit: a heading per bit"));
     };
     if nsheets > 1 {
         ui.horizontal(|ui| view(ui, sh));

@@ -120,6 +120,7 @@ pub fn install(ctx: &egui::Context) {
     if let Some(cjk) = cjk {
         f.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(cjk)));
         f.families.get_mut(&FontFamily::Proportional).unwrap().push("cjk".into());
+        f.families.get_mut(&FontFamily::Monospace).unwrap().push("cjk".into()); // the Control console
     }
     // bold falls back to the regular chain (symbols, emoji, cjk) for glyphs it lacks
     let mut chain = vec!["ui-bold".to_owned()];

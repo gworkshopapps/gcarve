@@ -2,6 +2,19 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.78 (2026-12-21)
+
+Safety
+- GCarve Control: the arrow and Page Up / Page Down keys no longer move the machine unless you turn on "Keyboard jogging" under the jog buttons. It is off to start with, so if you jog with the keyboard, turn it on once; GCarve Control remembers it. While it is on, the top bar says so. The keys never move the machine while you type, while a dialog is open, or while the pointer is over the console or the file list. Space (hold / resume) and Esc (stop) work as before.
+- Send to GCarve Control asks first when the safety check finds a problem: it lists what it found, and nothing is sent until you choose Export anyway.
+
+New
+- GCarve Control: drag the console's top edge to make it taller or shorter. The height is remembered.
+- GCarve Control: the arrow and Page keys scroll the console while the pointer is over it.
+
+Fixed
+- GCarve Control comes up in the language you chose for GCarve. It was always in English.
+
 ## 0.1.77 (2026-12-20)
 
 Changed

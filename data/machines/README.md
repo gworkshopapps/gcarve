@@ -5,47 +5,11 @@ Researched specs for hobby to industrial CNC routers, one JSON file per maker, p
 Validate: `python3 -I data/check.py` (also checks `gcarve_post` ids against
 `rust/gcarve-core/src/postdef.rs`).
 
-Researched 2026-10. 333 machine records from 35 makers, plus 51 spindles and routers.
+2,180 machine records from 101 makers (2026-12-21), plus spindles and routers.
 
 ## Coverage
 
-| Maker | File | Records | Classes |
-|---|---|---|---|
-| Avid CNC | `avid-cnc.json` | 9 | prosumer 9 |
-| Axiom Precision | `axiom.json` | 8 | prosumer 5, hobby 3 |
-| AXYZ | `axyz.json` | 6 | industrial 6 |
-| Biesse | `biesse.json` | 2 | industrial 2 |
-| BobsCNC | `bobscnc.json` | 7 | hobby 6, prosumer 1 |
-| Bulk-Man 3D | `bulk-man-3d.json` | 8 | hobby 7, desktop 1 |
-| CAMaster | `camaster.json` | 33 | industrial 26, prosumer 7 |
-| Carbide 3D | `carbide-3d.json` | 15 | hobby 9, prosumer 4, desktop 2 |
-| FoxAlien | `foxalien.json` | 13 | hobby 7, desktop 4, prosumer 2 |
-| Grizzly | `grizzly.json` | 3 | industrial 2, prosumer 1 |
-| HOMAG | `homag.json` | 1 | industrial 1 |
-| Inventables | `inventables.json` | 7 | hobby 4, prosumer 2, desktop 1 |
-| Laguna Tools | `laguna.json` | 16 | industrial 12, prosumer 4 |
-| Legacy Woodworking Machinery | `legacy.json` | 6 | prosumer 5, industrial 1 |
-| Maslow | `maslow.json` | 1 | hobby 1 |
-| MillRight | `millright.json` | 7 | prosumer 5, hobby 2 |
-| MultiCam | `multicam.json` | 4 | industrial 4 |
-| Next Wave Automation | `next-wave.json` | 22 | hobby 15, desktop 5, prosumer 2 |
-| Onefinity | `onefinity.json` | 13 | hobby 7, prosumer 6 |
-| Ooznest | `ooznest.json` | 6 | hobby 5, desktop 1 |
-| OpenBuilds | `openbuilds.json` | 3 | hobby 2, desktop 1 |
-| PrintNC (community) | `printnc.json` | 1 | prosumer 1 |
-| PROBOTIX | `probotix.json` | 14 | prosumer 8, hobby 6 |
-| Rockler | `rockler.json` | 3 | hobby 3 |
-| SainSmart Genmitsu | `sainsmart.json` | 16 | desktop 7, hobby 7, prosumer 2 |
-| ShopBot | `shopbot.json` | 31 | industrial 17, prosumer 11, desktop 3 |
-| ShopSabre | `shopsabre.json` | 14 | industrial 10, prosumer 4 |
-| Sienci Labs | `sienci.json` | 8 | hobby 5, prosumer 3 |
-| Snapmaker | `snapmaker.json` | 1 | desktop 1 |
-| Stepcraft | `stepcraft.json` | 8 | desktop 3, hobby 3, prosumer 1, industrial 1 |
-| Techno CNC | `techno-cnc.json` | 25 | industrial 14, prosumer 7, desktop 4 |
-| Thermwood | `thermwood.json` | 3 | industrial 3 |
-| Tormach | `tormach.json` | 5 | prosumer 3, desktop 2 |
-| Two Trees | `two-trees.json` | 6 | desktop 3, hobby 2, prosumer 1 |
-| Velox CNC | `velox.json` | 8 | hobby 6, prosumer 2 |
+One file per maker; the count is `len(machines)` in each.
 
 ## Data rules
 

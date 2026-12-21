@@ -102,6 +102,12 @@ pub struct ControlApp {
     surfacing: Option<[String; 8]>,
     /// bed leveling: grid points across and up
     level_n: [i32; 2],
+    /// where the arrow and Page keys never jog: the console and the file list, as drawn last frame
+    key_lists: [egui::Rect; 2],
+    /// the last click was in one of them: the keys are theirs until a click elsewhere
+    list_clicked: Option<usize>,
+    /// the console scrolls by this much on its next draw (arrow / Page keys)
+    console_scroll: f32,
     started_at: Option<f64>,
     demo: Option<(u32, f64)>,
     #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
@@ -176,7 +182,9 @@ impl ControlApp {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<String>) -> Self {
         theme::init();
         theme::apply(&cc.egui_ctx);
+        gcarve_ui::i18n::init(); // before the fonts, as in App::new: Control always came up in English
         crate::fonts::install(&cc.egui_ctx); // bold / mono families the screen uses (missing = panic at the first frame)
+        gcarve_ui::fonts::fetch_cjk(&cc.egui_ctx);
         crate::icons::install(&cc.egui_ctx, crate::app_icons::RAW);
         let cfg = Settings::load();
         let mut link = Link::default();
@@ -208,7 +216,7 @@ impl ControlApp {
             queue_scan: 0.0,
             start: None,
             settings: None,
-            surfacing: None, level_n: [3, 3],
+            surfacing: None, level_n: [3, 3], key_lists: [egui::Rect::NOTHING; 2], list_clicked: None, console_scroll: 0.0,
             started_at: None,
             demo: None,
             shot_frame: 0,
@@ -296,8 +304,28 @@ impl ControlApp {
         self.demo = Some((step + 1, now));
     }
 
+    /// The arrow and Page keys are not for jogging now: a text box, dialog or menu has them, or the pointer is over
+    /// (or the last click was in) the console or the file list.
+    fn keys_taken(&self, ctx: &egui::Context) -> bool {
+        let over = ctx.pointer_hover_pos().is_some_and(|p| self.key_lists.iter().any(|r| r.contains(p)));
+        over || self.list_clicked.is_some() || ctx.egui_wants_keyboard_input() || self.start.is_some() || self.settings.is_some() || self.surfacing.is_some() || egui::Popup::is_any_open(ctx)
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || !self.link.connected() {
+        if let Some(p) = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) {
+            self.list_clicked = self.key_lists.iter().position(|r| r.contains(p));
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // reading the console: the keys scroll it (repeats too), connected or not
+        let console = self.key_lists[0];
+        if ctx.pointer_hover_pos().is_some_and(|p| console.contains(p)) || self.list_clicked == Some(0) {
+            let n = |k| ctx.input(|i| i.num_presses(k)) as f32;
+            let page = (console.height() - 60.0).max(40.0);
+            self.console_scroll = 40.0 * (n(egui::Key::ArrowUp) - n(egui::Key::ArrowDown)) + page * (n(egui::Key::PageUp) - n(egui::Key::PageDown));
+        }
+        if !self.link.connected() {
             return;
         }
         let (s, f) = (self.cfg.jog_step, self.cfg.jog_feed);
@@ -313,6 +341,9 @@ impl ControlApp {
         }
         if pressed[1] && (self.link.streaming || self.link.hold()) {
             if self.link.hold() { self.link.resume() } else { self.link.pause() }
+            return;
+        }
+        if !self.cfg.key_jog || self.keys_taken(ctx) {
             return;
         }
         let jogs = [(-s, 0.0, 0.0), (s, 0.0, 0.0), (0.0, s, 0.0), (0.0, -s, 0.0), (0.0, 0.0, s), (0.0, 0.0, -s)];
@@ -376,6 +407,9 @@ impl ControlApp {
             ui.painter().rect(r, 10.0, Color32::from_black_alpha(64), egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
             ui.painter().galley(r.center() - g.size() / 2.0, g, col);
             dim(ui, self.link.transport());
+            if connected && self.cfg.key_jog {
+                ui.label(RichText::new(i18n::t("Keyboard jogging is on")).family(crate::widgets::bold_family()).color(theme::warning()));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // always reachable; the machine's own E-stop is still the real one
                 if filled(ui, connected, "STOP", STOP_RED, 110.0).tip(i18n::t("Feed hold + reset: motion and spindle stop. Use the machine's E-stop for emergencies.")).clicked() {
@@ -390,6 +424,7 @@ impl ControlApp {
 
     fn left(&mut self, ui: &mut egui::Ui) {
         let ((k, un), mm) = (self.unit(), self.cfg.mm);
+        let taken = self.keys_taken(ui.ctx());
         ui.spacing_mut().item_spacing.y = 10.0;
         let mut pick = None;
         ui.horizontal(|ui| {
@@ -431,7 +466,7 @@ impl ControlApp {
                 l.zero_axes("XYZ");
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, l.connected() && free && (idle || l.alarm()), i18n::t("Home")).clicked() {
                 l.home();
             }
@@ -490,7 +525,14 @@ impl ControlApp {
                 ui.end_row();
             });
         });
-        small_wrap(ui, i18n::t("Keys: arrows = X/Y, Page Up/Down = Z · Space = hold/resume · Esc = stop"));
+        if crate::widgets::switch(ui, &mut self.cfg.key_jog, i18n::t("Keyboard jogging")).tip(i18n::t("On: the arrow and Page Up / Down keys move the machine. They never do while you type, while a dialog is open, or while the pointer is over the console or a list.")).changed() {
+            self.cfg.save();
+        }
+        small_wrap(ui, match (self.cfg.key_jog, taken) {
+            (true, true) => i18n::t("Paused: the console, a list or a dialog has the keys. Click here to jog again."),
+            (true, false) => i18n::t("Keys: arrows = X/Y, Page Up/Down = Z · Space = hold/resume · Esc = stop"),
+            _ => i18n::t("Keys: Space = hold/resume · Esc = stop"),
+        });
         theme::hline(ui);
         section(ui, crate::i18n::t("TOUCH PLATE"));
         small_wrap(ui, i18n::t("Put the plate under the bit, clip the lead on the bit, then probe. Z zero = the plate's underside (board top or spoilboard)."));
@@ -534,7 +576,7 @@ impl ControlApp {
             None => l.level_on = false,
         }
         theme::hline(ui);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, idle && free, i18n::t("Park")).tip(i18n::t("Lift to the top, then to the back-left corner")).clicked() {
                 l.park();
             }
@@ -562,10 +604,11 @@ impl ControlApp {
         if button(ui, free, i18n::t("Surface the spoilboard…")).on_hover_text(i18n::t("Makes a flattening program for the area you give: zero X/Y at its corner and Z on the spoilboard top first")).clicked() {
             self.surfacing = Some(surfacing_defaults(self.cfg.mm));
         }
+        self.key_lists[1] = egui::Rect::NOTHING;
         if !self.queue.is_empty() {
             ui.label(RichText::new(i18n::t("From GCarve")).size(11.0).color(theme::text_dim()));
             let mut pick = None;
-            egui::ScrollArea::vertical().id_salt("queue").max_height(120.0).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt("queue").max_height(120.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (name, key) in &self.queue {
                     if ui.add_enabled(free, egui::Button::new(name).frame(false).min_size(egui::vec2(ui.available_width(), 28.0))).clicked() {
@@ -573,6 +616,7 @@ impl ControlApp {
                     }
                 }
             });
+            self.key_lists[1] = list.inner_rect;
             if let Some(k) = pick {
                 self.load_queued(&k);
             }
@@ -590,7 +634,12 @@ impl ControlApp {
                     ui.end_row();
                 }
                 dim(ui, i18n::t("Spindle off at end"));
-                if p.spindle_off_at_end { ui.label("yes") } else { ui.label(RichText::new(i18n::t("no (M5 is added)")).color(theme::warning())) };
+                let (t, col) = if p.spindle_off_at_end { ("yes", theme::text()) } else { (i18n::t("no (M5 is added)"), theme::warning()) };
+                // wraps in what the panel has left: a long translation pushed the whole panel wider
+                ui.scope(|ui| {
+                    ui.set_max_width(124.0);
+                    ui.add(egui::Label::new(RichText::new(t).color(col)).wrap());
+                });
                 ui.end_row();
             });
             ui.spacing_mut().interact_size.y = row_h;
@@ -681,10 +730,32 @@ impl ControlApp {
         dim(ui, crate::i18n::tf(line, &[("f", &format!("{:.0}", self.link.st.feed * k)), ("s", &format!("{:.0}", self.link.st.rpm))]));
     }
 
-    fn console(&mut self, ui: &mut egui::Ui) {
+    fn console(&mut self, ui: &mut egui::Ui, most: f32) {
+        let panel = ui.max_rect().expand(6.0); // margin included
+        self.key_lists[0] = panel;
+        // the top edge drags (our own handle: egui's resizable panels follow their content's height)
+        let edge = ui.interact(egui::Rect::from_min_size(panel.min, egui::vec2(panel.width(), 7.0)), egui::Id::new("console-edge"), egui::Sense::click_and_drag());
+        if edge.hovered() || edge.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            ui.painter().hline(panel.x_range(), panel.top() + 1.0, egui::Stroke::new(2.0, theme::accent()));
+        }
+        if edge.dragged() {
+            self.cfg.console_h = (self.cfg.console_h.clamp(100.0, most) - edge.drag_delta().y).clamp(100.0, most);
+        }
+        if edge.double_clicked() {
+            self.cfg.console_h = super::CONSOLE_H;
+        }
+        if edge.drag_stopped() || edge.double_clicked() {
+            self.cfg.save();
+        }
+        edge.on_hover_text(i18n::t("Drag to make the console taller or shorter. Double-click for the usual height."));
         let h = ui.available_height() - theme::CONTROL_HEIGHT - 4.0;
+        let by = std::mem::take(&mut self.console_scroll);
         egui::ScrollArea::vertical().id_salt("log").max_height(h).min_scrolled_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
+            if by != 0.0 {
+                ui.scroll_with_delta(egui::vec2(0.0, by));
+            }
             for l in &self.link.log {
                 let bad = l.starts_with("ALARM") || l.starts_with("error");
                 ui.label(RichText::new(l).monospace().size(11.0).color(if bad { theme::danger() } else { theme::text_dim() }));
@@ -909,7 +980,9 @@ impl ControlApp {
         });
         egui::Panel::right("control-right").resizable(false).exact_size(320.0).frame(egui::Frame::new().fill(theme::panel()).inner_margin(12)).show(ui, |ui| self.right(ui, &ctx, now));
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            egui::Panel::bottom("control-console").resizable(false).exact_size(170.0).frame(egui::Frame::new().fill(theme::panel()).inner_margin(6)).show(ui, |ui| self.console(ui));
+            // the preview keeps at least 160 px, whatever height was saved in a bigger window
+            let most = (ui.available_height() - 160.0).max(100.0);
+            egui::Panel::bottom("control-console").resizable(false).exact_size(self.cfg.console_h.clamp(100.0, most)).frame(egui::Frame::new().fill(theme::panel()).inner_margin(6)).show(ui, |ui| self.console(ui, most));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::canvas_bg())).show(ui, |ui| {
                 self.preview.ui(ui, &self.link);
                 if self.link.program_name.is_empty() {
@@ -944,6 +1017,86 @@ mod tests {
         // while a frame holds it, the thread leaves it alone, and a second take changes nothing
         keeper.take(&mut link);
         assert!(link.connected());
+    }
+
+    #[test]
+    fn keys_jog_only_when_switched_on_and_never_from_the_console() {
+        crate::ui_e2e::sandbox();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_max_steps(400).build_eframe(|cc| ControlApp::new(cc, None));
+        // the machine runs on the real clock: a frame, a pause, and so on until it has settled
+        let settle = |h: &mut egui_kittest::Harness<'static, ControlApp>| {
+            for _ in 0..12 {
+                h.run_steps(1);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        };
+        // the link sits with the keeper between frames: ask for it as a frame does
+        fn link<R>(h: &mut egui_kittest::Harness<'static, ControlApp>, f: impl FnOnce(&mut Link) -> R) -> R {
+            let a = h.state_mut();
+            a.keeper.take(&mut a.link);
+            let r = f(&mut a.link);
+            a.keeper.give(&mut a.link);
+            r
+        }
+        link(&mut h, |l| l.connect_sim());
+        settle(&mut h);
+        link(&mut h, |l| l.unlock());
+        settle(&mut h);
+        let moved = |h: &mut egui_kittest::Harness<'static, ControlApp>, key| {
+            let was = link(h, |l| l.st.mpos);
+            h.key_press(key);
+            settle(h);
+            let now = link(h, |l| l.st.mpos);
+            (now.x - was.x).abs() + (now.y - was.y).abs() + (now.z - was.z).abs() > 1e-3
+        };
+        let console = h.state().key_lists[0].center();
+        let away = egui::pos2(640.0, 300.0);
+        h.event(egui::Event::PointerMoved(away));
+        assert!(!moved(&mut h, egui::Key::ArrowRight), "off until switched on");
+        h.state_mut().cfg.key_jog = true;
+        assert!(moved(&mut h, egui::Key::ArrowRight), "on: the arrow jogs: {:?}", link(&mut h, |l| (l.state().to_string(), l.st.mpos, l.log.clone())));
+        h.event(egui::Event::PointerMoved(console));
+        for k in [egui::Key::ArrowRight, egui::Key::ArrowDown, egui::Key::PageDown] {
+            assert!(!moved(&mut h, k), "pointer over the console: {k:?}");
+        }
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: console, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerMoved(away));
+        assert!(!moved(&mut h, egui::Key::ArrowRight), "the console was clicked: it keeps the keys");
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.state_mut().surfacing = Some(surfacing_defaults(false));
+        assert!(!moved(&mut h, egui::Key::ArrowRight), "a dialog is open");
+        h.state_mut().surfacing = None;
+        assert!(moved(&mut h, egui::Key::ArrowRight), "a click elsewhere gives the keys back");
+    }
+
+    /// inbox #439: the console's top edge drags, and the height stays put afterwards
+    #[test]
+    fn the_console_is_dragged_taller() {
+        crate::ui_e2e::sandbox();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_max_steps(400).build_eframe(|cc| ControlApp::new(cc, None));
+        h.run_steps(3);
+        let r = h.state().key_lists[0];
+        let (from, to) = (egui::pos2(r.center().x, r.top() + 3.0), egui::pos2(r.center().x, r.top() + 3.0 - 120.0));
+        let press = |h: &mut egui_kittest::Harness<'static, ControlApp>, pos, pressed| h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerMoved(from));
+        h.run_steps(2);
+        press(&mut h, from, true);
+        h.run_steps(1);
+        for i in 1..=6 {
+            h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 6.0)));
+            h.run_steps(1);
+        }
+        press(&mut h, to, false);
+        h.run_steps(10);
+        let now = h.state().key_lists[0].height();
+        assert!((now - r.height() - 120.0).abs() < 3.0, "{} -> {now}", r.height());
+        assert!((h.state().cfg.console_h - now).abs() < 1.5);
     }
 
     #[test]

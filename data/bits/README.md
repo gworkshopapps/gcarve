@@ -11,31 +11,17 @@ Every record carries the URL it came from. Schema: [schema.md](schema.md). Valid
   (inches per tooth). The feeds advisor (`rust/gcarve-core/src/feeds.rs`) should use these. Material groups map onto
   `MaterialClass` through `groups.<g>.gcarve_class`.
 
-Retrieved 2026-10-08. The catalogs and charts were downloaded to a scratch folder and are not in the repo.
+First retrieved 2026-10-08, added to since. The catalogs and charts were downloaded to a scratch folder and are not in the repo.
 
 ## Coverage
 
-| maker | file | bits | end-mill-up | end-mill-down | compression | mortise-compression | o-flute | chipbreaker | straight | ball-nose | tapered-ball | v-bit | engraving | surfacing | bowl | other families* | metric | chip_load | chipload_ref | presets | estimated |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Amana Tool | amana.json | 1097 | 361 | 184 | 96 | 43 | 42 | 20 | 15 | 84 | 51 | 64 | 23 | 39 | 6 | 69 | 115 | 0 | 620 | 11 | 0 |
-| Bits & Bits Co. | bitsbits.json | 156 | 38 | 10 | 8 | 0 | 5 | 0 | 0 | 73 | 6 | 13 | 0 | 0 | 2 | 1 | 28 | 0 | 0 | 0 | 8 |
-| Carbide 3D | carbide3d.json | 30 | 12 | 1 | 1 | 0 | 3 | 0 | 0 | 5 | 0 | 6 | 2 | 0 | 0 | 0 | 6 | 0 | 28 | 0 | 0 |
-| CMT | cmt.json | 107 | 15 | 16 | 17 | 10 | 0 | 2 | 2 | 6 | 4 | 19 | 4 | 8 | 4 | 0 | 13 | 0 | 0 | 0 | 0 |
-| DATRON | datron.json | 113 | 105 | 2 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 113 | 85 | 0 | 0 | 0 |
-| Freud | freud.json | 309 | 133 | 127 | 20 | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 | 0 | 0 | 251 | 0 | 0 | 0 | 0 |
-| Harvey Tool | harvey.json | 89 | 52 | 23 | 0 | 0 | 0 | 0 | 0 | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 89 | 0 | 0 |
-| IDC Woodcraft | idc-woodcraft.json | 75 | 13 | 14 | 7 | 0 | 3 | 0 | 0 | 8 | 6 | 15 | 0 | 4 | 2 | 3 | 0 | 0 | 0 | 72 | 1 |
-| Inventables (incl. Cyclone Bits sold by Inventables) | inventables.json | 38 | 12 | 7 | 2 | 0 | 2 | 0 | 5 | 4 | 5 | 1 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
-| LMT Onsrud | onsrud.json | 926 | 163 | 123 | 78 | 0 | 315 | 37 | 118 | 39 | 14 | 12 | 20 | 6 | 0 | 1 | 168 | 0 | 834 | 0 | 0 |
-| Sienci Labs | sienci.json | 13 | 1 | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 2 | 3 | 0 | 1 | 0 | 0 | 13 | 10 | 0 | 0 | 0 |
-| SpeTool | spetool.json | 306 | 75 | 35 | 35 | 1 | 28 | 0 | 5 | 16 | 28 | 26 | 5 | 38 | 4 | 10 | 110 | 0 | 208 | 285 | 2 |
-| Vortex Tool | vortex.json | 554 | 105 | 104 | 69 | 45 | 135 | 36 | 16 | 19 | 0 | 0 | 6 | 19 | 0 | 0 | 90 | 0 | 554 | 0 | 6 |
-| Woodpeckers (Ultra-Shear) | woodpeckers.json | 316 | 82 | 43 | 19 | 7 | 0 | 6 | 48 | 11 | 4 | 10 | 18 | 11 | 22 | 35 | 21 | 0 | 0 | 0 | 11 |
-| Whiteside | whiteside.json | 737 | 63 | 53 | 33 | 9 | 28 | 6 | 165 | 26 | 2 | 13 | 7 | 6 | 8 | 318 | 209 | 0 | 401 | 168 | 349 |
-| Yonico | yonico.json | 120 | 22 | 24 | 12 | 0 | 16 | 4 | 0 | 9 | 4 | 28 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 5 |
-| **total** | | **4670** | 1170 | 725 | 380 | 127 | 577 | 105 | 326 | 311 | 122 | 200 | 67 | 131 | 26 | 403 | 1118 | 95 | 2734 | 536 | 371 |
+29,851 bits from 30 makers (2026-12-21). Per maker, from the repo root:
 
-\* other families: drill 189 (Whiteside dowel drills and hinge boring bits), roundover 64, dovetail 56, other 35 (Amana tapered flat-bottom carving bits, Whiteside cabinet-door profile bits, SpeTool juice-groove bits etc.), chamfer 17, ogee 13, cove 10, t-slot 9, keyhole 7. `chip_load` = per-tool range published by the maker; `presets` = per-tool single starting values; `chipload_ref` = family/series table in chipload.json.
+```
+python3 -I -c "import json; [print(len(m['bits']), m['maker']) for m in json.load(open('site/public/data/catalog.json'))['bits'].values()]"
+```
+
+The sections below describe the first 16 makers; every record has its own source URL.
 
 Coverage targets:
 - **Whiteside and Amana CNC spirals.** Up, down and compression, 1/8"–1/2", on 1/4" and 1/2" shanks: all

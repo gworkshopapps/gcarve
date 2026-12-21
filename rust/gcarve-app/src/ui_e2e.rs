@@ -11,7 +11,7 @@ use std::collections::HashSet;
 type H = Harness<'static, crate::app::App>;
 
 /// a sandbox: no settings written, no pickers / browsers / downloads, no network, an empty config folder
-fn sandbox() {
+pub(crate) fn sandbox() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         gcarve_ui::store::freeze();
@@ -1641,4 +1641,37 @@ fn a_small_sheet_is_fitted_when_its_tab_is_picked_after_a_big_one() {
     h.run_steps(4);
     assert_eq!(span(&mut h, 40.0, 90.0), again, "boards of one size keep the view");
     let _ = big;
+}
+
+/// Send to GCarve Control asks first when the safety check found something: Cancel and Enter send nothing.
+#[test]
+fn sending_an_unsafe_job_to_control_asks_first() {
+    let mut h = harness(true);
+    let mut doc = h.state_mut().test_doc();
+    let t = doc.material.t;
+    doc.ops.iter_mut().for_each(|o| {
+        o.bind.clear();
+        o.depth = t + 1.0;
+    });
+    h.state_mut().test_open("sendask.tlp", gcarve_core::project::save_project(&doc).as_bytes());
+    h.run_steps(4);
+    let queued = || crate::control::queue().iter().filter(|(n, _)| n.contains("sendask")).count();
+    let button = |h: &H, label: &str| nodes(h).into_iter().find(|n| n.role == accesskit::Role::Button && n.label == label);
+    assert_eq!(queued(), 0);
+    for how in ["Cancel", "Enter", "Export anyway"] {
+        if button(&h, "Export anyway").is_none() {
+            h.state_mut().test_push("control:send");
+            h.run_steps(6);
+        }
+        assert!(button(&h, "Export anyway").is_some(), "asked before sending");
+        if how == "Enter" {
+            h.key_press(egui::Key::Enter);
+        } else {
+            let b = button(&h, how).unwrap();
+            assert!(click(&mut h, &b.id));
+        }
+        h.run_steps(6);
+        assert_eq!(queued() > 0, how == "Export anyway", "after {how}");
+        assert_eq!(button(&h, "Export anyway").is_some(), how == "Enter", "after {how}");
+    }
 }

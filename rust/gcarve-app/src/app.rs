@@ -57,6 +57,14 @@ struct ExportDlg {
     folder: Option<PathBuf>,
 }
 
+/// what the safety check found, above "Export anyway" (Export dialog, Send to GCarve Control)
+fn safety_list(ui: &mut egui::Ui, issues: &[String]) {
+    ui.add(egui::Label::new(RichText::new(i18n::t("The safety check found problems in this job. Fix them, or export anyway if you are sure:")).color(theme::warning()).font(crate::widgets::bold(theme::FONT_SIZE))).wrap());
+    for i in issues {
+        ui.add(egui::Label::new(format!("• {}", i18n::msg(i))).wrap());
+    }
+}
+
 /// seconds after the last edit before the previews are worked out again
 const GEN_PAUSE: f64 = 0.4;
 /// store key: the last folder G-code was exported to (desktop)
@@ -101,6 +109,8 @@ pub struct App {
     /// the open toolpath dialog's settings the previews were last built with (live preview)
     gen_draft: Option<(Option<usize>, gcarve_core::document::Op)>,
     export: Option<ExportDlg>,
+    /// Send to GCarve Control waiting for "Export anyway": the files as they were checked
+    send_ask: Option<pipeline::ExportResult>,
     // ---- CAM dialogs / simulation ----
     cam: CamDialogs,
     posts: UserPosts,
@@ -245,7 +255,7 @@ impl App {
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
         let mut app = App { mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
-            share_project: None, gen_draft: None, export: None, cloud: Cloud::new(), cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
+            share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
             cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
             project_path: None,
@@ -2300,6 +2310,7 @@ impl eframe::App for App {
         }
         self.cam_ui(&ctx);
         self.export_ui(&ctx);
+        self.send_ask_ui(&ctx);
         self.account_ui(&ctx);
         let quiet = self.shot || self.cloud.local();
         // an update was put in place: quit (unsaved work is asked about as usual) so the new version starts
@@ -2532,9 +2543,30 @@ impl App {
         match what {
             "send" => {
                 self.full_gen();
-                self.message = crate::control::send(&self.canvas.doc, self.gen.as_ref(), &self.name);
+                match crate::control::prepare(&self.canvas.doc, self.gen.as_ref(), &self.name) {
+                    Err(why) => self.message = why,
+                    Ok(r) if r.safety.is_empty() => self.message = crate::control::send(&r),
+                    Ok(r) => self.send_ask = Some(r),
+                }
             }
             _ => crate::control::open(None),
+        }
+    }
+
+    /// Send to GCarve Control with safety findings asks first, like Export (owner 2026-12-21). Enter does not send.
+    fn send_ask_ui(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.send_ask.take() else { return };
+        let (mut go, mut cancel, mut open) = (false, false, true);
+        crate::widgets::Dialog::new(i18n::t("Send to GCarve Control")).id("send-ask").open(&mut open).width(480.0).show(ctx, |ui| {
+            safety_list(ui, &r.safety);
+            let hit = crate::widgets::buttons(ui, &[(i18n::t("Export anyway"), false), (i18n::t("Cancel"), false)]);
+            go = hit == Some(0);
+            cancel = hit == Some(1) || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if go {
+            self.message = crate::control::send(&r);
+        } else if !cancel && open {
+            self.send_ask = Some(r);
         }
     }
 
@@ -2882,10 +2914,7 @@ impl App {
                 dialogs::no_machine_note(ui); // same as the toolpath dialogs
             }
             if !d.issues.is_empty() {
-                ui.add(egui::Label::new(RichText::new(i18n::t("The safety check found problems in this job. Fix them, or export anyway if you are sure:")).color(theme::warning()).font(crate::widgets::bold(theme::FONT_SIZE))).wrap());
-                for i in &d.issues {
-                    ui.add(egui::Label::new(format!("• {}", i18n::msg(i))).wrap());
-                }
+                safety_list(ui, &d.issues);
             }
             let go = if !d.issues.is_empty() { i18n::t("Export anyway") } else if cfg!(target_arch = "wasm32") { i18n::t("Download") } else { i18n::t("Export") };
             #[cfg(not(target_arch = "wasm32"))]

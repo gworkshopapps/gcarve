@@ -105,6 +105,9 @@ fn asset_suffix() -> &'static str {
         "-Windows-win7-x64.zip"
     } else if cfg!(windows) {
         "-Windows-x64.zip"
+    } else if cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|p| p.starts_with("/usr/bin")) {
+        // installed from the .deb: the next .deb is downloaded and its folder shown (root owns the program)
+        if cfg!(target_arch = "aarch64") { "-Linux-aarch64.deb" } else { "-Linux-x86_64.deb" }
     } else if cfg!(target_arch = "aarch64") {
         "-Linux-aarch64.tar.gz"
     } else {
@@ -491,6 +494,8 @@ impl Help {
                                 i18n::tf("Quit {app}, then drag {app} from the window that opened onto Applications and choose Replace.", &[("app", &app)])
                             } else if cfg!(windows) {
                                 i18n::tf("Quit {app}, then copy the files from the zip that opened over your {app} folder.", &[("app", &app)])
+                            } else if path.ends_with(".deb") {
+                                i18n::tf("Quit {app}, then open that file to install it (or run: sudo apt install \"{path}\").", &[("app", &app), ("path", &path)])
                             } else {
                                 i18n::tf("Quit {app}, then unpack the file and run ./install.sh (or ./gcarve) from it.", &[("app", &app)])
                             };

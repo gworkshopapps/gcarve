@@ -41,11 +41,17 @@ pub struct Settings {
     pub warm_sec: i32,
     /// the screen shows and takes millimetres (inbox #384); everything stored here stays in inches
     pub mm: bool,
+    /// arrow and Page keys jog the machine: off until switched on (inbox #440)
+    pub key_jog: bool,
+    /// how tall the console is, dragged by its top edge (inbox #439)
+    pub console_h: f32,
 }
+
+pub const CONSOLE_H: f32 = 170.0;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { host: "192.168.5.1".into(), port: 23, transport: 0, serial_port: String::new(), baud: 115200, jog_step: 0.1, jog_feed: 200.0, travel: [60.0, 96.0, 6.0], plate: 0.75, probe_max: 2.0, probe_feed: 5.0, probe_lift: 0.25, warm_rpm: 8000, warm_sec: 60, mm: false }
+        Settings { host: "192.168.5.1".into(), port: 23, transport: 0, serial_port: String::new(), baud: 115200, jog_step: 0.1, jog_feed: 200.0, travel: [60.0, 96.0, 6.0], plate: 0.75, probe_max: 2.0, probe_feed: 5.0, probe_lift: 0.25, warm_rpm: 8000, warm_sec: 60, mm: false, key_jog: false, console_h: CONSOLE_H }
     }
 }
 
@@ -101,20 +107,23 @@ fn web_queue() -> Vec<(String, String)> {
     crate::store::load("control-queue.json").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// File ▸ Send to GCarve Control: the project as GRBL (inch) files into the queue, then Control opens on the first.
-/// Returns the status message. ponytail: safety findings go into the message (like the Qt Jobs path) instead of
-/// the export guard's "Export anyway" dialog; Control's own start check is the gate before anything moves.
-pub fn send(doc: &Document, gen: Option<&Generated>, project: &str) -> String {
-    let Some(gen) = gen.filter(|g| g.paths.iter().any(|p| !p.is_empty())) else { return i18n::t("Nothing to send: add a toolpath first.").into() };
+/// Toolpaths ▸ Send to GCarve Control, first half: the project as GRBL (inch) files with their safety findings, nothing
+/// written yet. Err = why there is nothing to send. The app asks "Export anyway" when there are findings, then `send`s.
+pub fn prepare(doc: &Document, gen: Option<&Generated>, project: &str) -> Result<pipeline::ExportResult, String> {
+    let Some(gen) = gen.filter(|g| g.paths.iter().any(|p| !p.is_empty())) else { return Err(i18n::t("Nothing to send: add a toolpath first.").into()) };
     // Control knows spindles, not torches (no arc-OK or height control): a plasma job is never sent to it
     if doc.ops.iter().any(|o| usize::try_from(o.tool).ok().and_then(|i| doc.tools.get(i)).is_some_and(|t| t.kind == gcarve_core::document::ToolType::Plasma)) {
-        return i18n::t("GCarve Control doesn't run plasma tables. Export the G-code and run it in the table's own software.").into();
+        return Err(i18n::t("GCarve Control doesn't run plasma tables. Export the G-code and run it in the table's own software.").into());
     }
     let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
     let mut post = gcarve_core::find_post("grbl-in").expect("grbl-in post").clone();
     // one file for the whole job: Control stops at each M6 for a manual bit change (grbl itself refuses M6)
     post.tool_change = "({TOOLNAME})\nM5\nG0 Z{SAFEZ}\nT{TOOLNUM} M6\nM3 S{RPM}\nG4 P2\n".into();
-    let r = pipeline::export(doc, gen, project, &ts, 0.0, &post);
+    Ok(pipeline::export(doc, gen, project, &ts, 0.0, &post))
+}
+
+/// The prepared files into the queue, then Control opens on the first. Returns the status message.
+pub fn send(r: &pipeline::ExportResult) -> String {
     let n = r.files.len();
     #[cfg(not(target_arch = "wasm32"))]
     let first = {

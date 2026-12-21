@@ -1,7 +1,7 @@
 # Rust GCarve packaging
 
-One script per target; artifacts land in `rust/packaging/out/` (gitignored). Builds stay local: never upload
-them anywhere. Release profile for packages = `[profile.dist]` in
+One script per target; artifacts land in `rust/packaging/out/` (gitignored). A release uploads the nine packages and
+`SHA256SUMS.txt` to the public GitHub releases; anything else stays local. Release profile for packages = `[profile.dist]` in
 `rust/Cargo.toml` (release + fat LTO, 1 codegen unit, stripped; opt-level stays 3 so CAM speed is unchanged).
 Packages keep the `screenshot` feature (inactive unless `GCARVE_SHOT` is set): the self-checks use it.
 
@@ -11,7 +11,9 @@ Packages keep the `screenshot` feature (inactive unless `GCARVE_SHOT` is set): t
 | Windows 10/11 x64 | `sh rust/packaging/windows/build.sh x64` | Mac, `brew install mingw-w64` | `GCarve-<v>-Windows-x64.zip` |
 | Windows 7/8 x64 | `sh rust/packaging/windows/build.sh win7-x64` | Docker (auto) | `GCarve-<v>-Windows-win7-x64.zip` |
 | Windows 7/8 32-bit | `sh rust/packaging/windows/build.sh win7-x86` | Docker (auto) | `GCarve-<v>-Windows-win7-x86.zip` |
+| Windows installer (7 to 11) | `sh rust/packaging/windows/installer.sh`, after the three zips | Mac, `brew install makensis` | `GCarve-<v>-Windows-setup.exe` |
 | Linux x86_64 + arm64 | `sh rust/packaging/linux/build.sh` (test: `linux/test.sh [aarch64\|x86_64]`) | Docker (auto) | `GCarve-<v>-Linux-<arch>.tar.gz` |
+| Debian / Ubuntu / Mint x86_64 + arm64 | `sh rust/packaging/linux/deb.sh`, after the Linux build (test: `linux/test-deb.sh [aarch64\|x86_64] [image]`) | Docker (auto) | `GCarve-<v>-Linux-<arch>.deb` |
 
 Docker = Colima. The build image `gcarve-rust-build` (`docker/Dockerfile.build`, Debian 11 from
 archive.debian.org) has rustup stable + nightly, the x86_64 Linux cross gcc and Debian's mingw-w64.
@@ -21,10 +23,11 @@ Caches (mine, safe to delete): `rust/target/docker/`, Docker volume `gcarve-rust
 ## Details per target
 - **macOS**: arm64 slice min 11.0, x86_64 slice min 10.13 (`LC_VERSION_MIN_MACOSX 10.13`); `lipo` universal;
   Info.plist = `rust/packaging/macos/Info.plist.in` (registers `.tlp`, docicon) with LSMinimumSystemVersion 10.13; signed ad-hoc,
-  or `GCARVE_CODESIGN_IDENTITY="GCarve Dev"`; `.dmg` via hdiutil (with an /Applications link).
+  or `GCARVE_CODESIGN_IDENTITY="GCarve Dev"`; release: `GCARVE_RELEASE=1` signs with the Developer ID, then `macos/notarize.sh`; `.dmg` via hdiutil (with an /Applications link).
 - **Windows**: icon (`app/branding/appicon.ico`) + VERSIONINFO from `windows/gcarve.rc.in` (windres object
   passed as a link arg, no build.rs change); GUI subsystem via `-Wl,--subsystem,windows`. Zip = gcarve.exe,
-  README.txt, run-tests.cmd, samples\. No DLLs to ship (libgcc linked statically).
+  README.txt, run-tests.cmd, samples\ (libgcc linked statically). The x64 zip also has software\ = Mesa's software OpenGL,
+  used by itself when the PC has no working driver (needs the UCRT, so not in the win7 zips).
   - x64 (Win10/11): stable `x86_64-pc-windows-gnu`, Homebrew mingw (UCRT; built into Windows 10).
   - Win7/8: tier-3 `x86_64-win7-windows-gnu` / `i686-win7-windows-gnu`, nightly `-Zbuild-std`, Debian mingw
     (msvcrt.dll, present on every Windows; Homebrew's mingw would need the UCRT update KB2999226).
@@ -43,19 +46,12 @@ Caches (mine, safe to delete): `rust/target/docker/`, Docker volume `gcarve-rust
   (needs libGL/libEGL, libxkbcommon-x11 or wayland); file dialogs need an xdg-desktop-portal. No AppImage
   (it would bundle nothing useful: the GL/X libs must come from the system anyway).
 
-Rebuilt 2026-10-13 (all six packages; macOS, Windows x64, Windows 7 x64 under Wine and Linux arm64 self-tests passed). Sizes below are from 2026-10-08: binaries are now ≈47–54 MB and packages ≈10–24 MB because the embedded bit / machine database (`data/`) grew to 30 MB. Build caches (`rust/target/<triple>`, `rust/target/docker`, `out/obj-*`) and the `gcarve-wine` Colima profile + its disk (`~/.colima/_lima/_disks/colima-gcarve-wine`, not removed by `colima delete`) were deleted after the run to free disk; the scripts recreate them.
+Build caches (`rust/target/<triple>`, `rust/target/docker`, `out/obj-*`, the `gcarve-wine` Colima profile and its disk
+`~/.colima/_lima/_disks/colima-gcarve-wine`) are safe to delete; the scripts recreate them.
 
-## Sizes (0.1.0, dist profile)
-| Target | Binary | Package |
-|---|---|---|
-| macOS universal | 32.6 MB (arm64 15.6, x86_64 17.0) | dmg 14.3 MB |
-| Windows x64 | 21.1 MB | zip 8.3 MB |
-| Windows 7 x64 | 21.0 MB | zip 8.2 MB |
-| Windows 7 x86 | 20.2 MB | zip 8.0 MB |
-| Linux arm64 | 19.7 MB | tar.gz 8.0 MB |
-| Linux x86_64 | 22.1 MB | tar.gz 8.6 MB |
-(≈4.4 MB of that is the embedded machine/bit databases from data/; Windows sizes include bundled SQLite (rusqlite),
-which cross-compiles with mingw for all three Windows targets.)
+## Sizes (0.1.77)
+macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it) · win7-x64 17 MB · win7-x86 17 MB ·
+Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
 - macOS: `macos/test.sh` ran the universal app natively (arm64) and under Rosetta (x86_64) on macOS 26; both
@@ -74,11 +70,11 @@ which cross-compiles with mingw for all three Windows targets.)
     fault Wine must handle itself (stack growth etc.) kills the process. New-WoW64 Wine (Arch, wine 11) runs 32-bit
     code in a 64-bit process via a 32-bit code segment, which neither Rosetta nor qemu-x86_64 supports. Needs an
     x86_64 Linux host (same script) or a real Windows.
-  - `--control` panicked on every platform (also macOS natively): `FontFamily::Name("bold") is not bound`.
+- Real Windows 11 laptop: win7-x64 and win7-x86 (0.1.59), the installer (0.1.60), the update in place (0.1.61) and the
+  software renderer (0.1.63) all worked; 0.1.78 again: installer, win7-x64, win7-x86, GCarve Control.
 
 ## Unverified
-- Any real run on Windows (10/11, 7, 8, 32-bit): run `run-tests.cmd` on the shop PC / a Win7 VM. Wine only says
-  the x64 builds load, link and render; it doesn't prove Windows 7's DLLs (Wine reports Windows 10).
-- The 32-bit build has never run anywhere (see Wine above).
+- Windows 7, 8 and 10, and any 32-bit Windows (Wine reports Windows 10 and proves nothing about Windows 7's DLLs).
 - macOS older than 26 (10.13–15): only the load commands say 10.13/11.0; nobody ran it there.
-- Linux on a real desktop (Wayland, GPU drivers, file dialog portal).
+- Linux on a real PC (Wayland, GPU drivers, file dialog portal). The .deb was installed and used on a Debian 13 ARM
+  desktop in a virtual machine (0.1.78, X11).
