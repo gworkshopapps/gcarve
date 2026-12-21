@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "Convient à l'ébauche avec une fraise affûtée.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "Bien : {chip} in/dent est dans la plage {lo}–{hi} pour {cls}.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "La passe fait {x}× la fraise : plage réduite à {pct} %.",
+"The range is lowered to {pct}% for a machine of this class.": "La plage est abaissée à {pct}% pour une machine de cette catégorie.",
 "Pass depth is too deep for this bit in {cls}.": "La passe est trop profonde pour cette fraise dans {cls}.",
 "Deep pass: keep the feed modest.": "Passe profonde : gardez une avance modérée.",
 "Plunge is fast; straight bits plunge poorly.": "La plongée est rapide ; les fraises droites plongent mal.",

@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "鋭いビットでの荒削りなら問題ありません。",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "良好: {chip} in/刃 は {cls} の適正範囲 {lo}–{hi} 内です。",
 "Pass is {x}× the bit: range lowered to {pct}%.": "切込みがビット径の {x}×: 範囲を {pct}% に下げました。",
+"The range is lowered to {pct}% for a machine of this class.": "このクラスの機械では適正範囲を {pct}% に下げています。",
 "Pass depth is too deep for this bit in {cls}.": "{cls} ではこのビットに対して切込みが深すぎます。",
 "Deep pass: keep the feed modest.": "深い切込み: 送りは控えめに。",
 "Plunge is fast; straight bits plunge poorly.": "突っ込みが速すぎます。ストレートビットは突っ込みが苦手です。",

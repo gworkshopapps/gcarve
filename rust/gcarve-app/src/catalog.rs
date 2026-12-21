@@ -97,7 +97,7 @@ pub fn limits_line(m: &MachineLimits) -> String {
     }
     let (kc, _) = gcarve_core::pipeline::class_factor(&m.class);
     if kc < 1.0 {
-        parts.push(format!("{} machine: suggested feeds at {:.0}% of the industrial chip load", m.class, kc * 100.0));
+        parts.push(format!("{} machine: suggested feeds in wood at {:.0}% of the industrial chip load", m.class, kc * 100.0));
     }
     parts.join(" · ")
 }

@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "Prima voor voorfrezen met een scherpe frees.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "Goed: {chip} in/tand ligt binnen {lo}–{hi} voor {cls}.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "Gang is {x}× de frees: bereik verlaagd naar {pct}%.",
+"The range is lowered to {pct}% for a machine of this class.": "Het bereik is voor een machine van deze klasse verlaagd tot {pct}%.",
 "Pass depth is too deep for this bit in {cls}.": "De diepte per gang is te groot voor deze frees in {cls}.",
 "Deep pass: keep the feed modest.": "Diepe gang: houd de voeding matig.",
 "Plunge is fast; straight bits plunge poorly.": "Induiken gaat snel; rechte frezen duiken slecht in.",

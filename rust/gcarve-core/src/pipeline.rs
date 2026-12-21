@@ -3,7 +3,7 @@
 
 use crate::cam::{self, effective_tool, preset_for};
 use crate::document::{Document, OpType, Tool};
-use crate::feeds::{assess_feeds_range, chip_groups, chip_load_range, classify_material, suggest_feeds, ChipRange, Cutter, FeedAssessment, FeedSuggestion};
+use crate::feeds::{assess_feeds_range, chip_groups, chip_load_range, classify_material, suggest_feeds, ChipRange, Cutter, MaterialClass, FeedAssessment, FeedSuggestion};
 use crate::job::{Job, Toolpath};
 use crate::postdef::{find_post, post_jobs, PostDef, PostOutput};
 use crate::relief::generate_relief_rest;
@@ -28,6 +28,28 @@ pub fn class_factor(class: &str) -> (f64, f64) {
         "desktop" | "handheld" => (0.3, 0.4),
         _ => (1.0, 1.0), // industrial, or no machine picked
     }
+}
+
+/// GCarve's own chip loads for this bit and material, for a rigid machine.
+fn table_chip(t: &Tool, c: MaterialClass) -> ChipRange {
+    chip_load_range(c, if t.kind == crate::document::ToolType::VBit { t.diameter.min(0.125) } else { t.cut_diameter() })
+}
+
+/// The chip loads for this bit in `material` on a machine of `class`, and how far the class lowered them (1 = not).
+/// The makers of light machines publish wood figures close to `class_factor`, but take plastic (which melts) and
+/// aluminum (which rubs) much nearer the full chip load. A bit maker's figure that is already gentle is never brought
+/// below our own table for the class, nor raised above what the maker says (docs/CHIP-LOADS-BY-MACHINE-2026-12.md).
+fn class_chip(t: &Tool, material: &str, class: &str) -> (ChipRange, f64) {
+    let c = classify_material(material);
+    let kc = class_factor(class).0.max(match c {
+        MaterialClass::Plastic => 0.8,
+        MaterialClass::Aluminum => 0.6,
+        _ => 0.0,
+    });
+    let table = table_chip(t, c);
+    let base = maker_chip(t, material).unwrap_or(table);
+    let k = (kc * ((table.lo + table.hi) / (base.lo + base.hi).max(1e-9)).max(1.0)).min(1.0);
+    (ChipRange { lo: base.lo * k, hi: base.hi * k }, k)
 }
 
 /// How the job's machine moves, for time estimates: its published rapid speed (else 400 in/min) and a typical
@@ -57,8 +79,10 @@ pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
     if f64::from(s.rpm) < rpm_min {
         s.rpm = rpm_min as i32; // the spindle can't go slower: keep the chip load by feeding faster
     }
-    let (kc, kd) = class_factor(m.map_or("", |m| m.class.as_str()));
-    let chip = maker_chip(t, &doc.material.kind).map(|c| (c.lo + c.hi) / 2.0).unwrap_or(s.chip_load) * kc;
+    let class = m.map_or("", |m| m.class.as_str());
+    let (_, kd) = class_factor(class);
+    let (cr, _) = class_chip(t, &doc.material.kind, class);
+    let chip = (cr.lo + cr.hi) / 2.0;
     s.stepdown = (s.stepdown * kd * 1000.0).round() / 1000.0;
     let flutes = f64::from(t.flutes.max(1));
     let feed = (f64::from(s.rpm) * flutes * chip).min(max_feed);
@@ -76,12 +100,13 @@ pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
 /// Risk meter for typed feeds, against the maker's chip load when the tool has one.
 pub fn assess(doc: &Document, t: &Tool, feed_xy: f64, feed_z: f64, rpm: i32, stepdown: f64) -> FeedAssessment {
     let mat = &doc.material.kind;
-    let mut cr = maker_chip(t, mat).unwrap_or_else(|| chip_load_range(classify_material(mat), if t.kind == crate::document::ToolType::VBit { t.diameter.min(0.125) } else { t.cut_diameter() }));
     // the meter's sweet spot follows the machine: a hobby router at an industrial chip load chatters or stalls
-    let (kc, _) = class_factor(doc.material.machine.as_ref().map_or("", |m| m.class.as_str()));
-    cr.lo *= kc;
-    cr.hi *= kc;
-    assess_feeds_range(&cutter(t), cr, mat, feed_xy, feed_z, rpm, stepdown)
+    let (cr, kc) = class_chip(t, mat, doc.material.machine.as_ref().map_or("", |m| m.class.as_str()));
+    let mut a = assess_feeds_range(&cutter(t), cr, mat, feed_xy, feed_z, rpm, stepdown);
+    if kc < 0.995 && a.meter > 0.7 {
+        a.message += &format!(" The range is lowered to {:.0}% for a machine of this class.", kc * 100.0); // else a maker's own number looks refused
+    }
+    a
 }
 
 /// The tool as it will cut: material preset, or the suggestion (machine limits, maker chip load) when auto feeds is on.

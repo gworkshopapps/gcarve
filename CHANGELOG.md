@@ -2,6 +2,16 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.77 (2026-12-20)
+
+Changed
+- Suggested feeds for plastic and aluminum on mid-size, hobby and desktop machines are higher: they were low enough to melt plastic or make the bit rub. The new numbers follow what the makers and users of such machines publish. Wood is unchanged. Toolpaths with automatic feeds in these materials get the new feeds when you open the project, so check them before you cut.
+- A bit maker's chip load that is already gentle is no longer lowered below GCarve's own number for your machine, so some small bits get a faster suggested feed.
+
+Fixed
+- Chip load meter: a bit whose maker gives one number instead of a range has a proper range now, and small ranges no longer read "0.001–0.001".
+- When a feed is too high and the range was lowered for your kind of machine, the message says so.
+
 ## 0.1.76 (2026-12-20)
 
 Fixed

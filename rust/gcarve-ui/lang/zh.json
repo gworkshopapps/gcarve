@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "用锋利的刀具粗加工没问题。",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "良好：{chip} in/齿 在{cls}的 {lo}–{hi} 范围内。",
 "Pass is {x}× the bit: range lowered to {pct}%.": "切深为刀具直径的 {x}×：范围降至 {pct}%。",
+"The range is lowered to {pct}% for a machine of this class.": "对于此类机器，范围已降低到 {pct}%。",
 "Pass depth is too deep for this bit in {cls}.": "对{cls}来说，此刀具的切深太深。",
 "Deep pass: keep the feed modest.": "切深较大：进给要适中。",
 "Plunge is fast; straight bits plunge poorly.": "下刀太快；直刃刀具不擅长下刀。",

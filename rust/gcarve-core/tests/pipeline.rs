@@ -59,6 +59,59 @@ fn machine_limits_clamp_feeds_and_flag_export() {
     assert_eq!(m.feed_xy, (f64::from(m.rpm) * f64::from(m.flutes) * 0.002).round());
 }
 
+/// Inbox #426: a maker's single chip load gave a range with no width, printed as "0.001–0.001".
+#[test]
+fn a_makers_single_chip_load_still_has_a_sweet_spot() {
+    use gcarve_core::document::{MachineLimits, Tool};
+    let mut doc = load_project(&std::fs::read_to_string(root().join("samples/compare/compare.tlp")).unwrap()).unwrap();
+    doc.material.kind = "Softwood".into();
+    doc.material.auto_feeds = true;
+    let mut t = Tool { diameter: 4.0 / 25.4, flutes: 1, ..Default::default() };
+    t.chip_loads.insert("softwood".into(), [0.002, 0.002]);
+    doc.tools = vec![t];
+    for class in ["", "prosumer", "hobby", "desktop"] {
+        doc.material.machine = Some(MachineLimits { class: class.into(), ..Default::default() });
+        let e = pipeline::tool_for_cut(&doc, 0);
+        let a = pipeline::assess(&doc, &e, e.feed_xy, e.feed_z, e.rpm, e.stepdown);
+        assert!(a.level == 0 && (a.meter - 0.5).abs() < 0.05, "{class}: the suggested feed is the sweet spot: {} {}", a.meter, a.message);
+        // the ticket's cut: 730 mm/min at 12000 RPM, 1.6 mm deep. 0.002 is gentle already: light machines keep it
+        let a = pipeline::assess(&doc, &e, 730.0 / 25.4, 5.0, 12000, 1.6 / 25.4);
+        assert!(a.level < 2 && (a.message.contains("0.0016–0.0024") || class == "desktop" && a.message.contains("above 0.0023")), "{class}: {}", a.message);
+    }
+    // twice that feed is too much, and a maker's industrial number is lowered, which the message says
+    doc.tools[0].chip_loads.insert("softwood".into(), [0.006, 0.008]);
+    let t = doc.tools[0].clone();
+    let a = pipeline::assess(&doc, &t, 200.0, 5.0, 12000, 0.06);
+    assert!(a.level == 2 && a.message.contains("0.0018–0.0024") && a.message.contains("lowered to 30%"), "{}", a.message);
+}
+
+/// Published starting chip loads (docs/CHIP-LOADS-BY-MACHINE-2026-12.md): what GCarve suggests for each kind of machine
+/// stays inside what the makers and users of such machines print, for a 2-flute end mill.
+#[test]
+fn suggested_chip_loads_match_published_ones_for_every_machine_class() {
+    use gcarve_core::document::{Document, MachineLimits, Tool};
+    for (class, material, dia, lo, hi) in [
+        ("industrial", "Softwood", 0.25, 0.007, 0.011),
+        ("prosumer", "Hardwood", 0.25, 0.004, 0.006),
+        ("hobby", "Softwood", 0.25, 0.0025, 0.0050),
+        ("hobby", "Hardwood", 0.25, 0.0020, 0.0045),
+        ("hobby", "Softwood", 0.125, 0.0010, 0.0031),
+        ("hobby", "Acrylic", 0.25, 0.0040, 0.0075),
+        ("hobby", "Acrylic", 0.125, 0.0020, 0.0037),
+        ("hobby", "Aluminum", 0.25, 0.0010, 0.0031),
+        ("hobby", "Aluminum", 0.125, 0.0005, 0.0016),
+        ("desktop", "Softwood", 0.25, 0.0018, 0.0035),
+        ("desktop", "Hardwood", 0.125, 0.0010, 0.0015),
+        ("desktop", "Aluminum", 0.125, 0.0005, 0.0010),
+    ] {
+        let mut doc = Document::default();
+        doc.material.kind = material.into();
+        doc.material.machine = Some(MachineLimits { class: class.into(), feed_xy: 2000.0, ..Default::default() });
+        let s = pipeline::suggest(&doc, &Tool { diameter: dia, flutes: 2, ..Default::default() });
+        assert!((lo..=hi).contains(&s.chip_load), "{class} {material} {dia}: {} not in {lo}..{hi}", s.chip_load);
+    }
+}
+
 #[test]
 fn tool_changer_slots_number_the_tool_changes_and_are_checked() {
     use gcarve_core::document::MachineLimits;

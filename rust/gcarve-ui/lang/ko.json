@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "날카로운 비트로 황삭할 때는 괜찮습니다.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "좋음: {chip} in/날이 {cls}의 범위 {lo}–{hi} 안에 있습니다.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "절삭 깊이가 비트의 {x}×: 범위를 {pct}%로 낮췄습니다.",
+"The range is lowered to {pct}% for a machine of this class.": "이 등급의 기계에서는 범위를 {pct}%로 낮춥니다.",
 "Pass depth is too deep for this bit in {cls}.": "{cls}에서 이 비트로는 절삭 깊이가 너무 깊습니다.",
 "Deep pass: keep the feed modest.": "깊은 절삭: 이송을 적당히 유지하세요.",
 "Plunge is fast; straight bits plunge poorly.": "플런지가 빠릅니다. 일자 비트는 플런지에 약합니다.",

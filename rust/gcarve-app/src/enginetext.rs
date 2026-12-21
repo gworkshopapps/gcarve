@@ -17,6 +17,7 @@ pub const ENGINE_TEXT: &[&str] = &[ // i18n
     "OK for roughing with a sharp bit.",
     "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.",
     "Pass is {x}× the bit: range lowered to {pct}%.",
+    "The range is lowered to {pct}% for a machine of this class.",
     "Pass depth is too deep for this bit in {cls}.",
     "Deep pass: keep the feed modest.",
     "Plunge is fast; straight bits plunge poorly.",

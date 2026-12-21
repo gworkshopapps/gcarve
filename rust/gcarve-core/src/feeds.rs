@@ -199,7 +199,10 @@ pub fn depth_factor(diameter: f64, stepdown: f64) -> f64 {
 pub fn assess_feeds_range(t: &Cutter, cr: ChipRange, material: &str, feed_xy: f64, feed_z: f64, rpm: i32, stepdown: f64) -> FeedAssessment {
     let c = classify_material(material);
     let k = if t.vbit { 1.0 } else { depth_factor(t.diameter, stepdown) };
-    let cr = ChipRange { lo: cr.lo * k, hi: cr.hi * k };
+    // many makers print one number, not a range: 20% either side of it is fine (as wide as our own 1/8 in rows), or
+    // the meter has no sweet spot at all and even the suggested feed misses it (inbox #426)
+    let spread = if cr.hi > cr.lo { 0.0 } else { 0.2 };
+    let cr = ChipRange { lo: cr.lo * k * (1.0 - spread), hi: cr.hi * k * (1.0 + spread) };
     let flutes = t.flutes.max(1);
     let chip = if rpm > 0 { feed_xy / f64::from(rpm * flutes) } else { 0.0 };
     // map chip load onto the meter: lo -> 0.3, hi -> 0.7 (log-ish beyond)
@@ -213,16 +216,17 @@ pub fn assess_feeds_range(t: &Cutter, cr: ChipRange, material: &str, feed_xy: f6
     }
     let cls = material_class_name(c);
     let (lo, hi) = (cr.lo, cr.hi);
+    let p = if lo < 0.01 { 4 } else { 3 }; // small bits: 0.0006–0.0008 read "0.001–0.001" with three decimals
     let (mut level, mut message) = if chip < lo * 0.5 {
-        (2, format!("Rubbing: {chip:.4} in/tooth is far below {lo:.3}–{hi:.3} for {cls}. Burn marks and a dull bit. Raise feed or lower RPM."))
+        (2, format!("Rubbing: {chip:.4} in/tooth is far below {lo:.p$}–{hi:.p$} for {cls}. Burn marks and a dull bit. Raise feed or lower RPM."))
     } else if chip < lo {
-        (1, format!("A bit slow: {chip:.4} in/tooth, {cls} likes {lo:.3}–{hi:.3}. Fine, but may burn in hardwood."))
+        (1, format!("A bit slow: {chip:.4} in/tooth, {cls} likes {lo:.p$}–{hi:.p$}. Fine, but may burn in hardwood."))
     } else if chip > hi * 1.6 {
-        (2, format!("Overloaded: {chip:.4} in/tooth vs {lo:.3}–{hi:.3} for {cls}. Deflection, tear-out, snapped bit. Slow down or raise RPM."))
+        (2, format!("Overloaded: {chip:.4} in/tooth vs {lo:.p$}–{hi:.p$} for {cls}. Deflection, tear-out, snapped bit. Slow down or raise RPM."))
     } else if chip > hi {
-        (1, format!("Aggressive: {chip:.4} in/tooth, above {hi:.3} for {cls}. OK for roughing with a sharp bit."))
+        (1, format!("Aggressive: {chip:.4} in/tooth, above {hi:.p$} for {cls}. OK for roughing with a sharp bit."))
     } else {
-        (0, format!("Good: {chip:.4} in/tooth is in the {lo:.3}–{hi:.3} range for {cls}."))
+        (0, format!("Good: {chip:.4} in/tooth is in the {lo:.p$}–{hi:.p$} range for {cls}."))
     };
     let max_step = match c {
         MaterialClass::Aluminum => t.diameter * 0.3,

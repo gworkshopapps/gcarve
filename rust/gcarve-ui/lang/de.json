@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "Für das Schruppen mit scharfem Fräser in Ordnung.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "Gut: {chip} in/Zahn liegt im Bereich {lo}–{hi} für {cls}.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "Zustellung ist {x}× der Fräser: Bereich auf {pct}% gesenkt.",
+"The range is lowered to {pct}% for a machine of this class.": "Der Bereich ist für eine Maschine dieser Klasse auf {pct}% gesenkt.",
 "Pass depth is too deep for this bit in {cls}.": "Die Zustellung ist für diesen Fräser in {cls} zu tief.",
 "Deep pass: keep the feed modest.": "Tiefe Zustellung: Vorschub maßvoll halten.",
 "Plunge is fast; straight bits plunge poorly.": "Eintauchen ist schnell; gerade Fräser tauchen schlecht ein.",

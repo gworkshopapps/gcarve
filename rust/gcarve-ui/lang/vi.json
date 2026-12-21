@@ -1834,6 +1834,7 @@
 "OK for roughing with a sharp bit.": "Dùng được để phá thô với mũi dao sắc.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "Tốt: {chip} in/răng nằm trong khoảng {lo}–{hi} của {cls}.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "Lượt cắt bằng {x}× mũi dao: khoảng giá trị đã hạ xuống {pct}%.",
+"The range is lowered to {pct}% for a machine of this class.": "Khoảng này được giảm xuống {pct}% cho máy thuộc loại này.",
 "Pass depth is too deep for this bit in {cls}.": "Chiều sâu mỗi lượt quá sâu cho mũi dao này ở {cls}.",
 "Deep pass: keep the feed modest.": "Lượt cắt sâu: giữ tốc độ tiến dao vừa phải.",
 "Plunge is fast; straight bits plunge poorly.": "Xuống dao nhanh; mũi dao thẳng xuống dao kém.",

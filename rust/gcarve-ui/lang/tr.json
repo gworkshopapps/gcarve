@@ -2554,6 +2554,7 @@
 "OK for roughing with a sharp bit.": "Keskin bir uçla kaba işlemede sorun yok.",
 "Good: {chip} in/tooth is in the {lo}–{hi} range for {cls}.": "İyi: {chip} in/diş, {cls} için {lo}–{hi} aralığında.",
 "Pass is {x}× the bit: range lowered to {pct}%.": "Paso ucun {x}× katı: aralık %{pct} seviyesine düşürüldü.",
+"The range is lowered to {pct}% for a machine of this class.": "Aralık, bu sınıftaki bir makine için %{pct} değerine düşürüldü.",
 "Pass depth is too deep for this bit in {cls}.": "Paso derinliği bu uç için fazla derin (malzeme: {cls}).",
 "Deep pass: keep the feed modest.": "Derin paso: ilerlemeyi ölçülü tutun.",
 "Plunge is fast; straight bits plunge poorly.": "Dalma hızlı; düz uçlar iyi dalmaz.",
