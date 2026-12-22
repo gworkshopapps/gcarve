@@ -2,6 +2,41 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.79 (2026-12-22)
+
+Please update if you run a machine with GCarve Control or export files with several bits. These fixes come from a review of the code. They were tested with the built-in simulator and automatic tests, not on a real machine, so watch the first run closely.
+
+Machine safety
+- After a tool change, Continue lifts the bit first, goes back over the spot where the program stopped, then carries on with the program's units and feed. Before, the bit could move sideways at the height where you touched it off.
+- Start refuses a file that would cut with the spindle stopped after a tool change.
+- Machines without homing, or unlocked without homing: Park, Go to X0 Y0 and Resume no longer use machine positions that mean nothing there.
+- If the controller restarts or may have lost its position, GCarve Control asks you to set zero again before the next Start.
+- The window can't be closed while a job runs, and quitting stops the machine first. Before, the spindle could stay on in the wood.
+- Pressing Disconnect right after Stop still sends the stop.
+- Esc stops the machine while you type in the command box too.
+- Follow the surface: files in millimetres keep their units, and the first move no longer goes sideways at Z0. Probing that lost its connection does not go on by itself.
+- Plasma: the torch lifts before the first sideways move.
+- Names with brackets in them, such as "Cut out (skin)", no longer break the comments in the G-code, which some controllers refuse.
+
+Your work
+- Restoring after a crash opens its own tab. Before, the next Save could write over another project.
+- Cancelling Save As no longer closes the tab later without asking, and changes made while the save window was open still count as unsaved.
+- Two cloud saves at the same time no longer mix up their projects. A cloud save that is refused says why.
+- Saving keeps the old file until the new one is complete, so a full disk no longer costs you both.
+- Save As no longer offers to write over a VCarve .crv file.
+- Quitting at "Restore unsaved work?" keeps the saved copy.
+- Very large projects open again after saving.
+- The browser warns about unsaved work in every language.
+
+Fixed
+- Windows: starting GCarve twice quickly no longer switches the PC to slow drawing for good.
+- The AI Assistants switch can be turned off and on again without "port busy".
+- CSV cut lists are nested in every language.
+- GCarve Control's Stop and Resume buttons and the new messages are in all 12 other languages.
+
+Changed
+- The update window opens by itself only for urgent updates like this one. The Update button in the top bar still shows for every update.
+
 ## 0.1.78 (2026-12-21)
 
 Safety

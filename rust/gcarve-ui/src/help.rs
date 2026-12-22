@@ -13,6 +13,8 @@ static INFO: OnceLock<(&'static str, &'static str)> = OnceLock::new();
 /// (tag without "v", release page) of the newest release; None until the answer lands
 static NEWEST: Mutex<Option<(String, String)>> = Mutex::new(None);
 static FAILED: Mutex<bool> = Mutex::new(false);
+/// the version the newest release calls urgent (see `urgent_since`)
+static URGENT: Mutex<Option<String>> = Mutex::new(None);
 /// direct download link of the newest release's file for this computer (see `asset_suffix`)
 static ASSET: Mutex<Option<String>> = Mutex::new(None);
 /// where "Install update" sends people when the download or opening fails (`set_download_page`; default the release page)
@@ -143,6 +145,23 @@ pub fn available() -> Option<(String, String)> {
     NEWEST.lock().ok()?.clone().filter(|(v, _)| parse(v) > parse(version()))
 }
 
+/// The version in a release text's `<!-- urgent-since: 0.4.40 -->` line (app standard §5). A line that can't be read = none.
+fn urgent_since(body: &str) -> Option<&str> {
+    let v = body.split_once("<!-- urgent-since:")?.1.split_once("-->")?.0.trim();
+    (v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok())).then_some(v)
+}
+
+/// This program is older than the newest release's urgent version: the update box opens by itself.
+fn urgent(running: &str, since: Option<&str>) -> bool {
+    since.is_some_and(|v| parse(running) < parse(v))
+}
+
+/// The available update is urgent for this program (false until the release check has answered): for apps with update
+/// boxes of their own, which open by themselves only then.
+pub fn is_urgent() -> bool {
+    urgent(version(), URGENT.lock().ok().and_then(|u| u.clone()).as_deref())
+}
+
 /// The mode bar's "Update <App>" button, the same in every app (GWorkshop app standard, top bar): drawn only on the
 /// desktop while a newer release is out. True when pressed: the caller opens the update box (`Help::open_update`).
 pub fn bar_button(ui: &mut egui::Ui) -> bool {
@@ -170,6 +189,8 @@ pub fn check(ctx: &egui::Context) {
             let j = r.ok().filter(|r| r.ok).and_then(|r| serde_json::from_slice::<serde_json::Value>(&r.bytes).ok());
             let tag = j.as_ref().and_then(|j| j["tag_name"].as_str()).filter(|t| t.len() <= 20);
             if let (Some(t), Some(u)) = (tag, j.as_ref().and_then(|j| j["html_url"].as_str()).filter(|u| u.starts_with("https://github.com/"))) {
+                // before NEWEST: the next frame may already look at both
+                *URGENT.lock().unwrap() = j.as_ref().and_then(|j| j["body"].as_str()).and_then(urgent_since).map(str::to_string);
                 *NEWEST.lock().unwrap() = Some((t.trim_start_matches('v').to_string(), u.to_string()));
                 *ASSET.lock().unwrap() = j.as_ref().and_then(|j| pick_asset(j, asset_suffix()));
                 *SUMS.lock().unwrap() = j.as_ref().and_then(|j| pick_asset(j, "SHA256SUMS.txt"));
@@ -182,6 +203,12 @@ pub fn check(ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     let _ = ctx;
 }
+
+/// The new version's files are being put in place: a quit now would leave half a program (the app waits)
+pub fn installing() -> bool {
+    INSTALLING.load(std::sync::atomic::Ordering::Relaxed)
+}
+static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Download the newest file for this computer into Downloads and open it (macOS mounts the .dmg, Windows shows the
 /// zip, Linux the folder). Any failure → `Upd::Failed`, and the dialog opens the download page instead.
@@ -202,17 +229,25 @@ fn update_now(ctx: &egui::Context) {
         let name = url.rsplit('/').next().unwrap_or("update").to_string();
         let res = r.map_err(|e| e.to_string()).and_then(|r| if r.ok && r.bytes.len() > 1_000_000 { Ok(r.bytes) } else { Err(format!("download failed ({})", r.status)) }).and_then(|bytes| {
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
-            let dir = home.map(|h| h.join(crate::i18n::t("Downloads"))).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+            let dir = home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
             let path = dir.join(&name);
             std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
             if SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
                 // checked against the release's checksums, then put in place of this program; any failure = the old way
                 let sums = SUMS.lock().ok().and_then(|s| s.clone());
-                match selfupdate::checked(&bytes, &name, sums.as_deref()).and_then(|()| selfupdate::install(&path, &bytes)) {
+                INSTALLING.store(true, std::sync::atomic::Ordering::Relaxed);
+                let done = selfupdate::checked(&bytes, &name, sums.as_deref()).and_then(|()| selfupdate::install(&path, &bytes));
+                INSTALLING.store(false, std::sync::atomic::Ordering::Relaxed);
+                match done {
                     Ok(start) => {
                         *RELAUNCH.lock().unwrap() = Some(start);
                         RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
                         return Ok(String::new());
+                    }
+                    // not the file we released: never opened with "install this" beside it
+                    Err(e) if e == selfupdate::WRONG_SUM || e == selfupdate::WRONG_TEAM => {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(e);
                     }
                     Err(e) => eprintln!("self-update: {e}"),
                 }
@@ -354,7 +389,9 @@ impl Help {
         if !self.told && !quiet {
             if let Some((v, _)) = available() {
                 self.told = true;
-                self.update_open = !crate::store::frozen(); // the update box opens by itself, once per start (owner 2026-12-16); not in the UI tests, which share one process
+                // the box opens by itself only for an urgent update, once per start (owner 2026-12-22); the bar button always
+                // shows. Not in the UI tests, which share one process. |=: a box the user opened stays open
+                self.update_open |= !crate::store::frozen() && is_urgent();
                 return Some(format!("{} {v} is available: Help › Check for Updates", crate::store::app()));
             }
         }
@@ -537,6 +574,20 @@ impl Help {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_urgent_update_opens_its_box() {
+        use super::{urgent, urgent_since};
+        let since = urgent_since("Safety\r\n- a fix\r\n\r\n<!-- urgent-since: 0.1.79 -->\r\n");
+        assert_eq!(since, Some("0.1.79"));
+        assert!(urgent("0.1.78", since) && urgent("0.1.9", since), "older");
+        assert!(!urgent("0.1.79", since), "equal");
+        assert!(!urgent("0.1.80", since) && !urgent("0.2.0", since), "newer");
+        assert!(!urgent("0.1.1", urgent_since("Just new features")), "no line");
+        for bad in ["<!-- urgent-since: -->", "<!-- urgent-since: soon -->", "<!-- urgent-since: 0.1.x -->", "<!-- urgent-since: 0.1 -->", "<!-- urgent-since: 0.1.99999999999 -->", "<!-- urgent-since: 0.1.79"] {
+            assert_eq!(urgent_since(bad), None, "{bad}");
+        }
+    }
+
     /// A repository moved on GitHub answers its old addresses with a 301, then GitHub's usual 302 to the file. The
     /// two requests of the updater (the release check and the download, both `ehttp` gets with our User-Agent, as
     /// in `check` and `update_now`) must still get the JSON and the file, and what they read from the answer must
@@ -610,6 +661,9 @@ mod tests {
 mod selfupdate {
     use std::path::{Path, PathBuf};
 
+    pub const WRONG_SUM: &str = "the download doesn't match its checksum";
+    pub const WRONG_TEAM: &str = "the update is signed by someone else";
+
     /// The download matches its line in the release's SHA256SUMS.txt. No checksum file: fine on a Mac (the app's
     /// signature is checked instead), refused elsewhere.
     pub fn checked(bytes: &[u8], name: &str, sums_url: Option<&str>) -> Result<(), String> {
@@ -626,7 +680,7 @@ mod selfupdate {
         let want = sums.lines().filter_map(|l| l.split_once(char::is_whitespace)).find(|(_, n)| n.trim().trim_start_matches('*') == name).map(|(h, _)| h.trim().to_lowercase());
         match want {
             Some(w) if w == have => Ok(()),
-            Some(_) => Err("the download doesn't match its checksum".into()),
+            Some(_) => Err(WRONG_SUM.into()),
             None => Err("no checksum for this file".into()),
         }
     }
@@ -655,7 +709,7 @@ mod selfupdate {
             }
             run("codesign", &["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), new.as_os_str()])?;
             if team(&new).as_deref() != Some(mine.as_str()) {
-                return Err("the update is signed by someone else".into());
+                return Err(WRONG_TEAM.into());
             }
             let (stage, old) = (bundle.with_extension("app.update-new"), bundle.with_extension("app.update-old"));
             let _ = std::fs::remove_dir_all(&stage);
@@ -729,6 +783,9 @@ mod selfupdate {
             }
             return Err(e);
         }
+        // tidy() may only remove what was set aside here: people keep .old files of their own
+        let names: Vec<String> = done.iter().filter_map(|d| d.1.as_ref()).map(|p| p.display().to_string()).collect();
+        crate::store::save("update-old", &names.join("\n"));
         if !cfg!(windows) {
             for a in done.iter().filter_map(|d| d.1.as_ref()) {
                 let _ = std::fs::remove_file(a);
@@ -739,14 +796,11 @@ mod selfupdate {
 
     /// The `.old` files an update left beside the program (Windows keeps them while the old program runs).
     pub fn tidy() {
-        let Some(dir) = crate::softgl::installed().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
-        for d in [dir.clone(), dir.join("software")] {
-            for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = f.path();
-                if p.extension().is_some_and(|e| e == "old") && p.with_extension("").exists() {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
+        let Some(exe) = crate::softgl::installed() else { return };
+        let mut left = vec![PathBuf::from(format!("{}.old", exe.display()))]; // the installer leaves this one
+        left.extend(crate::store::load("update-old").unwrap_or_default().lines().map(PathBuf::from));
+        for p in left.iter().filter(|p| p.extension().is_some_and(|e| e == "old") && p.with_extension("").exists()) {
+            let _ = std::fs::remove_file(p);
         }
     }
 

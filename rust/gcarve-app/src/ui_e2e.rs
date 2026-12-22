@@ -1675,3 +1675,45 @@ fn sending_an_unsafe_job_to_control_asks_first() {
         assert_eq!(button(&h, "Export anyway").is_some(), how == "Enter", "after {how}");
     }
 }
+
+/// Code review 2026-12-21: a save, a restore or a cancelled dialog only ever touches the drawing it was about.
+#[test]
+fn saves_and_restores_never_cross_drawings() {
+    let mut h = harness(true);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    // tab A is closed with Save, the dialog is cancelled; saving tab B later must not close A
+    app.test_file("A", None);
+    let a = app.test_ids();
+    app.test_new_tab();
+    app.test_file("B", None);
+    let b = app.test_ids();
+    app.test_tab(0);
+    app.test_close_then_save_as(&ctx, &[(a.0, a.1, None), (b.0, b.1, Some("/x/B.tlp"))]);
+    assert_eq!(app.test_tab(0), 2, "A is still open");
+    assert!(app.test_ids().5 && app.test_ids().3.is_none(), "and still unsaved");
+    // edited while the dialog was open: stays unsaved, and the tab stays
+    app.test_close_then_save_as(&ctx, &[(a.0, a.1.wrapping_sub(1), Some("/x/A.tlp"))]);
+    assert_eq!(app.test_tab(0), 2);
+    assert!(app.test_ids().5 && app.test_ids().3.is_some());
+    // two cloud saves, answered the other way round
+    app.test_cloud_sent("", "A");
+    app.test_tab(1);
+    app.test_cloud_sent("", "B");
+    app.test_cloud_landed("id-b", "B");
+    app.test_cloud_landed("id-a", "A");
+    app.test_cloud_landed("id-x", "stray");
+    assert_eq!(app.test_ids().4, "id-b");
+    app.test_tab(0);
+    assert_eq!((app.test_ids().4.as_str(), app.test_ids().2.as_str()), ("id-a", "A"));
+    // a restored crash copy beside an opened file: a drawing of its own, without that file
+    app.test_file("Sign", Some("/x/Sign.tlp"));
+    app.test_recovery("Door");
+    h.run_steps(3);
+    h.get_by_label("Restore").click();
+    h.run_steps(4);
+    let r = h.state_mut().test_ids();
+    assert!(r.2 == "Door" && r.3.is_none() && r.4.is_empty() && r.5, "{r:?}");
+    h.state_mut().test_tab(0);
+    assert_eq!(h.state_mut().test_ids().2, "Sign");
+}

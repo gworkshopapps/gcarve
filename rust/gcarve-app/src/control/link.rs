@@ -37,6 +37,12 @@ struct Leveling {
 struct Ctl {
     /// homing is on ($22), or a homing run was seen: only then do machine coordinates mean anything
     homing: bool,
+    /// the position is not to be trusted: the controller started, or lost steps, and was unlocked instead of homed
+    unhomed: bool,
+    /// a homing run was sent: it ended well once the machine reads Idle twice after the last answer
+    homing_run: bool,
+    /// a reset of ours is on its way: the banner after it is not a restart
+    reset_sent: bool,
     /// $27, inches: how far home sits from the switches (machine 0 is ON the switch on stock grbl)
     pulloff: f64,
     /// an axis has reported a negative machine position: its travel runs -travel..0 (stock grbl)
@@ -257,7 +263,7 @@ impl Link {
                     self.transport = Some(Transport::Serial(p, name));
                     self.last_tick = None;
                     self.add_log(crate::i18n::tf("Connected to {port} at {baud}", &[("port", &port), ("baud", &baud)]));
-                    self.write(&[grbl::RESET]); // fresh controller state, prints the Grbl banner
+                    self.reset(); // fresh controller state, prints the Grbl banner
                 }
                 Err(e) => {
                     self.last_error = crate::i18n::tf("Serial: {e}", &[("e", &e)]);
@@ -281,6 +287,18 @@ impl Link {
     }
 
     pub fn disconnect(&mut self) {
+        // Stop pressed a moment ago, or a rejected line: the machine is held and its spindle still turns. The reset
+        // that ends it has to go out before the line is cut.
+        if self.c.stop_at.take().is_some() | std::mem::take(&mut self.stopped_on_error) {
+            self.reset();
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(Transport::Tcp { stream: Some(s), outbox, .. }) = &mut self.transport {
+                use std::io::Write;
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+                let _ = s.write_all(outbox);
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         if matches!(self.transport, Some(Transport::WebSerial(_))) {
             super::webserial::close();
@@ -288,6 +306,7 @@ impl Link {
         self.transport = None;
         self.probing = false;
         self.streaming = false;
+        self.leveling = None; // or it went on by itself after the next Connect
         self.streamer.stop();
         self.zeroed = [false; 3];
         self.travel_from_controller = false;
@@ -331,6 +350,10 @@ impl Link {
             }
             None => {}
         }
+    }
+    fn reset(&mut self) {
+        self.c.reset_sent = true;
+        self.write(&[grbl::RESET]);
     }
     /// The operator's own lines (jog, probe, zero, MDI…): booked with the streamer so their replies are never taken
     /// for the program's (a stray "ok" made it send past the controller's buffer and end jobs a line early).
@@ -452,7 +475,7 @@ impl Link {
         if opened {
             let t = self.transport();
             self.add_log(crate::i18n::tf("Connected to {peer}", &[("peer", &t)]));
-            self.write(&[grbl::RESET]); // fresh controller state, prints the Grbl banner (then $$ for the travel)
+            self.reset(); // fresh controller state, prints the Grbl banner (then $$ for the travel)
         }
         self.incoming(&incoming);
         #[cfg(target_arch = "wasm32")]
@@ -466,7 +489,7 @@ impl Link {
         if self.c.stop_at.is_some_and(|t| now >= t || self.st.state == "Hold:0" || self.idle() || self.alarm()) {
             // Stop, second half: standing still now, so the reset loses no steps
             self.c.stop_at = None;
-            self.write(&[grbl::RESET]);
+            self.reset();
         }
         if now - self.last_poll >= 0.1 {
             self.last_poll = now;
@@ -494,13 +517,17 @@ impl Link {
     fn handle_line(&mut self, l: &str) {
         let unit = self.unit();
         if grbl::parse_status(l, &mut self.st, unit) {
+            self.c.homing |= self.st.state.starts_with("Home");
             self.c.fresh += 1;
             let m = self.st.mpos;
             for (i, v) in [m.x, m.y, m.z].into_iter().enumerate() {
                 self.c.neg[i] |= v < -1e-3;
             }
             self.c.pos_y |= m.y > 1e-3;
-            self.c.homing |= self.st.state.starts_with("Home");
+            self.c.homing_run |= self.st.state.starts_with("Home");
+            if self.c.homing_run && self.settled() {
+                (self.c.homing_run, self.c.unhomed) = (false, false); // (a failed run ends in Alarm)
+            }
             self.probe_step();
             self.level_step();
             return;
@@ -544,6 +571,9 @@ impl Link {
             let why = grbl::alarm_text(code.trim().parse().unwrap_or(0));
             self.c.last_alarm = code.trim().parse().unwrap_or(0);
             self.c.stop_at = None; // the controller stopped by itself
+            if !matches!(self.c.last_alarm, 2 | 4 | 5) {
+                self.position_lost(); // a soft limit or a probe that missed stops cleanly; anything else loses steps
+            }
             self.last_error = format!("ALARM {code}{}", if why.is_empty() { i18n::t(": home or unlock before continuing").to_string() } else { format!(": {why}") });
             if self.streaming {
                 self.streaming = false;
@@ -572,6 +602,9 @@ impl Link {
         }
         if l.starts_with("Grbl") {
             // banner = the controller reset: nothing of ours is queued any more
+            if !std::mem::take(&mut self.c.reset_sent) {
+                self.position_lost(); // it restarted by itself: it counts from wherever the machine stands now
+            }
             if self.streaming {
                 self.last_error = i18n::t("The controller restarted during the job (power dip or USB noise?). The job is stopped: check the machine.").into();
                 self.add_log(self.last_error.clone());
@@ -581,6 +614,9 @@ impl Link {
             self.streamer.stop();
             self.streaming = false;
             self.send("$$\n");
+        }
+        if l.contains("'$H'|'$X'") && self.c.last_alarm != 2 {
+            self.c.unhomed = true; // locked until homed: Unlock alone doesn't tell it where it is
         }
         if let Some((n, v)) = grbl::parse_setting(l) {
             match n {
@@ -639,6 +675,17 @@ impl Link {
         }
     }
 
+    /// Machine position gone. Without homing the work zeros went with it; with homing they come back once it homes.
+    fn position_lost(&mut self) {
+        (self.c.unhomed, self.c.homing_run) = (true, false);
+        if !self.c.homing {
+            self.zeroed = [false; 3];
+        }
+    }
+    /// machine coordinates mean something: homing is on, and the machine was not just unlocked instead of homed
+    fn homed(&self) -> bool {
+        self.c.homing && !self.c.unhomed
+    }
     /// inches per unit of the controller's reports
     fn unit(&self) -> f64 {
         if self.report_inches { 1.0 } else { grbl::MM }
@@ -652,10 +699,10 @@ impl Link {
     /// short of the switch. Without: machine zero is only where the power came on (maybe with the bit on the
     /// board), so stay in work coordinates and never go down.
     fn lift_line(&self) -> String {
-        if self.c.homing && !self.c.neg[2] && self.st.mpos.z > 1e-3 {
+        if self.homed() && !self.c.neg[2] && self.st.mpos.z > 1e-3 {
             // Z counts up from the bottom on this machine: its top is the travel, not 0
             format!("G20 G53 G0 Z{:.4}", (self.travel.z - 0.02).max(self.st.mpos.z))
-        } else if self.c.homing {
+        } else if self.homed() {
             format!("G20 G53 G0 Z{:.4}", -self.c.pulloff)
         } else {
             let top = if self.program.min.x < 1e299 { self.program.max.z } else { 0.0 };
@@ -680,10 +727,25 @@ impl Link {
         if !self.streaming || self.streamer.tool_wait().is_none() {
             return;
         }
-        // our own commands (probe, jog) may have switched to inches: the program's last unit word wins again
-        let upto = (self.streamer.source_line().max(1) as usize).min(self.program.lines.len());
-        let mm = self.program.lines[..upto].iter().rev().map(|l| grbl::clean_line(l)).find(|l| l.contains("G20") || l.contains("G21")).is_some_and(|l| l.contains("G21"));
-        self.send(if mm { "G21 G90\n" } else { "G20 G90\n" });
+        // The operator moved the bit: over to a plate, down onto the board. The program doesn't know: its next move may
+        // name only X and Y (at the height it left) or only Z (over the spot it left). So: up, over that spot, back to
+        // that height, then its own units, motion word and feed (ours were inches).
+        let (st, xy) = self.streamer.program_state();
+        let mut t = String::new();
+        if xy {
+            t += &format!("G20 G90 G0 Z{:.4}\nG0 X{:.4} Y{:.4}\n", self.st.wpos().z.max(st.pos.z).max(0.25), st.pos.x, st.pos.y);
+            if st.pos.z > 0.0 {
+                t += &format!("G0 Z{:.4}\n", st.pos.z);
+            }
+        } else if self.program.min.x < 1e299 {
+            t += &format!("G20 G90 G0 Z{:.4}\n", self.st.wpos().z.max(st.pos.z).max(0.25));
+        }
+        t += &format!("{} {}", if st.inches { "G20" } else { "G21" }, if st.absolute { "G90" } else { "G91" });
+        if st.feed > 0.0 {
+            t += &format!(" F{:.1}", st.feed * if st.inches { 1.0 } else { 25.4 });
+        }
+        t += if st.motion == 1 { " G1\n" } else { "\n" };
+        self.send(&t);
         self.add_log(i18n::t("Tool change done: carrying on"));
         self.tool_said.clear();
         self.streamer.next_tool();
@@ -715,6 +777,7 @@ impl Link {
     pub fn home(&mut self) {
         if self.connected() && !self.streaming {
             self.send("$H\n");
+            self.c.homing_run = true;
             self.st.state = "Home".into(); // grbl answers nothing while it homes: don't offer Zero / Start meanwhile
             self.last_error.clear();
         }
@@ -724,7 +787,7 @@ impl Link {
             if matches!(self.c.last_alarm, 1 | 2) {
                 // after a limit alarm grbl hears nothing but a reset
                 self.c.last_alarm = 0;
-                self.write(&[grbl::RESET]);
+                self.reset();
                 self.add_log(i18n::t("Controller reset after the limit alarm. If it still shows Alarm, press Unlock again, then home."));
                 self.last_error.clear();
                 return;
@@ -890,7 +953,7 @@ impl Link {
         if !self.ready() {
             return;
         }
-        if !self.c.homing {
+        if !self.homed() {
             self.last_error = i18n::t("Park needs homing: without it the machine doesn't know where its corners are").into();
             return;
         }
@@ -931,6 +994,9 @@ impl Link {
         if let Some(n) = bad_arc(&self.program.motions) {
             self.c.notes.0.push(crate::i18n::tf("Line {n}: this arc doesn't close. Its end is not the same distance from the center as its start, and a GRBL controller stops there (error 33). Export it again, or with arcs switched off in the post.", &[("n", &n)]));
         }
+        if let Some(n) = stopped_spindle_cut(&self.program) {
+            self.c.notes.0.push(crate::i18n::tf("Line {n} cuts with the spindle off: GCarve Control stops it at a tool change (M6), and the file doesn't start it again on a line after that (M3).", &[("n", &n)]));
+        }
         self.height_map = None; // probed for the last program's cuts
         self.stopped_line = None;
         self.streamer.load::<&str>(&[]);
@@ -968,7 +1034,9 @@ impl Link {
         errors.extend(self.c.notes.0.iter().cloned());
         warnings.extend(self.c.notes.1.iter().cloned());
         let has = p.min.x < 1e299;
-        if has && conn && !self.c.homing {
+        if has && conn && self.c.homing && self.c.unhomed {
+            warnings.push(i18n::t("The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.").into());
+        } else if has && conn && !self.c.homing {
             warnings.push(i18n::t("Homing is off, so the machine doesn't know where its travel ends: make sure the job fits from this work zero.").into());
         } else if has && conn {
             // the whole program must fit the machine travel from the current work zero
@@ -1066,6 +1134,29 @@ impl Link {
             self.add_log(i18n::t("Resume"));
         }
     }
+    /// The program is going away (window closed, quit): a running job is stopped the same way, or the controller cuts
+    /// what it has and then stands in the wood with the spindle turning.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shut_down(&mut self, now: impl Fn() -> f64) {
+        if !self.connected() || !(self.streaming || self.hold()) {
+            return;
+        }
+        self.c.now = now();
+        self.stop();
+        let end = now() + 2.0;
+        while now() < end {
+            self.update(now());
+            if self.c.stop_at.is_none() && self.outbox_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50)); // the last byte leaves the port
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn outbox_empty(&self) -> bool {
+        !matches!(&self.transport, Some(Transport::Tcp { outbox, .. }) if !outbox.is_empty())
+    }
     /// feed hold + soft reset: motion and spindle stop, queue cleared
     pub fn stop(&mut self) {
         if !self.connected() {
@@ -1075,7 +1166,7 @@ impl Link {
         // zero with them (ALARM:3). Nothing moving = reset at once.
         self.write(&[grbl::HOLD]);
         if self.idle() || self.alarm() || self.st.state == "Hold:0" {
-            self.write(&[grbl::RESET]);
+            self.reset();
         } else {
             self.c.stop_at = Some(self.c.now + 1.5);
         }
@@ -1124,6 +1215,7 @@ impl Link {
             return;
         }
         self.add_log(format!("> {l}"));
+        self.c.homing_run |= l.to_ascii_uppercase().starts_with("$H");
         self.send(&format!("{l}\n"));
     }
     /// the simulator, for tests and the screenshot demo
@@ -1167,6 +1259,26 @@ fn file_notes(lines: &[String]) -> (Vec<String>, Vec<String>) {
         warnings.push(i18n::t("The file switches mist on (M7): many GRBL boards refuse that and the job would stop there.").into());
     }
     (errors, warnings)
+}
+
+/// The line of the first cut below Z0 after a tool change with no M3 / M4 on a line in between. Control sends M5 at the
+/// change and leaves the whole M6 line out, an M3 on it included.
+fn stopped_spindle_cut(p: &GProgram) -> Option<i32> {
+    let (mut off, mut k) = (false, 0);
+    for (i, l) in p.lines.iter().enumerate() {
+        if grbl::is_tool_change(&grbl::clean_line(l)) {
+            off = true;
+        } else if off {
+            off = !gcarve_core::heightmap::words(l).iter().any(|(c, v)| *c == 'M' && matches!(v.parse::<f64>(), Ok(n) if n == 3.0 || n == 4.0));
+        }
+        while let Some(m) = p.motions.get(k).filter(|m| m.line <= i as i32 + 1) {
+            if off && m.kind != MoveType::Rapid && !m.machine_coords && m.from.z.min(m.to.z) < 0.0 {
+                return Some(m.line);
+            }
+            k += 1;
+        }
+    }
+    None
 }
 
 /// The line of the first arc a GRBL controller would refuse as "invalid target" (error:33): the end's
@@ -1307,6 +1419,164 @@ mod tests {
         assert!(l.log.iter().any(|s| s.starts_with("Program finished")), "{}", l.log.join("\n"));
         assert!((l.st.wpos().x - 40.0 / 25.4).abs() < 1e-3, "x {}\n{}", l.st.wpos().x, l.log.join("\n"));
         assert_eq!(l.log.iter().filter(|s| s.starts_with("Tool change: put in")).count(), 1, "announced once");
+    }
+
+    /// The new bit was touched off by hand: it stands on the board at Z0. Continue has to lift before anything goes
+    /// sideways (the lift the program made before the change was for the old bit and place), and come back over the
+    /// spot the program left.
+    #[test]
+    fn after_a_tool_change_the_bit_lifts_before_it_goes_sideways() {
+        let mut l = Link::default();
+        let mut t = 0.0;
+        // the second bit's first move names only X and Y, as GCarve's own files do
+        let prog = "G90 G21\nM3 S18000\nG0 Z5\nG0 X10 Y10\nG1 Z-2 F500\nG1 X50 F1000\nG0 Z20\nM5\nG0 Z20\nT2 M6\nM3 S16000\nG0 X80 Y40\nG0 Z5\nG1 Z-1 F300\nG1 X90 F800\nG0 Z20\nM5\nM30\n";
+        assert!(l.load_program("two-bits.nc", prog));
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(10.0, 10.0, -3.0, 3000.0);
+        settle(&mut l, &mut t);
+        l.zero_axes("XYZ");
+        settle(&mut l, &mut t);
+        assert!(l.start(1), "{}", l.last_error);
+        run(&mut l, &mut t, |l| l.tool_wait().is_some());
+        settle(&mut l, &mut t);
+        l.jog(-1.0, -0.5, -1.2, 3000.0); // over to a flat spot, down onto the board
+        settle(&mut l, &mut t);
+        l.zero_axes("Z");
+        settle(&mut l, &mut t);
+        assert!(l.st.wpos().z.abs() < 1e-3);
+        let mut last = l.st.wpos();
+        l.continue_after_tool();
+        for _ in 0..100_000 {
+            t += 0.01;
+            l.update(t);
+            let w = l.st.wpos();
+            let sideways = (w.x - last.x).hypot(w.y - last.y) > 1e-3;
+            let cutting = w.x > 79.9 / 25.4;
+            assert!(!sideways || cutting || w.z.min(last.z) > 0.1, "dragged over the board at Z {} from {last:?} to {w:?}", w.z);
+            last = w;
+            if !l.streaming {
+                break;
+            }
+        }
+        assert!(l.last_error.is_empty() && !l.streaming, "{}", l.last_error);
+    }
+
+    /// Control stops the spindle at every tool change and drops the whole M6 line: a file that doesn't start it again
+    /// on a later line would cut with a standing bit.
+    #[test]
+    fn a_file_that_leaves_the_spindle_off_after_a_tool_change_does_not_start() {
+        for (change, bad) in [("T2 M6\n", true), ("T2 M6 M3 S9000\n", true), ("T2 M6\nM3 S9000\n", false)] {
+            let mut l = Link::default();
+            l.load_program("a.nc", &format!("G20 G90\nM3 S9000\nG0 Z1\nG0 X0 Y0\nG1 Z-0.1 F20\nG0 Z1\n{change}G0 X1 Y1\nG1 Z-0.1 F20\nG0 Z1\nM5\n"));
+            assert_eq!(l.start_check().0.iter().any(|e| e.contains("tool change")), bad, "{change:?}: {:?}", l.start_check().0);
+        }
+    }
+
+    /// $22=1 only says the machine CAN home. Unlocked instead of homed, machine zero is where the power came on.
+    #[test]
+    fn unlocked_without_homing_machine_coordinates_are_not_used() {
+        let mut l = Link { transport: Some(Transport::Sim(Box::default())), ..Link::default() };
+        l.travel = Vec3 { x: 15.8, y: 15.8, z: 3.7 };
+        for s in ["Grbl 1.1h ['$' for help]", "[MSG:'$H'|'$X' to unlock]", "$22=1", "$27=1.000", "<Alarm|MPos:0.000,0.000,0.000|WCO:0.000,0.000,0.000>"] {
+            l.handle_line(s);
+        }
+        l.unlock();
+        l.handle_line("ok");
+        l.handle_line("<Idle|MPos:0.000,0.000,50.800|WCO:0.000,0.000,0.000>"); // jogged 2 in up
+        assert_eq!(l.lift_line(), "G20 G90 G0 Z2.0000", "not machine Z: that is an unknown place");
+        l.park();
+        assert!(l.last_error.contains("homing"), "{}", l.last_error);
+        l.load_program("a.nc", "G20\nM3 S9000\nG1 X1 Z-0.1 F10\nM5\n");
+        let (e, w) = l.start_check();
+        assert!(w.iter().any(|w| w.contains("home")), "{e:?} {w:?}");
+        // homed: machine coordinates count again; a soft limit alarm keeps the position, a hard limit loses it
+        l.home();
+        l.handle_line("<Idle|MPos:0.000,0.000,50.800>"); // asked for before $H went out
+        assert!(!l.lift_line().contains("G53"));
+        l.handle_line("ok");
+        for _ in 0..2 {
+            l.handle_line("<Idle|MPos:-1.000,-1.000,-1.000>");
+        }
+        assert!(l.lift_line().contains("G53"), "{}", l.lift_line());
+        for (alarm, known) in [("ALARM:2", true), ("ALARM:1", false)] {
+            l.handle_line(alarm);
+            l.handle_line("[MSG:'$H'|'$X' to unlock]");
+            assert_eq!(l.lift_line().contains("G53"), known, "{alarm}");
+        }
+    }
+
+    /// A machine without homing that restarts (power dip) counts from where it stands: the zeros set before are gone.
+    #[test]
+    fn a_restarted_controller_forgets_that_the_zero_was_set() {
+        let mut l = Link { transport: Some(Transport::Sim(Box::default())), zeroed: [true; 3], ..Link::default() };
+        l.handle_line("Grbl 1.1h ['$' for help]");
+        assert!(!l.work_zero_set());
+        // our own reset (Stop, standing still) keeps the position and the zero
+        l.zeroed = [true; 3];
+        l.st.state = "Idle".into();
+        l.stop();
+        l.handle_line("Grbl 1.1h ['$' for help]");
+        assert!(l.work_zero_set());
+    }
+
+    #[test]
+    fn closing_the_window_stops_the_machine_not_just_the_program() {
+        let mut l = Link::default();
+        let mut t = 0.0;
+        l.load_program("a.nc", "G20 G90\nM3 S9000\nG0 Z0.2\nG0 X0 Y0\nG1 Z-0.1 F20\nG1 X40 F20\nG0 Z0.2\nM5\n");
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(5.0, 5.0, -3.0, 3000.0);
+        settle(&mut l, &mut t);
+        l.zero_axes("XYZ");
+        settle(&mut l, &mut t);
+        assert!(l.start(1), "{}", l.last_error);
+        run(&mut l, &mut t, |l| l.st.wpos().x > 0.5);
+        assert!(l.sim().unwrap().spindle_on());
+        let clock = std::cell::Cell::new(t);
+        l.shut_down(|| {
+            clock.set(clock.get() + 0.05);
+            clock.get()
+        });
+        assert!(!l.streaming && !l.sim().unwrap().spindle_on() && l.sim().unwrap().queued() == 0);
+    }
+
+    /// Disconnect right after Stop (over the network, where bytes wait for the next round): the reset still goes out.
+    #[test]
+    fn a_disconnect_after_stop_still_sends_the_reset() {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut l = Link::default();
+        l.connect_tcp("127.0.0.1", server.local_addr().unwrap().port());
+        let (mut machine, _) = server.accept().unwrap();
+        let mut t = 0.0;
+        while !l.log.iter().any(|s| s.starts_with("Connected")) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            t += 0.01;
+            l.update(t);
+            assert!(t < 20.0);
+        }
+        l.st.state = "Run".into();
+        l.stop();
+        l.disconnect();
+        let mut got = Vec::new();
+        machine.read_to_end(&mut got).unwrap();
+        let (hold, reset) = (got.iter().position(|b| *b == grbl::HOLD), got.iter().position(|b| *b == grbl::RESET));
+        assert!(hold.is_some() && reset > hold, "{got:?}");
+    }
+
+    /// A surface probing cut off by a lost connection must not go on by itself after the next Connect.
+    #[test]
+    fn a_lost_connection_ends_the_surface_probing() {
+        let (map, pts) = gcarve_core::heightmap::HeightMap::points(0.0, 0.0, 1.0, 1.0, 2, 2);
+        let mut l = Link { transport: Some(Transport::Sim(Box::default())), leveling: Some(Leveling { map, pts, i: 0, wait: Some(1), clear: 0.2, depth: 0.5, feed: 5.0, hit: 0.0 }), ..Link::default() };
+        l.lost("unplugged");
+        assert!(l.leveling().is_none());
     }
 
     /// tests/control_smoke + the --dialog control-run flow: connect, home, jog, zero, start check, stream, hold/resume,

@@ -102,7 +102,7 @@ impl Jobs {
     }
 
     pub fn load() -> Self {
-        let root = crate::store::load("jobs-root.txt").map(|s| PathBuf::from(s.trim())).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::env::var("HOME").map(|h| PathBuf::from(h).join(i18n::t("Documents/GCarve Jobs"))).unwrap_or_else(|_| PathBuf::from(i18n::t("GCarve Jobs"))));
+        let root = crate::store::load("jobs-root.txt").map(|s| PathBuf::from(s.trim())).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map(|h| PathBuf::from(h).join(i18n::t("Documents/GCarve Jobs"))).unwrap_or_else(|_| PathBuf::from(i18n::t("GCarve Jobs"))));
         let mut j = Jobs { root, jobs: Vec::new(), status: String::new() };
         j.refresh();
         j

@@ -244,7 +244,7 @@ fn take_picked(id: &str) -> Option<[u8; 3]> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn eyedropper_available() -> bool {
-    web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &crate::i18n::t("EyeDropper").into()).unwrap_or(false))
+    web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &"EyeDropper".into()).unwrap_or(false))
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn eyedropper_available() -> bool {
@@ -257,7 +257,7 @@ fn eyedropper(ctx: &egui::Context, id: &str) {
     let (ctx, id) = (ctx.clone(), id.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         let Some(w) = web_sys::window() else { return };
-        let Ok(ctor) = js_sys::Reflect::get(&w, &crate::i18n::t("EyeDropper").into()).and_then(|c| c.dyn_into::<js_sys::Function>()) else { return };
+        let Ok(ctor) = js_sys::Reflect::get(&w, &"EyeDropper".into()).and_then(|c| c.dyn_into::<js_sys::Function>()) else { return };
         let Ok(dropper) = js_sys::Reflect::construct(&ctor, &js_sys::Array::new()) else { return };
         let Ok(open) = js_sys::Reflect::get(&dropper, &"open".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return };
         let Ok(promise) = open.call0(&dropper).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return };

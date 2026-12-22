@@ -651,17 +651,25 @@ pub struct Incoming {
 /// Dropping the receiver ends it at the next connection.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn serve(ctx: eframe::egui::Context) -> Result<std::sync::mpsc::Receiver<Incoming>, String> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT} is busy ({e}): is another GCarve open?"))?;
+    // the port is kept once it is open, also while the switch is off (nobody is let in then): opening it again said
+    // "busy" until GCarve was restarted
+    static OPEN: std::sync::Mutex<(bool, Option<std::sync::mpsc::Sender<Incoming>>)> = std::sync::Mutex::new((false, None));
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (tx, ctx) = (tx.clone(), ctx.clone());
-            // ponytail: one thread per connection, fine for a local assistant or two
-            std::thread::spawn(move || {
-                let _ = connection(stream, &tx, &ctx);
-            });
-        }
-    });
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !open.0 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT} is busy ({e}): is another GCarve open?"))?;
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let Some(tx) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).1.clone() else { continue };
+                let ctx = ctx.clone();
+                // ponytail: one thread per connection, fine for a local assistant or two
+                std::thread::spawn(move || {
+                    let _ = connection(stream, &tx, &ctx);
+                });
+            }
+        });
+    }
+    *open = (true, Some(tx));
     Ok(rx)
 }
 
@@ -814,7 +822,6 @@ impl State {
         self.err.clear();
         crate::store::save("mcp-on", if on { "1" } else { "0" });
         if !on {
-            // ponytail: the accept thread lives until the next connection finds the channel gone; restart = same port
             self.rx = None;
             return;
         }

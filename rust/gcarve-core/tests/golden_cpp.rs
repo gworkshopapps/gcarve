@@ -11,6 +11,22 @@ use std::f64::consts::PI;
 mod common;
 use common::{fixture_jobs, golden, repo};
 
+/// The C++ files with the brackets inside a comment left out, as names are written since 2026-12-21 (a bracket in a
+/// name ended its comment early: GRBL and LinuxCNC stop there).
+fn plain_comments(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|l| {
+            let t = l.trim_end();
+            let Some(p) = t.find(['(', '[']) else { return l.to_string() };
+            let (open, close) = if t[p..].starts_with('(') { ('(', ')') } else { ('[', ']') };
+            if !t.ends_with(close) {
+                return l.to_string();
+            }
+            format!("{}{open}{}{close}{}", &t[..p], t[p + 1..t.len() - 1].replace([open, close], ""), &l[t.len()..])
+        })
+        .collect()
+}
+
 fn check_outputs(id: &str, outs: &[PostOutput], index: &str, failures: &mut Vec<String>) {
     let want: Vec<(&str, &str)> = index.lines().filter_map(|ln| ln.split_once(' ').filter(|(i, _)| *i == id).map(|(_, rest)| rest.split_once(' ').unwrap())).collect();
     if want.len() != outs.len() {
@@ -18,7 +34,7 @@ fn check_outputs(id: &str, outs: &[PostOutput], index: &str, failures: &mut Vec<
         return;
     }
     for ((gold, fname), o) in want.iter().zip(outs) {
-        let g = golden(gold);
+        let g = plain_comments(&golden(gold));
         if o.filename != *fname {
             failures.push(format!("{id}: filename {:?} vs C++ {fname:?}", o.filename));
         }

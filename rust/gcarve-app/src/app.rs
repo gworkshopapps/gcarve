@@ -73,6 +73,15 @@ const EXPORT_FOLDER_KEY: &str = "export-folder";
 /// fastest simulation playback (× machine time): above it each frame only stamps more moves
 const MAX_SIM_SPEED: f64 = 200.0;
 
+/// A cloud save on its way: which document it was, and its canvas.rev when sent
+struct CloudSave {
+    /// the cloud project it goes into ("" = a new one)
+    id: String,
+    name: String,
+    doc: u64,
+    rev: u64,
+}
+
 pub struct App {
     canvas: Canvas,
     /// AI assistants over MCP (Help › AI Assistants…, mcp.rs)
@@ -152,6 +161,7 @@ pub struct App {
     shot: bool,
     // web: recovery copy (recover.rs): pending prompt, when to write the next copy (ctx time), last dirty flag sent to the page
     recover: Option<crate::recover::Recovery>,
+    no_copy_told: bool, // said once that no safety copy could be kept
     recover_at: Option<f64>,
     recover_rev: u64,
     last_dirty: bool,
@@ -163,7 +173,7 @@ pub struct App {
     jobs: crate::jobs::Jobs,
     // ---- tabs, files, window ----
     doc_id: u64,                 // id of the current document (DocState::id)
-    cloud_saving: Option<(u64, u64)>, // the cloud save in flight: (document id, its canvas.rev when sent)
+    cloud_saving: Vec<CloudSave>, // the cloud saves in flight
     next_doc_id: u64,
     tabs: Vec<Option<DocState>>, // tab order; None = the current document (in the fields above)
     cur: usize,
@@ -171,7 +181,7 @@ pub struct App {
     confirm: Option<Pending>,    // "Save changes to …?" before closing a dirty tab / quitting
     #[cfg(all(target_os = "macos", not(test)))]
     mac_menu: crate::macmenu::MacMenu, // the menus in the screen's menu bar
-    after_save: Option<Pending>, // continue once the Save As of that document lands
+    after_save: Option<(u64, Pending)>, // continue once the Save As of that document lands
     palette: Palette,
     /// web: `?open=<project id>` in the address (GSketch's Send to GCarve): opened once the session is known
     open_at_start: Option<String>,
@@ -261,7 +271,7 @@ impl App {
             project_path: None,
             #[cfg(not(target_arch = "wasm32"))]
             jobs: crate::jobs::Jobs::load(),
-            doc_id: 1, cloud_saving: None, next_doc_id: 2, tabs: vec![None], cur: 0, recent: if cfg!(target_arch = "wasm32") { Vec::new() } else { files::recent() }, confirm: None, after_save: None, palette: Palette::default(), open_at_start: None, share_start: 0, title: String::new(), about_open: false, ops_before: None, counted_toolpath: false, quitting: false, quit_frame: 0, quit_wait: None, quit_force: false, steps: Default::default(), counted_open: false, staff: false, smoke_step: 0, smoke_note: String::new(), guide: Default::default(), ui_state,
+            doc_id: 1, cloud_saving: Vec::new(), no_copy_told: false, next_doc_id: 2, tabs: vec![None], cur: 0, recent: if cfg!(target_arch = "wasm32") { Vec::new() } else { files::recent() }, confirm: None, after_save: None, palette: Palette::default(), open_at_start: None, share_start: 0, title: String::new(), about_open: false, ops_before: None, counted_toolpath: false, quitting: false, quit_frame: 0, quit_wait: None, quit_force: false, steps: Default::default(), counted_open: false, staff: false, smoke_step: 0, smoke_note: String::new(), guide: Default::default(), ui_state,
             #[cfg(all(target_os = "macos", not(test)))]
             mac_menu: Default::default(),
         };
@@ -542,7 +552,7 @@ impl App {
     /// The answer to "Save changes?" for the current document: `save` = save first (Save As when it has no path).
     fn resolve(&mut self, p: Pending, ctx: &egui::Context, save: bool) {
         if save && !self.save(ctx) {
-            self.after_save = Some(p); // continues when the Save As lands
+            self.after_save = Some((self.doc_id, p)); // continues when the Save As lands
             return;
         }
         match p {
@@ -568,7 +578,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = self.project_path.clone() {
-            match std::fs::write(&p, files::project_file(&self.canvas.doc)) {
+            match gcarve_ui::store::write_file(&p, &files::project_file(&self.canvas.doc)) {
                 Ok(()) => {
                     self.canvas.dirty = false;
                     self.recent = files::add_recent(&p);
@@ -588,13 +598,15 @@ impl App {
     fn save_as(&mut self) {
         let bytes = files::project_file(&self.canvas.doc);
         #[cfg(not(target_arch = "wasm32"))]
-        self.files.save_project_as(self.doc_id, &self.name, bytes);
+        self.files.save_project_as(self.doc_id, self.canvas.rev, &self.name, bytes);
         #[cfg(target_arch = "wasm32")]
         files::save(&format!("{}.tlp", self.name), bytes, self.files.msg_tx.clone()); // browser download
     }
 
-    /// A Save As landed: that document now lives at `path`.
-    fn saved_as(&mut self, doc: u64, path: PathBuf, ctx: &egui::Context) {
+    /// A Save As was answered: that document now lives at `path` (as it was at `rev`), or None: nothing was saved.
+    fn saved_as(&mut self, doc: u64, rev: u64, path: Option<PathBuf>, ctx: &egui::Context) {
+        let waiting = self.after_save.take_if(|(d, _)| *d == doc);
+        let Some(path) = path else { return }; // cancelled: what waited for it (closing the tab, quitting) is off too
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -603,22 +615,26 @@ impl App {
         self.message = crate::i18n::tf("Saved {name}", &[("name", &path.display())]);
         match self.tab_index(doc) {
             Some(i) if i == self.cur => {
-                self.canvas.dirty = false;
+                self.canvas.dirty &= self.canvas.rev != rev; // edits made while the dialog was open stay unsaved
                 self.name = name;
                 self.project_path = Some(path);
             }
             Some(i) => {
                 let d = self.tabs[i].as_mut().unwrap();
-                d.canvas.dirty = false;
+                d.canvas.dirty &= d.canvas.rev != rev;
                 d.name = name;
                 d.path = Some(path);
             }
             None => {}
         }
-        if let Some(p) = self.after_save.take() {
+        if let Some((_, p)) = waiting {
             if let Some(i) = self.tab_index(doc) {
                 self.switch_tab(i);
-                self.resolve(p, ctx, false);
+                if self.canvas.dirty {
+                    self.confirm = Some(p); // changed since: ask again
+                } else {
+                    self.resolve(p, ctx, false);
+                }
             }
         }
     }
@@ -699,7 +715,7 @@ impl App {
                 self.canvas.mutated();
                 self.canvas.view = None;
                 self.message = i18n::tf("{name}: {n} shapes. {note}", &[("name", &name), ("n", &n), ("note", &note)]);
-                if note.starts_with(i18n::t("cut list")) {
+                if note.starts_with("cut list") {
                     // the new parts and their labels: nested onto this board and as many more sheets as they need
                     let cut = self.canvas.doc.layers.iter().position(|l| l.name == "Cut list" || l.name == "Part labels");
                     let off_board = self.canvas.doc.material.h + 1.0;
@@ -1565,7 +1581,8 @@ impl eframe::App for App {
     /// a normal quit (unsaved work was asked about) leaves no recovery copy behind; a crash does
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if !self.shot {
+        if !self.shot && self.recover.is_none() {
+            // (a "Restore unsaved work?" nobody answered yet is asked again next time)
             crate::recover::clear();
         }
         gcarve_ui::help::relaunch(); // after an update: the new version starts as this one goes
@@ -1790,16 +1807,7 @@ impl eframe::App for App {
                 // the answer belongs to the document that was sent, wherever it is now (switching tabs or opening
                 // another project during a slow upload gave that one the cloud id: its next Save overwrote the first)
                 Reply::Saved { id, name } => {
-                    let (doc, rev) = self.cloud_saving.take().unwrap_or((self.doc_id, self.canvas.rev));
-                    if doc == self.doc_id {
-                        self.cloud_id = id;
-                        self.name = name.clone();
-                        self.canvas.dirty &= self.canvas.rev != rev; // edits made while it uploaded stay unsaved
-                    } else if let Some(d) = self.tabs.iter_mut().flatten().find(|d| d.id == doc) {
-                        d.cloud_id = id;
-                        d.name = name.clone();
-                        d.canvas.dirty &= d.canvas.rev != rev;
-                    }
+                    self.cloud_landed(&id, &name);
                     self.message = i18n::tf("Saved to the cloud: {name}", &[("name", &name)]);
                 }
                 Reply::Prefs(Some(p)) => {
@@ -1964,8 +1972,15 @@ impl eframe::App for App {
             let name = self.opening.first().map_or(String::new(), |f| f.name.clone());
             busy_card(&ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("opening"))), ctx.content_rect(), &crate::i18n::tf("Opening {name}…", &[("name", &name)]), None);
         }
-        for (doc, path) in self.files.saved_rx.try_iter().collect::<Vec<_>>() {
-            self.saved_as(doc, path, &ctx);
+        if !self.cloud_saving.is_empty() && self.cloud.busy == 0 { // every answer read (`saving` ends a moment before its answer is)
+            // answered without a "saved" (refused, no connection, too big to send): it was only said in the projects window
+            self.cloud_saving.clear();
+            if !self.cloud.error.is_empty() {
+                self.message = self.cloud.error.clone();
+            }
+        }
+        for (doc, rev, path) in self.files.saved_rx.try_iter().collect::<Vec<_>>() {
+            self.saved_as(doc, rev, path, &ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.frame >= 2 && self.pending_dialog == "setupsheet" && self.gen.is_some() {
@@ -2046,8 +2061,9 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         // never quit under a save: the quit waits for the upload's answer, then carries on (owner 2026-12-02)
         // ponytail: after QUIT_WAIT s the save is taken for dead and the quit goes on; an unsaved drawing is still asked about below
-        self.quit_force &= self.cloud.saving();
-        let hold = self.cloud.saving() && !self.quit_force;
+        let busy = self.cloud.saving() || self.updating();
+        self.quit_force &= busy;
+        let hold = busy && !self.quit_force;
         if let Some(t) = self.quit_wait.filter(|_| !closing) {
             if hold && now - t < QUIT_WAIT {
                 busy_card(&ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("quit-wait"))), ctx.content_rect(), i18n::t("Saving… GCarve closes when it is done"), None);
@@ -2436,6 +2452,9 @@ impl App {
         if let Some(at) = self.recover_at {
             if now >= at {
                 crate::recover::save(&self.name, &project::save_project_compact(&self.canvas.doc));
+                if !crate::recover::kept() && !std::mem::replace(&mut self.no_copy_told, true) {
+                    self.message = i18n::t("This drawing is too big to keep a safety copy of: save it yourself now and then").into();
+                }
                 self.recover_at = None;
             }
         }
@@ -2462,10 +2481,9 @@ impl App {
         if restore {
             match project::load_project(&r.json) {
                 Ok(d) => {
-                    self.canvas = Canvas::with_doc(d);
-                    self.canvas.rev = self.gen_rev.wrapping_add(1);
-                    self.canvas.dirty = true; // still unsaved
-                    self.name = r.name;
+                    // a drawing of its own, still unsaved: put into the open tab it kept that one's file, and the
+                    // next Save wrote it over another project
+                    self.open_copy(d, &r.name);
                     self.message = i18n::t("Restored your unsaved work").into();
                 }
                 Err(e) => {
@@ -3012,6 +3030,39 @@ impl App {
 }
 
 impl App {
+    /// the open document is about to be sent to the cloud (`id` empty = as a new project)
+    fn cloud_sent(&mut self, id: &str, name: &str) {
+        if self.cloud.busy == 0 {
+            self.cloud_saving.clear(); // left by saves that failed
+        }
+        self.cloud_saving.retain(|s| s.id.is_empty() || s.id != id);
+        self.cloud_saving.push(CloudSave { id: id.into(), name: name.into(), doc: self.doc_id, rev: self.canvas.rev });
+    }
+
+    /// a cloud save was answered
+    fn cloud_landed(&mut self, id: &str, name: &str) {
+        // (two saves can be on their way: the one with this id, else the new project of this name)
+        let at = self.cloud_saving.iter().position(|s| s.id == id).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty() && s.name == name)).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty()));
+        let (doc, rev) = at.map(|i| self.cloud_saving.remove(i)).map_or((0, 0), |s| (s.doc, s.rev));
+        if doc == self.doc_id {
+            self.cloud_id = id.into();
+            self.name = name.into();
+            self.canvas.dirty &= self.canvas.rev != rev; // edits made while it uploaded stay unsaved
+        } else if let Some(d) = self.tabs.iter_mut().flatten().find(|d| d.id == doc) {
+            d.cloud_id = id.into();
+            d.name = name.into();
+            d.canvas.dirty &= d.canvas.rev != rev;
+        }
+    }
+
+    /// a new version is being put in place
+    fn updating(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return gcarve_ui::help::installing();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     fn save_to_cloud(&mut self, ctx: &egui::Context) {
         if !self.cloud.signed_in() {
             self.account.open = true;
@@ -3021,7 +3072,7 @@ impl App {
             self.projects.show(&self.name.clone());
             self.cloud.refresh(ctx);
         } else {
-            self.cloud_saving = Some((self.doc_id, self.canvas.rev));
+            self.cloud_sent(&self.cloud_id.clone(), &self.name.clone());
             self.cloud.save_project(ctx, &self.cloud_id.clone(), &self.name.clone(), None, &project::save_project(&self.canvas.doc));
         }
     }
@@ -3120,13 +3171,13 @@ impl App {
             Action::Open(id) => self.cloud.open_project(ctx, &id),
             Action::SaveNew(name, folder) => {
                 let j = json();
-                self.cloud_saving = Some((self.doc_id, self.canvas.rev));
+                self.cloud_sent("", &name);
                 self.cloud.save_project(ctx, "", &name, Some(&folder), &j);
             }
             Action::Replace(id) => {
                 let name = self.projects.name.trim().to_string();
                 let j = json();
-                self.cloud_saving = Some((self.doc_id, self.canvas.rev));
+                self.cloud_sent(&id, &name);
                 self.cloud.save_project(ctx, &id, &name, None, &j);
             }
             Action::FromComputer => self.files.pick(ctx, false),
@@ -3331,8 +3382,11 @@ impl crate::mcp::McpApp for McpHost<'_> {
     #[cfg(not(target_arch = "wasm32"))]
     fn save(&mut self, path: Option<&str>) -> Result<String, String> {
         let p = path.map(std::path::PathBuf::from).or_else(|| self.0.project_path.clone()).ok_or("this drawing was never saved: give a path ending in .tlp")?;
-        let p = if p.extension().is_some_and(|e| e == "tlp") { p } else { p.with_extension("tlp") };
-        std::fs::write(&p, files::project_file(&self.0.canvas.doc)).map_err(|e| format!("cannot save {}: {e}", p.display()))?;
+        let p = files::project_path(&p);
+        if p.exists() && self.0.project_path.as_ref() != Some(&p) {
+            return Err(format!("{} is another file already: choose a new name, or open that file first", p.display()));
+        }
+        gcarve_ui::store::write_file(&p, &files::project_file(&self.0.canvas.doc)).map_err(|e| format!("cannot save {}: {e}", p.display()))?;
         self.0.canvas.dirty = false;
         self.0.recent = files::add_recent(&p);
         self.0.project_path = Some(p.clone());
@@ -3427,6 +3481,34 @@ impl App {
     pub(crate) fn test_cloud_save(&mut self, ctx: &egui::Context, base: &str) {
         self.cloud.base = base.into();
         self.cloud.save_project(ctx, "", "x", None, "{}");
+    }
+    /// ui_e2e.rs: the save flows without a dialog or a server
+    pub(crate) fn test_file(&mut self, name: &str, path: Option<&str>) {
+        (self.name, self.project_path, self.canvas.dirty) = (name.into(), path.map(Into::into), true);
+    }
+    pub(crate) fn test_ids(&self) -> (u64, u64, String, Option<PathBuf>, String, bool) {
+        (self.doc_id, self.canvas.rev, self.name.clone(), self.project_path.clone(), self.cloud_id.clone(), self.canvas.dirty)
+    }
+    pub(crate) fn test_tab(&mut self, i: usize) -> usize {
+        self.switch_tab(i);
+        self.tabs.len()
+    }
+    pub(crate) fn test_close_then_save_as(&mut self, ctx: &egui::Context, answers: &[(u64, u64, Option<&str>)]) {
+        self.after_save = Some((self.doc_id, Pending::CloseTab(self.doc_id)));
+        for (doc, rev, path) in answers {
+            self.saved_as(*doc, *rev, path.map(Into::into), ctx);
+        }
+    }
+    pub(crate) fn test_cloud_sent(&mut self, id: &str, name: &str) {
+        let on_their_way = std::mem::take(&mut self.cloud_saving); // (no request is really running here)
+        self.cloud_sent(id, name);
+        self.cloud_saving.splice(0..0, on_their_way);
+    }
+    pub(crate) fn test_cloud_landed(&mut self, id: &str, name: &str) {
+        self.cloud_landed(id, name);
+    }
+    pub(crate) fn test_recovery(&mut self, name: &str) {
+        self.recover = Some(crate::recover::Recovery { name: name.into(), time_ms: 1.0, json: project::save_project(&self.canvas.doc) });
     }
     pub(crate) fn test_quit_waiting(&self) -> bool {
         self.quit_wait.is_some()

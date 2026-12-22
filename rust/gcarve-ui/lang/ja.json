@@ -3150,5 +3150,10 @@
 "GCarve Control › Keyboard jogging, under the jog buttons. It starts off. When it is on, the header says so: arrows move X / Y, Page Up / Down move Z, one jog step for each press. The keys never move the machine while you type, while a dialog is open, or while the pointer is over the console or a list; in the console they scroll it. The switch does not change Space (hold / resume) and Esc (stop).": "GCarve Control › キーボードでジョグ（ジョグボタンの下）。最初はオフです。オンのときは上部に表示されます。矢印キーでX / Y、Page Up / DownでZが、1回押すごとに1ステップ動きます。文字の入力中、ダイアログの表示中、ポインターがコンソールやリストの上にあるときは、キーで機械が動くことはありません。コンソールではスクロールします。このスイッチはスペース（一時停止／再開）とEsc（停止）には影響しません。",
 "Drag to make the console taller or shorter. Double-click for the usual height.": "ドラッグするとコンソールの高さを変えられます。ダブルクリックで元の高さに戻ります。",
 "Make the GCarve Control console bigger": "GCarve Controlのコンソールを大きくする",
-"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control：コンソールの上端を上下にドラッグします。高さは記憶されます。端をダブルクリックすると元の高さに戻ります。"
+"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control：コンソールの上端を上下にドラッグします。高さは記憶されます。端をダブルクリックすると元の高さに戻ります。",
+"Line {n} cuts with the spindle off: GCarve Control stops it at a tool change (M6), and the file doesn't start it again on a line after that (M3).": "{n} 行目はスピンドルが停止したまま切削します。GCarve Control は工具交換 (M6) でスピンドルを止めますが、ファイルにはその後の行で再始動する指令 (M3) がありません。",
+"The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "原点復帰をせずにロックが解除されたため、機械は現在位置を把握していません。原点復帰を行うか、このワーク原点から加工が収まることを確認してください。",
+"A job is running: press Stop first, then close the window": "加工中です。先に停止を押してから、ウィンドウを閉じてください",
+"Stop": "停止",
+"Resume from line {n}": "{n} 行目から再開"
 }

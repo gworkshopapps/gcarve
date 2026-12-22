@@ -52,24 +52,105 @@ pub fn frozen() -> bool {
 }
 
 pub fn save(key: &str, text: &str) {
+    try_save(key, text);
+}
+
+/// `save`, and whether it was written (the browser's storage and a disk can be full)
+pub fn try_save(key: &str, text: &str) -> bool {
     if FROZEN.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+        return true;
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(p) = path_for(key) {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        // write beside it, then swap in: a crash or power cut mid-write left a cut-short tools.json / recovery copy
-        let tmp = p.with_extension("tmp-write");
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &p).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::write(&p, text);
-        }
+        return write_file(&p, text.as_bytes()).is_ok();
     }
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = s.set_item(&format!("{}.{key}", app().to_lowercase()), text);
+        return s.set_item(&format!("{}.{key}", app().to_lowercase()), text).is_ok();
+    }
+    false
+}
+
+/// Writes a file whole or not at all: beside it first, then swapped in. Writing over it cuts the old file to nothing
+/// first, so a full disk, a lost network drive or a crash half way left neither the old drawing nor the new one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()); // a link stays a link
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp-write", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let mut f = match std::fs::File::create(&tmp) {
+        Ok(f) => f,
+        // a folder that takes no new files, only changes to this one: the old way. Never for another reason: on a full
+        // disk this fails too, and writing over the file then leaves it empty
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(path, bytes),
+        Err(e) => return Err(e),
+    };
+    let done = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    let done = done.and_then(|()| {
+        if let Ok(m) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        // Windows: a virus scanner or indexer may hold the file for a moment
+        let mut r = std::fs::rename(&tmp, path);
+        for _ in 0..5 {
+            if r.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            r = std::fs::rename(&tmp, path);
+        }
+        r
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    /// GCARVE_FULL_DISK=<a small mounted disk image>: filled to the last byte, a save fails and the old file stays
+    #[test]
+    #[ignore]
+    fn a_full_disk_keeps_the_old_file() {
+        let dir = std::path::PathBuf::from(std::env::var("GCARVE_FULL_DISK").unwrap());
+        let (p, old) = (dir.join("Door.tlp"), vec![7u8; 400_000]);
+        super::write_file(&p, &old).unwrap();
+        for (n, size) in [100_000usize, 4096, 512, 1].into_iter().enumerate() {
+            for i in 0.. {
+                if std::fs::write(dir.join(format!("fill-{n}-{i}")), vec![1u8; size]).is_err() {
+                    break;
+                }
+            }
+            assert!(super::write_file(&p, &vec![8u8; 500_000]).is_err());
+            assert_eq!(std::fs::read(&p).unwrap(), old, "filled in pieces of {size}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_nothing_is_left_beside_it() {
+        let dir = std::env::temp_dir().join(format!("gcarve-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Door sign.tlp");
+        super::write_file(&p, b"one").unwrap();
+        super::write_file(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(super::write_file(&dir.join("missing/x.tlp"), b"x").is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.tlp");
+            std::os::unix::fs::symlink(&p, &link).unwrap();
+            super::write_file(&link, b"three").unwrap();
+            assert!(link.is_symlink() && std::fs::read(&p).unwrap() == b"three");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

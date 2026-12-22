@@ -829,6 +829,18 @@ impl GrblStreamer {
             self.running = self.next < self.lines.len();
         }
     }
+    /// the program's own state where sending stands now (position, units, motion word, feed), and whether it has named
+    /// both X and Y by then (before that its X / Y are not known)
+    pub fn program_state(&self) -> (GState, bool) {
+        let (mut st, mut ms, mut x, mut y) = (GState::default(), Vec::new(), false, false);
+        for l in &self.lines[..self.next] {
+            let _ = interpret_line(l, &mut st, &mut ms, 0); // lines the start check let through
+            if ms.pop().is_some_and(|m| !m.machine_coords) {
+                (x, y) = (x || l.contains('X'), y || l.contains('Y'));
+            }
+        }
+        (st, x && y)
+    }
     /// tool changes still ahead
     pub fn tool_changes_left(&self) -> usize {
         self.stops.len()

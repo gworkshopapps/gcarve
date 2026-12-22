@@ -86,12 +86,28 @@ pub fn hung_before() -> bool {
     if !cfg!(windows) || is_copy() {
         return false;
     }
-    let st = crate::store::load("software-gl").is_some() || crate::store::load("starting").is_some();
+    // a mark this young is another copy still starting (two files opened together, a second double-click), no hung
+    // driver: that switched the computer to the slow renderer for good
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mark = crate::store::load("starting");
+    let young = mark.as_deref().is_some_and(|m| starting_now(m, now));
+    let st = crate::store::load("software-gl").is_some() || (mark.is_some() && !young);
     if st {
         crate::store::save("software-gl", "the graphics driver never drew a frame");
     }
-    crate::store::save("starting", "1");
+    if !young {
+        crate::store::save("starting", &now.to_string());
+    }
     st
+}
+
+fn starting_now(mark: &str, now: u64) -> bool {
+    mark.trim().parse::<u64>().is_ok_and(|t| t <= now && now - t < 15)
+}
+
+#[test]
+fn a_second_start_right_after_the_first_is_no_hung_driver() {
+    assert!(starting_now("1000", 1003) && !starting_now("1000", 1020) && !starting_now("1", 1_800_000_000) && !starting_now("x", 5));
 }
 
 /// The first frame was drawn: this driver works (see `hung_before`).

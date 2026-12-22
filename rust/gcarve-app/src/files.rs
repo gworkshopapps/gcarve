@@ -30,8 +30,9 @@ pub struct Files {
     aux_tx: Sender<(&'static str, String, Vec<u8>)>,
     pub aux_rx: Receiver<(&'static str, String, Vec<u8>)>,
     /// Save As finished: (document id, chosen path)
-    pub saved_tx: Sender<(u64, PathBuf)>,
-    pub saved_rx: Receiver<(u64, PathBuf)>,
+    /// Save As answers: (document id, its canvas.rev as written, the file; None = cancelled or not written)
+    pub saved_tx: Sender<(u64, u64, Option<PathBuf>)>,
+    pub saved_rx: Receiver<(u64, u64, Option<PathBuf>)>,
     /// web, signed out: bringing files in needs a free account (the app sets this every frame)
     pub locked: std::cell::Cell<bool>,
     /// a pick or drop was refused because of `locked` (the app opens the account box)
@@ -206,30 +207,46 @@ impl Files {
         }
     }
 
-    /// Save As (desktop): native dialog on its own thread; the chosen path comes back on `saved_rx` with `doc`.
+    /// Save As (desktop): native dialog on its own thread; the chosen path comes back on `saved_rx` with `doc`
+    /// and `rev` (edits made while the dialog was open are not in the file).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn save_project_as(&self, doc: u64, name: &str, bytes: Vec<u8>) {
+    pub fn save_project_as(&self, doc: u64, rev: u64, name: &str, bytes: Vec<u8>) {
         if gcarve_ui::store::frozen() {
             return;
         }
-        let dialog = rfd::AsyncFileDialog::new().set_file_name(format!("{name}.tlp")).add_filter(i18n::t("GCarve project"), &["tlp"]).add_filter(i18n::t("VCarve project"), &["crv"]);
+        let dialog = rfd::AsyncFileDialog::new().set_file_name(format!("{name}.tlp")).add_filter(i18n::t("GCarve project"), &["tlp"]);
         let (done, msg) = (self.saved_tx.clone(), self.msg_tx.clone());
         std::thread::spawn(move || {
-            let Some(f) = pollster_block_on(dialog.save_file()) else { return };
-            let mut p = f.path().to_path_buf();
-            if p.extension().is_none() {
-                p.set_extension("tlp");
-            }
-            match std::fs::write(&p, &bytes) {
+            let Some(f) = pollster_block_on(dialog.save_file()) else {
+                let _ = done.send((doc, rev, None));
+                return;
+            };
+            let picked = f.path().to_path_buf();
+            let p = project_path(&picked);
+            let r = if p != picked && p.exists() { Err(std::io::Error::other(i18n::t("a file of that name is there already"))) } else { gcarve_ui::store::write_file(&p, &bytes) };
+            match r {
                 Ok(()) => {
-                    let _ = done.send((doc, p));
+                    let _ = done.send((doc, rev, Some(p)));
                 }
                 Err(e) => {
+                    let _ = done.send((doc, rev, None));
                     let _ = msg.send(crate::i18n::tf("Cannot save {p}: {e}", &[("p", &p.display()), ("e", &e)]));
                 }
             }
         });
     }
+}
+
+/// The project file for a name someone gave: always .tlp. Under another ending (a .crv, picked to "save as VCarve")
+/// it replaced that program's file with one it can't read, and GCarve didn't open it again either.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn project_path(p: &std::path::Path) -> PathBuf {
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlp")) {
+        return p.to_path_buf();
+    }
+    let mut name = p.file_name().unwrap_or_default().to_os_string();
+    name.push(".tlp");
+    p.with_file_name(name)
 }
 
 /// A file's bytes, or a "Cannot open" message (a network or cloud drive that stopped answering, no permission).
@@ -276,6 +293,8 @@ pub fn without_bom(mut bytes: Vec<u8>) -> Vec<u8> {
 
 /// the largest file the importers are given
 const MAX_IMPORT_BYTES: usize = 100 << 20;
+/// a project unpacked: saving has no limit, and one over 100 MB came back as "damaged"
+const MAX_PROJECT_TEXT: usize = 1 << 30;
 
 pub fn recent() -> Vec<String> {
     let all: Vec<String> = crate::store::load("recent.json").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -640,7 +659,7 @@ pub const NO_ARCHIVES: &str = "Zip and other archive files are not accepted."; /
 /// What a file is when it is an archive (by its ending, or by its first bytes whatever it is called): .zip and
 /// friends are refused outright. A .3mf is a zip inside by design and is the one container let through (a 3D model).
 /// The contents of a gzip file (RFC 1952: header with optional extra / name / comment / header CRC, one deflate
-/// stream, CRC-32 + length). None when damaged, when the checksum is wrong, or past `MAX_IMPORT_BYTES` unpacked.
+/// stream, CRC-32 + length). None when damaged, when the checksum is wrong, or past `MAX_PROJECT_TEXT` unpacked.
 pub fn gunzip(z: &[u8]) -> Option<Vec<u8>> {
     if z.len() < 18 || z[..3] != [0x1f, 0x8b, 8] {
         return None;
@@ -658,7 +677,7 @@ pub fn gunzip(z: &[u8]) -> Option<Vec<u8>> {
         at += 2;
     }
     let body = z.get(at..z.len().checked_sub(8)?)?;
-    let plain = miniz_oxide::inflate::decompress_to_vec_with_limit(body, MAX_IMPORT_BYTES).ok()?;
+    let plain = miniz_oxide::inflate::decompress_to_vec_with_limit(body, MAX_PROJECT_TEXT).ok()?;
     let tail = &z[z.len() - 8..];
     let (crc, len) = (u32::from_le_bytes(tail[..4].try_into().ok()?), u32::from_le_bytes(tail[4..].try_into().ok()?));
     (crc32fast::hash(&plain) == crc && plain.len() as u32 == len).then_some(plain)
@@ -1084,6 +1103,13 @@ mod dwg_tests {
 #[cfg(test)]
 mod gsk_tests {
     use super::*;
+
+    #[test]
+    fn a_project_is_only_ever_saved_as_tlp() {
+        for (typed, file) in [("/x/Door", "/x/Door.tlp"), ("/x/Door.TLP", "/x/Door.TLP"), ("/x/Door.crv", "/x/Door.crv.tlp"), ("/x/Sign v1.2", "/x/Sign v1.2.tlp")] {
+            assert_eq!(project_path(std::path::Path::new(typed)), std::path::PathBuf::from(file));
+        }
+    }
 
     #[test]
     fn a_saved_project_file_is_gzipped_and_opens_like_the_plain_one() {

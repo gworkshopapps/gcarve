@@ -14,13 +14,13 @@ pub struct Recovery {
 const KEY: &str = "recover";
 
 pub fn set_dirty(dirty: bool) {
-    page_flag(crate::i18n::t("Dirty"), dirty);
+    page_flag("Dirty", dirty) // the page reads this very name: never translated (it was, and no language but English got the warning);
 }
 
 /// Web: window.<app>Open while a drawing is on screen, saved or not: the page then asks before a reload or leaving
 /// too (a reload would start the app over).
 pub fn set_open(open: bool) {
-    page_flag(crate::i18n::t("Open"), open);
+    page_flag("Open", open);
 }
 
 fn page_flag(name: &str, on: bool) {
@@ -39,7 +39,15 @@ pub fn save(name: &str, json: &str) {
     let time_ms = js_now();
     // written by hand: json!() would copy the project text first (a big drawing's copy went over the web app's memory)
     let q = |t: &str| serde_json::to_string(t).unwrap_or_default();
-    store::save(KEY, &format!("{{\"json\":{},\"name\":{},\"time\":{}}}", q(json), q(name), serde_json::Number::from_f64(time_ms).map_or("0".into(), |n| n.to_string())));
+    let kept = store::try_save(KEY, &format!("{{\"json\":{},\"name\":{},\"time\":{}}}", q(json), q(name), serde_json::Number::from_f64(time_ms).map_or("0".into(), |n| n.to_string())));
+    KEPT.store(kept, std::sync::atomic::Ordering::Relaxed);
+}
+
+static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// false = the last recovery copy could not be written (a drawing too big for the browser's storage, a full disk)
+pub fn kept() -> bool {
+    KEPT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn load() -> Option<Recovery> {
@@ -83,6 +91,17 @@ pub fn when(time_ms: f64) -> String {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    /// Names other code looks up (the page's flags, a folder, a browser feature) are never translated: in every
+    /// language but English the page never saw the unsaved-work flag (code review 2026-12-21).
+    #[test]
+    fn names_for_other_code_are_not_translated() {
+        for (file, src) in [("recover.rs", include_str!("recover.rs")), ("color.rs", include_str!("color.rs")), ("help.rs", include_str!("help.rs"))] {
+            for name in ["Dirty", "Open", "Downloads", "EyeDropper"] {
+                assert!(!src.contains(&format!("t({name:?})")), "{file}: {name} goes through the translation");
+            }
+        }
+    }
+
     #[test]
     fn a_recovery_copy_comes_back_until_it_is_cleared() {
         let f = std::env::temp_dir().join(format!("gcarve-recover-{}.json", std::process::id()));

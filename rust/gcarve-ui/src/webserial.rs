@@ -74,6 +74,8 @@ export function gc_serial_close() {
   port = reader = writer = null; inbox = [];
   (async () => {
     try { if (r) await r.cancel(); } catch (_) {}
+    // what was written just before (a reset, a stop) goes out first; a device that stopped listening gets half a second
+    try { if (w) { await Promise.race([w.close(), new Promise(r => setTimeout(r, 500))]); } } catch (_) {}
     try { if (w) { w.releaseLock(); } } catch (_) {}
     try { if (p) await p.close(); } catch (_) {}
   })();

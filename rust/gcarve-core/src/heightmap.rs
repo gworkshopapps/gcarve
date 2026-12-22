@@ -85,6 +85,8 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
     let seg = seg.max(0.02);
     let (mut out, mut mi) = (Vec::with_capacity(p.lines.len()), 0);
     let (mut mm, mut relative) = (false, false);
+    // axes the program has named so far: before that, where they are is anyone's guess and must not be written
+    let mut known = [false; 3];
     for (n, line) in p.lines.iter().enumerate() {
         let w = words(line);
         for (l, v) in &w {
@@ -116,6 +118,14 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
         }
         let k = if mm { 25.4 } else { 1.0 };
         let dec = if mm { 3 } else { 4 };
+        // units and the like from the move's own line: the moves written below replace that line
+        let modal: String = w.iter().filter(|(l, v)| *l == 'G' && !matches!(v.parse::<f64>(), Ok(g) if g <= 3.0)).map(|(l, v)| format!("{l}{v} ")).collect();
+        if !modal.is_empty() {
+            out.push(modal.trim_end().to_string());
+        }
+        for (i, a) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            known[i] |= w.iter().any(|(l, _)| *l == a);
+        }
         let mut first = true;
         for m in ms {
             let mut pts = Vec::new(); // (x, y, z) to visit, the end last
@@ -149,7 +159,12 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
             }
             let g = if m.kind == MoveType::Rapid { "G0" } else { "G1" };
             for (x, y, z) in pts {
-                let mut l = format!("{g} X{:.dec$} Y{:.dec$} Z{:.dec$}", x * k, y * k, (z + map.at(x, y)) * k);
+                let mut l = g.to_string();
+                for (i, (a, v)) in [('X', x), ('Y', y), ('Z', z + map.at(x, y))].into_iter().enumerate() {
+                    if known[i] {
+                        l += &format!(" {a}{:.dec$}", v * k);
+                    }
+                }
                 if first && m.kind != MoveType::Rapid && m.feed > 0.0 {
                     l += &format!(" F{:.1}", m.feed * k);
                 }
@@ -164,7 +179,29 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gcode::parse_program;
+    use crate::gcode::{interpret_line, parse_program, GState};
+
+    /// Units on the same line as a move reach the controller, and a line that names only some axes never sends the
+    /// others: where they are is not known before the program says it (they were written as 0: "G0 X1 Y1" as the first
+    /// move went down to the surface on its way).
+    #[test]
+    fn a_leveled_program_keeps_its_units_and_names_no_axis_too_early() {
+        let map = HeightMap { x0: 0.0, y0: 0.0, dx: 1.0, dy: 1.0, nx: 2, ny: 2, z: vec![0.02; 4] };
+        let leveled = |t: &str| level_program(&parse_program(t, 1000.0), &map, 0.5).unwrap();
+        let out = leveled("G21 G90 G0 Z5\nM3 S9000\nG0 X10 Y10\nG1 Z-1 F200\nM5\n");
+        let mut st = GState::default();
+        (st.inches, st.absolute) = (true, true); // as Start leaves the controller
+        let mut ms = Vec::new();
+        for l in &out {
+            interpret_line(l, &mut st, &mut ms, 0).unwrap();
+        }
+        let end = ms.last().unwrap().to;
+        assert!((end.x - 10.0 / 25.4).abs() < 1e-3 && (end.z - (-1.0 / 25.4 + 0.02)).abs() < 1e-3, "{end:?}\n{}", out.join("\n"));
+        assert!(!out.iter().take_while(|l| !l.contains("Z")).any(|l| l.contains('X')) , "{out:?}");
+        assert!(!out.iter().find(|l| l.contains('Z')).unwrap().contains('X'), "X before the program names it: {out:?}");
+        let out = leveled("G20 G90\nG0 X0.5 Y0.5\nG0 Z0.2\nG1 Z-0.1 F20\n");
+        assert!(!out.iter().find(|l| l.contains("X0.5")).unwrap().contains('Z'), "Z before the program names it: {out:?}");
+    }
 
     #[test]
     fn a_program_follows_a_tilted_surface_and_everything_else_stays() {

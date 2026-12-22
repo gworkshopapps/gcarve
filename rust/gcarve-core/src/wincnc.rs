@@ -18,7 +18,7 @@ impl Out {
     /// WinCNC samples: leading space, CRLF
     fn line(&mut self, l: &str) {
         self.s.push(' ');
-        self.s.push_str(l);
+        self.s.extend(l.chars().map(|c| if c.is_control() { ' ' } else { c })); // a line break in a name stays in its comment
         self.s.push_str("\r\n");
     }
     fn blank(&mut self) {

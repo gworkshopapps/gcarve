@@ -316,6 +316,10 @@ impl ControlApp {
             self.list_clicked = self.key_lists.iter().position(|r| r.contains(p));
         }
         if ctx.egui_wants_keyboard_input() {
+            // typing a command: Esc still stops a machine that moves (it only left the box)
+            if self.link.connected() && (self.link.streaming || !(self.link.idle() || self.link.alarm())) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.link.stop();
+            }
             return;
         }
         // reading the console: the keys scroll it (repeats too), connected or not
@@ -918,6 +922,12 @@ impl ControlApp {
 
 impl eframe::App for ControlApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.keeper.take(&mut self.link);
+            let t0 = self.keeper.t0;
+            self.link.shut_down(|| t0.elapsed().as_secs_f64());
+        }
         crate::app::end_process_on_mac();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -939,6 +949,11 @@ impl ControlApp {
         #[cfg(target_arch = "wasm32")]
         self.link.update(now);
         self.demo_step(now);
+        // the close button is easily hit: like Disconnect, it doesn't work while a job runs
+        if self.link.streaming && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.link.last_error = i18n::t("A job is running: press Stop first, then close the window").into();
+        }
         if self.link.connected() || self.demo.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(20));
         }

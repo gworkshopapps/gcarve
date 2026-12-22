@@ -3150,5 +3150,10 @@
 "GCarve Control › Keyboard jogging, under the jog buttons. It starts off. When it is on, the header says so: arrows move X / Y, Page Up / Down move Z, one jog step for each press. The keys never move the machine while you type, while a dialog is open, or while the pointer is over the console or a list; in the console they scroll it. The switch does not change Space (hold / resume) and Esc (stop).": "GCarve Control › Di chuyển bằng bàn phím, bên dưới các nút di chuyển. Ban đầu tính năng này tắt. Khi bật, dòng đầu màn hình sẽ báo: phím mũi tên di chuyển X / Y, Page Up / Down di chuyển Z, mỗi lần nhấn một bước. Các phím không bao giờ di chuyển máy khi bạn đang gõ, khi hộp thoại đang mở hoặc khi con trỏ ở trên bảng lệnh hay danh sách; trong bảng lệnh chúng cuộn nội dung. Công tắc không thay đổi Space (tạm dừng / tiếp tục) và Esc (dừng).",
 "Drag to make the console taller or shorter. Double-click for the usual height.": "Kéo để bảng lệnh cao hơn hoặc thấp hơn. Nhấp đúp để về chiều cao thường.",
 "Make the GCarve Control console bigger": "Phóng to bảng lệnh của GCarve Control",
-"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control: kéo cạnh trên của bảng lệnh lên hoặc xuống. Chiều cao được ghi nhớ. Nhấp đúp vào cạnh để về chiều cao thường."
+"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control: kéo cạnh trên của bảng lệnh lên hoặc xuống. Chiều cao được ghi nhớ. Nhấp đúp vào cạnh để về chiều cao thường.",
+"Line {n} cuts with the spindle off: GCarve Control stops it at a tool change (M6), and the file doesn't start it again on a line after that (M3).": "Dòng {n} cắt khi trục chính đang tắt: GCarve Control dừng trục chính khi thay dao (M6), và tệp không bật lại ở dòng nào sau đó (M3).",
+"The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "Máy được mở khóa mà chưa về gốc nên không biết mình đang ở đâu: hãy cho máy về gốc, hoặc chắc chắn công việc vừa với điểm không này.",
+"A job is running: press Stop first, then close the window": "Một công việc đang chạy: nhấn Dừng trước, rồi đóng cửa sổ",
+"Stop": "Dừng",
+"Resume from line {n}": "Tiếp tục từ dòng {n}"
 }

@@ -187,17 +187,18 @@ fn trim_spaces(s: &str) -> String {
 }
 
 /// Vectric SUBSTITUTE pairs, e.g. "({)}" so names can't close a comment (byte pairs, like C++)
+/// Free text (names, notes) for a comment of this post: the characters its machine can't take swapped (`substitute`),
+/// no line break, and none of the brackets that open and close its comments: "(Tool: V-Bit (90 deg))" ends at the
+/// first ")", and GRBL then stops at the second one, LinuxCNC refuses a comment in a comment. The C++ app wrote them.
 fn substituted(d: &PostDef, s: &str) -> String {
-    let sub = d.substitute.as_bytes();
-    let mut b = s.as_bytes().to_vec();
-    for p in sub.as_chunks::<2>().0 {
-        for c in b.iter_mut() {
-            if *c == p[0] {
-                *c = p[1];
-            }
-        }
-    }
-    String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    let pairs: Vec<char> = d.substitute.chars().collect();
+    // the header says how this post writes comments when `comment` (the notes' style) is left out
+    let opens = |t: &str| t.lines().find_map(|l| l.trim_start().chars().next().filter(|c| matches!(c, '(' | '[')));
+    let style = opens(&d.comment).or_else(|| opens(&d.header)).or_else(|| opens(&d.tool_change));
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { pairs.as_chunks::<2>().0.iter().fold(c, |c, p| if c == p[0] { p[1] } else { c }) })
+        .filter(|c| !matches!((style, c), (Some('('), '(' | ')') | (Some('['), '[' | ']')))
+        .collect()
 }
 
 /// {N} -> running line number, in output order
@@ -392,7 +393,7 @@ fn emit_job(out: &mut String, c: &mut Ctx, job: &Job, tool_num: i32) {
     c.set("TOOLNUM3", format!("{tool_num:03}"));
     c.set("RPM", job.rpm.to_string());
     c.set("ZZERO", job.z_zero.clone());
-    c.set("MATERIAL", job.material.clone());
+    c.set("MATERIAL", substituted(d, &job.material));
     for tp in &job.toolpaths {
         let sc = c.scale;
         c.set("PATHNAME", substituted(d, &tp.name));
@@ -774,7 +775,7 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         if let Some(us) = base.find('_').filter(|&us| us <= 2) {
             base = &base[us + 1..];
         }
-        c.set("FILENAME", base.into());
+        c.set("FILENAME", substituted(def, base));
         c.emit_lines(&mut out, &def.header);
         emit_notes(&mut out, def, &jobs[0].notes);
         let change = safe_tool_change(&def.tool_change, multicam(def));
@@ -1547,6 +1548,29 @@ mod tests {
         assert!(text(&def).contains("Z10.00 H5.00,600.00,10.00"), "{}", text(&def));
         assert!(post_to_json(&def).contains("\"safeZ\": 10.0"));
         assert!(!post_to_json(&post_library()[0]).contains("safeZ"), "built-ins export without the settings they don't set");
+    }
+
+    /// Names are free text ("Cut out (skin)", a bit "V-Bit (90 deg)", a file from a stranger): in a comment a bracket or
+    /// a line break of their own ends it early, and the rest of the name is read as G-code (grbl: error 1 mid-job).
+    #[test]
+    fn names_never_leave_their_comment() {
+        use crate::job::{Job, Move, Toolpath};
+        let bad = "Cut (skin)) X9 [a] ]\nG0 Z-7\r\n";
+        let tp = Toolpath { name: bad.into(), feed_xy: 100.0, feed_z: 30.0, moves: vec![Move::rapid(Some(1.0), Some(1.0), Some(0.5)), Move::linear(None, None, Some(-0.05)), Move::rapid(None, None, Some(0.5))], ..Default::default() };
+        let job = Job { filename: "k (2)".into(), tool: bad.into(), material: bad.into(), rpm: 9000, toolpaths: vec![tp], notes: vec!["Zero Z on the table (spoilboard)".into()], z_zero: "Material Surface".into(), ..Default::default() };
+        for d in post_library().iter().filter(|d| d.plasma.is_empty() && d.id != "wincnc-single") {
+            let text = post_jobs(std::slice::from_ref(&job), d)[0].text.clone();
+            assert!(!text.lines().any(|l| l.trim_start().starts_with("G0 Z-7")), "{}: a name became a line of its own\n{text}", d.id);
+            for l in text.lines() {
+                let (open, close) = if d.comment.starts_with('[') { ('[', ']') } else if d.comment.starts_with('(') || d.header.contains('(') { ('(', ')') } else { continue };
+                if d.id.starts_with("shopbot") || l.trim_start().starts_with([';', '\'']) {
+                    continue;
+                }
+                assert!(l.matches(open).count() <= 1 && l.matches(close).count() == l.matches(open).count(), "{}: {l}", d.id);
+            }
+        }
+        // WinCNC keeps its [clearance]-style names, on one line
+        assert!(!post_jobs(&[job], &post_library()[0])[0].text.lines().any(|l| l.trim_start().starts_with("G0 Z-7")));
     }
 
     #[test]

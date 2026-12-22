@@ -3150,5 +3150,10 @@
 "GCarve Control › Keyboard jogging, under the jog buttons. It starts off. When it is on, the header says so: arrows move X / Y, Page Up / Down move Z, one jog step for each press. The keys never move the machine while you type, while a dialog is open, or while the pointer is over the console or a list; in the console they scroll it. The switch does not change Space (hold / resume) and Esc (stop).": "GCarve Control › 键盘点动，位于点动按钮下方。默认关闭。开启时顶部会有提示：方向键移动 X / Y，Page Up / Down 移动 Z，每按一次移动一步。输入文字、对话框打开，或指针位于控制台或列表上时，按键绝不会移动机器；在控制台中按键用于滚动。此开关不影响空格（暂停 / 继续）和 Esc（停止）。",
 "Drag to make the console taller or shorter. Double-click for the usual height.": "拖动可调整控制台高度，双击恢复默认高度。",
 "Make the GCarve Control console bigger": "放大 GCarve Control 的控制台",
-"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control：上下拖动控制台的上边缘。高度会被记住。双击边缘可恢复默认高度。"
+"GCarve Control: drag the console's top edge up or down. The height is remembered. Double-click the edge for the usual height.": "GCarve Control：上下拖动控制台的上边缘。高度会被记住。双击边缘可恢复默认高度。",
+"Line {n} cuts with the spindle off: GCarve Control stops it at a tool change (M6), and the file doesn't start it again on a line after that (M3).": "第 {n} 行在主轴停止时切削：GCarve Control 在换刀 (M6) 时停止主轴，而文件在之后的行中没有重新启动主轴 (M3)。",
+"The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "机器在未回零的情况下解锁，因此不知道自己的位置：请先回零，或确认从此工件零点开始加工不会超出行程。",
+"A job is running: press Stop first, then close the window": "正在加工：请先按停止，再关闭窗口",
+"Stop": "停止",
+"Resume from line {n}": "从第 {n} 行继续"
 }

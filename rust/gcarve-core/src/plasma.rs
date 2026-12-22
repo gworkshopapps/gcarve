@@ -51,6 +51,11 @@ pub fn post(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
     jobs.iter().map(|j| PostOutput { filename: format!("{}.{}", j.filename, def.extension), text: file(j, def) }).collect()
 }
 
+/// free text for a comment: no bracket or line break of its own
+fn plain(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '(' | ')')).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 fn file(j: &Job, def: &PostDef) -> String {
     let style = def.plasma.as_str();
     let (k, dec) = (if def.inches { 1.0 } else { 25.4 }, def.decimals.max(0) as usize);
@@ -63,7 +68,7 @@ fn file(j: &Job, def: &PostDef) -> String {
     if style == "firecontrol" {
         line("(v1.6-af)".into()); // FireControl refuses a file without its version tag on the first line
     }
-    line(format!("({})", j.filename));
+    line(format!("({})", plain(&j.filename)));
     let Some([pierce_h, delay, cut_h]) = j.plasma else {
         line("(Nothing written: this G-code style is for plasma torches, and this toolpath uses a router bit)".into());
         line("M5".into());
@@ -73,7 +78,7 @@ fn file(j: &Job, def: &PostDef) -> String {
     // heights are above the sheet: with Z zero on the table the sheet's top is its thickness up
     let top = if j.z_zero == "Table" { j.board[2] } else { 0.0 };
     let (pierce_h, cut_h) = (pierce_h + top, cut_h + top);
-    line(format!("(Torch: {})", j.tool.replace(['(', ')'], "")));
+    line(format!("(Torch: {})", plain(&j.tool)));
     line(format!("G90 {}", if def.inches { "G20" } else { "G21" }));
     let safe = j.safe_z.max(pierce_h);
     let qt = style == "qtplasmac";
@@ -84,15 +89,15 @@ fn file(j: &Job, def: &PostDef) -> String {
         line(format!("F{}", num(feed * k, 0)));
     }
     for note in &j.notes {
-        line(format!("({})", note.replace(['(', ')'], "")));
+        line(format!("({})", plain(note)));
     }
     // air-cut test / ghost run: the same moves at the travel height, and no line that fires the torch
     let dry = j.torch_off;
     if dry {
         line("(DRY RUN: the torch stays off)".into());
-        if !qt {
-            line(format!("G0 Z{}", n(safe)));
-        }
+    }
+    if !qt {
+        line(format!("G0 Z{}", n(safe))); // the torch may stand on the sheet: up before the first move sideways
     }
     let mut on = false;
     let (mut x, mut y) = (f64::NAN, f64::NAN);
@@ -113,7 +118,7 @@ fn file(j: &Job, def: &PostDef) -> String {
         }
     };
     for tp in &j.toolpaths {
-        line(format!("({})", tp.name.replace(['(', ')'], "")));
+        line(format!("({})", plain(&tp.name)));
         for mv in &tp.moves {
             let (nx, ny) = (mv.x.unwrap_or(x), mv.y.unwrap_or(y));
             let sideways = (nx - x).abs() > 1e-9 || (ny - y).abs() > 1e-9 || x.is_nan();
@@ -205,6 +210,18 @@ mod tests {
             paths.extend(generate_cut(&Op { kind: OpType::Profile, name: "Cut".into(), side, ..Default::default() }, &t, &[c], &m).paths);
         }
         Job { filename: "01_plate".into(), tool: t.name.clone(), toolpaths: paths, plasma: Some([0.15, 0.5, 0.06]), kerf: 0.06, safe_z: 0.8, ..Default::default() }
+    }
+
+    /// The torch may stand on the sheet when the file starts (zeroed there): it lifts before it goes sideways, unless
+    /// the controller does the heights itself (QtPlasmaC).
+    #[test]
+    fn a_plasma_file_lifts_before_its_first_move() {
+        let j = sample_job();
+        for def in crate::postdef::post_library().iter().filter(|d| !d.plasma.is_empty() && d.plasma != "qtplasmac") {
+            let text = &post(std::slice::from_ref(&j), def)[0].text;
+            let first = text.lines().find(|l| l.starts_with("G0 ") || l.starts_with("G1 ")).unwrap();
+            assert!(first.starts_with("G0 Z"), "{}: {first}", def.id);
+        }
     }
 
     /// THE TORCH RULE, for every plasma style: on only after arriving at a pierce point, a delay after it (the

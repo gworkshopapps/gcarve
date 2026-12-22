@@ -184,7 +184,7 @@ fn vectric_pp_import() {
     assert!(d.rapid == "G0 X{x} Y{y} Z{z}" && d.arc_ccw == "G3 X{x} Y{y} {I} {J} F{f}" && d.footer.contains("M30")); // mode A = every move carries every axis
     let outp = post_jobs(&jobs, &d);
     assert!(!outp.is_empty() && outp[0].text.contains("T1 M6") && outp[0].text.contains("G90 G20") && outp[0].text.contains("G1 X"));
-    assert!(outp[0].text.contains(&format!("( {} )", jobs[0].filename)));
+    assert!(outp[0].text.contains(&format!("( {} )", jobs[0].filename.replace(['(', ')'], ""))));
     assert!(post_from_vectric_pp("just text").is_err_and(|e| !e.is_empty()));
 
     // a Mach3-style post: A/C var modes, line numbers, feed-rate-change block, plunge, first feed move, substitution
