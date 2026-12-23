@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "De machine is ontgrendeld zonder referentierit en weet dus niet waar ze staat: voer de referentierit uit, of controleer of de klus vanaf dit werknulpunt past.",
 "A job is running: press Stop first, then close the window": "Er loopt een klus: druk eerst op Stop en sluit dan het venster",
 "Stop": "Stop",
-"Resume from line {n}": "Hervatten vanaf regel {n}"
+"Resume from line {n}": "Hervatten vanaf regel {n}",
+"Roughing path": "Voorfreesbaan",
+"Laps following the model": "Rondes langs het model",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "De rondes volgen op elke diepte de vorm van het model, van binnen naar buiten, hoogstens een halve frees uit elkaar.",
+"Choose how 3D roughing clears the board": "Kiezen hoe 3D-voorfrezen de plaat leegmaakt",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "Vink in de 3D-freesbaan Eerst in lagen voorfrezen aan en kies dan Voorfreesbaan: Rijen (heen en weer) of Rondes langs het model (op elke diepte rond de vorm, van binnen naar buiten). Bij beide blijft de frees tussen de sneden beneden waar de weg vrij is en gaat hij alleen omhoog om het model over te steken."
 }

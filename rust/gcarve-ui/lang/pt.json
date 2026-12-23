@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "A máquina foi desbloqueada sem referenciar, por isso não sabe onde está: referencie a máquina ou confirme que o trabalho cabe a partir deste zero.",
 "A job is running: press Stop first, then close the window": "Há um trabalho em execução: aperte Parar primeiro e depois feche a janela",
 "Stop": "Parar",
-"Resume from line {n}": "Retomar da linha {n}"
+"Resume from line {n}": "Retomar da linha {n}",
+"Roughing path": "Trajeto de desbaste",
+"Laps following the model": "Voltas seguindo o modelo",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "As voltas seguem a forma do modelo em cada profundidade, de dentro para fora, separadas no máximo por meia fresa.",
+"Choose how 3D roughing clears the board": "Escolher como o desbaste 3D limpa a placa",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "No percurso 3D, marque Desbastar em camadas primeiro e depois Trajeto de desbaste: Linhas (vaivém) ou Voltas seguindo o modelo (em torno da sua forma em cada profundidade, de dentro para fora). Em ambos, a fresa fica embaixo entre os cortes onde o caminho está livre e só sobe para atravessar o modelo."
 }

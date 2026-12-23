@@ -422,15 +422,20 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
     let rest = rest.is_some();
     let rows = 1.max(((v1 - v0) / step).ceil() as i32);
     let cols = 2.max(((u1 - u0) / sample).ceil() as i32);
+    let mut pieces: Vec<Vec<Vec<[f64; 3]>>> = vec![Vec::new(); rows as usize + 1]; // the stretches of every row
     let mut first = true;
     let mut cur = Pt::default();
-    let mut flush = |pts: &mut Vec<[f64; 3]>, tp: &mut Toolpath| {
+    let mut flush = |row: i32, pts: &mut Vec<[f64; 3]>, tp: &mut Toolpath| {
         if pts.len() < if rest { 4 } else { 2 } {
             pts.clear();
             return;
         }
+        if !rest {
+            pieces[row as usize].push(std::mem::take(pts));
+            return;
+        }
         let st = pt(pts[0][0], pts[0][1]);
-        if rest && !first && dist(cur, st) > sample * 1.5 && dist(cur, st) <= REST_HOP {
+        if !first && dist(cur, st) > sample * 1.5 && dist(cur, st) <= REST_HOP {
             // hop just over what the bit would touch on the way (it's all finished or left on purpose), not up to the
             // retract height: rest stretches are many and short
             let n = (dist(cur, st) / sample).ceil().max(1.0) as usize;
@@ -463,23 +468,193 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
             let u = if fwd { u0 + (u1 - u0) * c as f64 / cols as f64 } else { u1 - (u1 - u0) * c as f64 / cols as f64 };
             let (x, y) = if along_x { (u, v) } else { (v, u) };
             if !inside_clip(x, y) {
-                flush(&mut pts, tp);
+                flush(row, &mut pts, tp);
                 continue;
             }
             let mut z = tip_height(r, t, x, y, allowance);
             if roughing {
                 if z >= floor_z - 1e-6 {
-                    flush(&mut pts, tp); // nothing to remove at this layer here
+                    flush(row, &mut pts, tp); // nothing to remove at this layer here
                     continue;
                 }
                 z = floor_z;
             }
             pts.push([x, y, z]);
         }
-        flush(&mut pts, tp);
+        flush(row, &mut pts, tp);
     }
     if !first {
         rapid_to(tp, cur, Some(m.retract_z));
+    }
+    if rest {
+        return;
+    }
+    // On to the nearest stretch of the rows beside this one, staying down; when none can be reached that way, a lift
+    // and the nearest stretch left (inbox #471: every row used to end with a lift)
+    let way = Way { r, t, inside_clip, sample, allowance, floor: if roughing { floor_z } else { f64::MIN }, reach: step * 1.5 + 2.0 * t.cut_diameter(), rise: if roughing { ROUGH_RISE } else { t.cut_diameter() } };
+    let mut cur: Option<(usize, [f64; 3])> = None;
+    loop {
+        let ends = |row: usize, from: [f64; 3]| {
+            let near = move |p: [f64; 3]| (p[0] - from[0]).hypot(p[1] - from[1]);
+            pieces[row].iter().enumerate().flat_map(move |(k, p)| [(near(p[0]), row, k, false), (near(p[p.len() - 1]), row, k, true)])
+        };
+        let mut link = None;
+        let next = match cur {
+            None => (0..pieces.len()).find(|&row| !pieces[row].is_empty()).map(|row| (row, 0, false)),
+            Some((row, from)) => {
+                let mut beside: Vec<_> = (row.saturating_sub(1)..=(row + 1).min(pieces.len() - 1)).flat_map(|q| ends(q, from)).filter(|e| e.0 <= way.reach).collect();
+                beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let down = beside.into_iter().find_map(|(_, q, k, back)| {
+                    let p = &pieces[q][k];
+                    link = way.down(from, if back { p[p.len() - 1] } else { p[0] });
+                    link.is_some().then_some((q, k, back))
+                });
+                down.or_else(|| (0..pieces.len()).flat_map(|q| ends(q, from)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, q, k, back)| (q, k, back)))
+            }
+        };
+        let Some((row, k, back)) = next else { break };
+        let mut pts = pieces[row].remove(k);
+        if back {
+            pts.reverse();
+        }
+        go(tp, m, cur.map(|c| c.1), link, &pts);
+        cur = Some((row, pts[pts.len() - 1]));
+    }
+    if let Some((_, c)) = cur {
+        rapid_to(tp, pt(c[0], c[1]), Some(m.retract_z));
+    }
+}
+
+/// `Way::rise` when roughing (in)
+const ROUGH_RISE: f64 = 0.02;
+
+/// How the bit gets from one 3D cut to the next without lifting: a short straight way with the bit riding on the model
+/// (its true shape, plus the allowance), or at the roughing layer's floor where the model is lower. So it never goes
+/// deeper than the cuts themselves would there.
+struct Way<'a> {
+    r: &'a Relief,
+    t: &'a Tool,
+    inside_clip: &'a dyn Fn(f64, f64) -> bool,
+    sample: f64,
+    allowance: f64,
+    /// roughing: the layer's floor; finishing: f64::MIN
+    floor: f64,
+    /// longest way without a lift (in)
+    reach: f64,
+    /// highest climb on the way without a lift (in); roughing: small, the wood on a rise stands several layers high
+    rise: f64,
+}
+
+impl Way<'_> {
+    fn z(&self, x: f64, y: f64) -> f64 {
+        tip_height(self.r, self.t, x, y, self.allowance).max(self.floor)
+    }
+    /// The points from `a` to `b`; None = lift instead (too far, outside the area to machine, or over too much of a rise).
+    /// Each is as high as the model needs half a sample either side of it, so the straight moves between them clear it.
+    fn down(&self, a: [f64; 3], b: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+        let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if d > self.reach {
+            return None;
+        }
+        let n = (d / self.sample).ceil().max(1.0) as usize;
+        let at = |k: usize| (a[0] + (b[0] - a[0]) * k as f64 / (2 * n) as f64, a[1] + (b[1] - a[1]) * k as f64 / (2 * n) as f64);
+        let top = a[2].max(b[2]) + self.rise;
+        let z: Vec<f64> = (0..=2 * n).map(|k| {
+            let (x, y) = at(k);
+            // the ends are cut points already: only the way between them needs the area test
+            let z = (k == 0 || k == 2 * n || (self.inside_clip)(x, y)).then(|| self.z(x, y))?;
+            (z <= top).then_some(z)
+        }).collect::<Option<_>>()?;
+        Some((0..=2 * n).step_by(2).map(|k| [at(k).0, at(k).1, z[k.saturating_sub(1)].max(z[k]).max(z[(k + 1).min(2 * n)])]).collect())
+    }
+}
+
+/// Cut `pts`, reached from `cur` along `link`, or (None) over a lift to the retract height and a plunge.
+fn go(tp: &mut Toolpath, m: &Material, cur: Option<[f64; 3]>, link: Option<Vec<[f64; 3]>>, pts: &[[f64; 3]]) {
+    match (cur, link) {
+        (Some(c), Some(link)) => {
+            let mut way = vec![c];
+            way.extend(link);
+            way.push(pts[0]);
+            add_simplified(&mut tp.moves, &way, 0.0005);
+        }
+        (cur, _) => {
+            if let Some(c) = cur {
+                rapid_to(tp, pt(c[0], c[1]), Some(m.retract_z));
+            }
+            let st = pt(pts[0][0], pts[0][1]);
+            rapid_to(tp, st, Some(m.retract_z));
+            cut_to(tp, st, Some(pts[0][2]));
+        }
+    }
+    add_simplified(&mut tp.moves, pts, 0.0005);
+}
+
+/// Laps (closed, the first point again at the end) in the order given, each starting where the last one ended nearest.
+fn cut_laps(way: &Way, m: &Material, laps: impl Iterator<Item = Vec<Pt>>, tp: &mut Toolpath) {
+    let mut cur: Option<[f64; 3]> = None;
+    for mut lap in laps {
+        if let Some(c) = cur {
+            let h = crate::geom::nearest(&crate::geom::make_polyline(&lap, false), pt(c[0], c[1]));
+            let k = h.seg.min(lap.len() - 2);
+            let st = crate::geom::lerp(lap[k], lap[k + 1], h.t);
+            lap.pop();
+            let n = lap.len();
+            lap.rotate_left((k + 1) % n);
+            lap.insert(0, st);
+            lap.push(st);
+        }
+        let mut pts: Vec<[f64; 3]> = Vec::new();
+        for w in lap.windows(2) {
+            let n = ((dist(w[0], w[1]) / way.sample).ceil() as usize).max(1);
+            pts.extend((0..n).map(|j| crate::geom::lerp(w[0], w[1], j as f64 / n as f64)).map(|q| [q.x, q.y, way.z(q.x, q.y)]));
+        }
+        pts.push(pts[0]);
+        go(tp, m, cur, cur.and_then(|c| way.down(c, pts[0])), &pts);
+        cur = Some(pts[0]);
+    }
+    if let Some(c) = cur {
+        rapid_to(tp, pt(c[0], c[1]), Some(m.retract_z));
+    }
+}
+
+/// The bit-tip surface on a grid, for roughing in laps: at each layer the bit may go where this is under the floor.
+struct Tips {
+    x0: f64,
+    y0: f64,
+    gx: f64,
+    gy: f64,
+    nx: usize,
+    ny: usize,
+    /// with a row of "never" all round, so every outline closes
+    tip: Vec<f64>,
+}
+
+impl Tips {
+    fn new(r: &Relief, m: &Material, t: &Tool, allowance: f64, sample: f64, span: Rect, inside_clip: &dyn Fn(f64, f64) -> bool) -> Option<Tips> {
+        let (x0, y0, x1, y1) = (span.x0.max(0.0), span.y0.max(0.0), span.x1.min(m.w), span.y1.min(m.h));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let g = sample.max(((x1 - x0) * (y1 - y0) / crate::waterline::MAX_GRID).sqrt());
+        let (cx, cy) = (((x1 - x0) / g).ceil(), ((y1 - y0) / g).ceil());
+        let (gx, gy) = ((x1 - x0) / cx, (y1 - y0) / cy);
+        let (nx, ny) = (cx as usize + 3, cy as usize + 3);
+        let tip = (0..nx * ny).map(|k| {
+            let (i, j) = (k % nx, k / nx);
+            let (x, y) = (x0 + (i as f64 - 1.0) * gx, y0 + (j as f64 - 1.0) * gy);
+            if i == 0 || j == 0 || i == nx - 1 || j == ny - 1 || !inside_clip(x, y) { 1e9 } else { tip_height(r, t, x, y, allowance) }
+        }).collect();
+        Some(Tips { x0: x0 - gx, y0: y0 - gy, gx, gy, nx, ny, tip })
+    }
+    /// The laps that clear the layer down to `floor`, `step` apart.
+    fn laps(&self, floor: f64, step: f64, climb: bool) -> Vec<Vec<Pt>> {
+        let outlines: Vec<Vec<Pt>> = crate::waterline::contours(&self.tip, self.nx, self.ny, floor - 1e-6)
+            .into_iter()
+            .map(|(p, _)| p.into_iter().map(|q| pt(self.x0 + q.x * self.gx, self.y0 + q.y * self.gy)).collect())
+            .collect();
+        // a cell off the outline, which the grid only places to within a cell
+        crate::cam::clearing_rings(&outlines, self.gx.max(self.gy), step, climb)
     }
 }
 
@@ -488,11 +663,11 @@ fn rect_contour(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
 }
 
 /// Offset finishing (VCarve / Fusion "3D contour", inbox #236): laps that follow the region's outline, each a stepover
-/// further in, the bit riding the model's surface; outermost lap first, a lift between laps.
-fn laps(r: &Relief, m: &Material, region: &[Contour], sample: f64, t: &Tool, step_frac: f64, tp: &mut Toolpath) {
-    let step = 0.002_f64.max(clampf(step_frac, 0.02, 1.0) * t.cut_diameter());
+/// further in, the bit riding the model's surface; outermost lap first.
+fn laps(way: &Way, m: &Material, region: &[Contour], step_frac: f64, tp: &mut Toolpath) {
+    let step = 0.002_f64.max(clampf(step_frac, 0.02, 1.0) * way.t.cut_diameter());
     let start = crate::vecops::same_direction(region);
-    let mut first = true;
+    let mut all: Vec<Vec<Pt>> = Vec::new();
     // ponytail: at most 4,000 laps (a board-wide area at a tiny stepover); more would stop short of the middle
     for k in 0..4000 {
         let rings = if k == 0 { start.clone() } else { crate::vecops::offset_contours(&start, -(k as f64) * step, true) };
@@ -500,38 +675,17 @@ fn laps(r: &Relief, m: &Material, region: &[Contour], sample: f64, t: &Tool, ste
             break;
         }
         for c in rings.iter().filter(|c| c.closed) {
-            let poly = flatten(c, 0.001);
+            let mut poly = flatten(c, 0.001);
             if poly.len() < 3 {
                 continue;
             }
-            let mut pts: Vec<[f64; 3]> = Vec::new();
-            for i in 0..=poly.len() {
-                let (a, b) = (poly[i % poly.len()], poly[(i + 1) % poly.len()]);
-                let n = if i == poly.len() { 1 } else { ((dist(a, b) / sample).ceil() as usize).max(1) };
-                for j in 0..n {
-                    let f = j as f64 / n as f64;
-                    let (x, y) = (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
-                    pts.push([x, y, tip_height(r, t, x, y, 0.0)]);
-                }
-                if i == poly.len() {
-                    break;
-                }
+            if dist(poly[0], poly[poly.len() - 1]) > 1e-9 {
+                poly.push(poly[0]);
             }
-            let st = pt(pts[0][0], pts[0][1]);
-            if !first {
-                if let Some(last) = tp.moves.iter().rev().find_map(|mv| mv.x.zip(mv.y)) {
-                    rapid_to(tp, pt(last.0, last.1), Some(m.retract_z));
-                }
-            }
-            rapid_to(tp, st, Some(m.retract_z));
-            cut_to(tp, st, Some(pts[0][2]));
-            add_simplified(&mut tp.moves, &pts, 0.0005);
-            first = false;
+            all.push(poly);
         }
     }
-    if let Some(last) = tp.moves.iter().rev().find_map(|mv| mv.x.zip(mv.y)) {
-        rapid_to(tp, pt(last.0, last.1), Some(m.retract_z));
-    }
+    cut_laps(way, m, all.into_iter(), tp);
 }
 
 /// Closed vectors flattened, with their boxes: the even-odd "inside" test for a machining boundary (none = all)
@@ -749,9 +903,19 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
     if let (true, Some(rt)) = (op.rough, rough_tool) {
         let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false };
         let sd = crate::cam::step_down(op.rough_stepdown, rt); // never 0: z -= 0 looped for ever
+        let span = if op.relief_area == 2 && !picked { board } else { box_for(rt.cut_diameter() / 2.0) };
+        let tips = (op.rough_way == 1).then(|| Tips::new(r, m, rt, op.allowance, sample, span, &inside_clip)).flatten();
+        // laps wider apart than half the bit would leave wood standing in the corners and the middle
+        let step = 0.002_f64.max(clampf(op.rough_stepover, 0.02, 0.5) * rt.cut_diameter());
         let mut z = -sd;
         while z > -r.depth - 1e-9 {
-            let span = if op.relief_area == 2 && !picked { board } else { box_for(rt.cut_diameter() / 2.0) };
+            if let Some(tips) = &tips {
+                let floor = z.max(-r.depth);
+                let way = Way { r, t: rt, inside_clip: &inside_clip, sample, allowance: op.allowance, floor, reach: step * 1.5 + 2.0 * rt.cut_diameter(), rise: ROUGH_RISE };
+                cut_laps(&way, m, tips.laps(floor, step, op.climb).into_iter(), &mut rough);
+                z -= sd;
+                continue;
+            }
             raster(r, m, along_x, sample, &inside_clip, rt, op.rough_stepover, &mut rough, op.allowance, z.max(-r.depth), true, None, span);
             z -= sd;
         }
@@ -782,7 +946,8 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
         None if op.waterline => crate::waterline::waterline(r, m, finish_tool, op.stepover, op.steep_angle, &inside_clip, &mut fin),
         None if op.relief_way == 2 => {
             let region = if area.is_empty() { vec![rect_contour(span.x0.max(0.0), span.y0.max(0.0), span.x1.min(m.w), span.y1.min(m.h))] } else { area.clone() };
-            laps(r, m, &region, sample, finish_tool, op.stepover, &mut fin);
+            let way = Way { r, t: finish_tool, inside_clip: &inside_clip, sample, allowance: 0.0, floor: f64::MIN, reach: 2.0 * finish_tool.cut_diameter(), rise: finish_tool.cut_diameter() };
+            laps(&way, m, &region, op.stepover, &mut fin);
         }
         None => {
             raster(r, m, along_x, sample, &inside_clip, finish_tool, op.stepover, &mut fin, 0.0, 0.0, false, None, span);

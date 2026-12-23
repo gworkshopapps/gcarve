@@ -2,6 +2,23 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.80 (2026-12-23)
+
+**3D carving lifts far less.** The bit used to go up at the end of every row, even with the next row right beside it. Now it stays down when the way is clear, and lifts only to cross a high part of the model or to reach another area.
+
+Before you cut: 3D toolpaths move differently than before, also in projects you already have. Look at the job in Simulate and make a small test cut first. This was tested with the simulator and by reading the finished G-code back, not in real wood.
+
+New
+- 3D roughing: Roughing path offers Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out).
+
+Fixed
+- 3D roughing and finishing stay down between cuts. On our sample carvings roughing takes about half the calculated time.
+- A slow click into a number box selects the whole value, so typing replaces it.
+- Chinese, Japanese and Korean text sits at the right height in its buttons and boxes.
+
+Good to know
+- On deep 3D jobs, keep the roughing stepover well under 90 %. At that setting the bit can briefly meet about a third more wood than in a full-width cut.
+
 ## 0.1.79 (2026-12-22)
 
 Please update if you run a machine with GCarve Control or export files with several bits. These fixes come from a review of the code. They were tested with the built-in simulator and automatic tests, not on a real machine, so watch the first run closely.

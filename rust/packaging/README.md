@@ -24,6 +24,8 @@ Caches (mine, safe to delete): `rust/target/docker/`, Docker volume `gcarve-rust
 - **macOS**: arm64 slice min 11.0, x86_64 slice min 10.13 (`LC_VERSION_MIN_MACOSX 10.13`); `lipo` universal;
   Info.plist = `rust/packaging/macos/Info.plist.in` (registers `.tlp`, docicon) with LSMinimumSystemVersion 10.13; signed ad-hoc,
   or `GCARVE_CODESIGN_IDENTITY="GCarve Dev"`; release: `GCARVE_RELEASE=1` signs with the Developer ID, then `macos/notarize.sh`; `.dmg` via hdiutil (with an /Applications link).
+  Install window picture = `macos/dmg/background.tiff`, from the hub's kit (`gworkshop/apps-standard/dmg/backgrounds/gcarve.tiff`, new arrow
+  2026-12-22, first used in the release after 0.1.79). Open the finished DMG once and look at it before it goes out.
 - **Windows**: icon (`app/branding/appicon.ico`) + VERSIONINFO from `windows/gcarve.rc.in` (windres object
   passed as a link arg, no build.rs change); GUI subsystem via `-Wl,--subsystem,windows`. Zip = gcarve.exe,
   README.txt, run-tests.cmd, samples\ (libgcc linked statically). The x64 zip also has software\ = Mesa's software OpenGL,
@@ -54,6 +56,10 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.79 (2026-12-22): Windows 11 laptop (setup, both win7 zips, save over a project, two quick starts, close refused during a
+  simulator job, uninstall, 0.1.78 updating itself), Mac arm64 + Rosetta (and 0.1.78 updating itself), Linux desktop (UTM, Debian 13:
+  ARM .deb, x86_64 archive), all four Linux packages in containers. Over ssh keep the session open after `uninstall.exe /S`: its helper dies with it.
+- Every release text ends with `<!-- urgent-since: 0.1.79 -->` (or a newer urgent version): older copies then open the update box by themselves.
 - macOS: `macos/test.sh` ran the universal app natively (arm64) and under Rosetta (x86_64) on macOS 26; both
   rendered showcase.tlp correctly (screenshot checked). `codesign --verify --deep --strict` passes.
 - Linux arm64: `linux/test.sh` in debian:bookworm-slim with Xvfb + Mesa llvmpipe: renders showcase.tlp (checked).

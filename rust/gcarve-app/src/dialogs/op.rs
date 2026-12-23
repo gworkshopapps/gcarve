@@ -252,6 +252,7 @@ impl OpDialog {
         op.rest = k == OpType::Relief && op.rest && !op.waterline;
         op.turn = k == OpType::Pocket && op.turn && doc.material.rotary.is_some();
         op.waterline = k == OpType::Relief && op.waterline;
+        op.rough_way = if k == OpType::Relief { op.rough_way } else { 0 };
         (op.relief_way, op.relief_area) = if k == OpType::Relief { (op.relief_way, op.relief_area) } else { (0, 0) };
         op.rough_stepdown = super::eval_len(&self.rough_step, doc).unwrap_or(op.rough_stepdown).max(0.0);
         op.rough_stepover = (self.rough_pct as f64 / 100.0).clamp(0.05, 1.0);
@@ -692,6 +693,17 @@ impl OpDialog {
                         let rough = self.op.rough;
                         ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing tool")));
                         ui.add_enabled_ui(rough, |ui| tool_combo(ui, "rough-tool", &mut self.op.clear_tool, &doc.tools, None, col));
+                        ui.end_row();
+                        ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing path")));
+                        ui.add_enabled_ui(rough, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(col);
+                                combo(ui, "rough-way", &mut self.op.rough_way, &[(0, i18n::t("Rows")), (1, i18n::t("Laps following the model"))], 220.0);
+                                if self.op.rough_way == 1 {
+                                    hint(ui, i18n::t("Laps go round the model's shape at each depth, from the inside out, at most half the bit apart."));
+                                }
+                            });
+                        });
                         ui.end_row();
                         ui.add_enabled(rough, egui::Label::new(unit_label(i18n::t("Rough pass depth"), doc)));
                         ui.add_enabled_ui(rough, |ui| {

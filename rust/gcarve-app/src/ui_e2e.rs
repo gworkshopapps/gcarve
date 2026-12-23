@@ -796,7 +796,7 @@ fn a_model_picked_on_the_drawing_is_cut_out_viewed_in_3d_and_finished_with_laps(
     h.run_steps(3);
     h.state_mut().test_push("kind:7");
     h.run_steps(4);
-    for (combo, choice) in [("Rows", "Laps following the outline"), ("The model's box", "Only where the model stands")] {
+    for (combo, choice) in [("Rows", "Laps following the outline"), ("The model's box", "Only where the model stands"), ("Rows", "Laps following the model")] {
         let c = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::ComboBox && n.value == combo).unwrap_or_else(|| panic!("no {combo:?} drop-down"));
         if let Some(node) = h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == c.id) {
             node.scroll_to_me();
@@ -821,10 +821,10 @@ fn a_model_picked_on_the_drawing_is_cut_out_viewed_in_3d_and_finished_with_laps(
     assert!(!h.state_mut().test_op_open(), "OK closed it: {:?}", nodes(&h).into_iter().filter(|n| n.role == accesskit::Role::Window).map(|n| n.label).collect::<Vec<_>>());
     let doc = h.state_mut().test_doc();
     let op = doc.ops.iter().find(|o| o.kind == gcarve_core::document::OpType::Relief).expect("the 3D toolpath");
-    assert_eq!((op.relief_way, op.relief_area), (2, 1));
+    assert_eq!((op.relief_way, op.relief_area, op.rough_way), (2, 1, 1));
     let back = gcarve_core::project::load_project(&gcarve_core::project::save_project(&doc)).expect("loads");
     let op = back.ops.iter().find(|o| o.kind == gcarve_core::document::OpType::Relief).unwrap();
-    assert_eq!((op.relief_way, op.relief_area), (2, 1), "kept in the project");
+    assert_eq!((op.relief_way, op.relief_area, op.rough_way), (2, 1, 1), "kept in the project");
     // in Simulate the sheet bar's 3D button turns the carved board (it did nothing there)
     h.state_mut().test_push("mode:Simulate");
     h.run_steps(8);
@@ -1430,6 +1430,42 @@ fn a_click_into_a_value_box_replaces_its_value_and_an_unreadable_one_stops_ok() 
     press_ok(&mut h);
     assert!(!open(&h));
     assert_eq!(h.state_mut().test_doc().material.t, 0.5, "the new thickness is in");
+}
+
+/// GBurn 2026-12-22: a press held over 0.8 s is no click for egui, and typing was then added to the old number.
+/// Slow press, quick or slow press that slips a few pixels: the value is replaced. A real drag keeps the part it marked.
+#[test]
+fn a_slow_press_into_a_value_box_replaces_its_value_and_a_drag_marks_a_part() {
+    // what the Thickness box holds after press at `from`, `held` frames (0.25 s each), release at `to`, "9" typed
+    let after = |from: f32, to: f32, held: usize| {
+        let mut h = harness(false);
+        h.state_mut().test_push("board");
+        h.run_steps(6);
+        let f = nodes(&h).into_iter().filter(|n| n.role == accesskit::Role::TextInput).nth(4).expect("the Thickness box");
+        assert_eq!(f.value, "0.750");
+        let r = h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == f.id).expect("the box").rect();
+        let at = |x: f32| egui::pos2(r.left() + x, r.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.event(egui::Event::PointerMoved(at(from)));
+        h.run_steps(1);
+        h.event(button(at(from), true));
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(at(to)));
+        h.run_steps(held);
+        h.event(button(at(to), false));
+        h.run_steps(2);
+        h.event(egui::Event::Text("9".into()));
+        h.run_steps(2);
+        nodes(&h).into_iter().find(|n| n.id == f.id).expect("the box").value
+    };
+    assert_eq!(after(20.0, 20.0, 0), "9", "a quick click");
+    assert_eq!(after(20.0, 20.0, 6), "9", "a press held for over a second");
+    for x in 12..32 {
+        assert_eq!(after(x as f32, x as f32 + 3.0, 1), "9", "a quick click that slips 3 px at {x}");
+        assert_eq!(after(x as f32, x as f32 + 3.0, 6), "9", "a slow press that slips 3 px at {x}");
+    }
+    let part = after(4.0, 26.0, 6);
+    assert!(part.starts_with('9') && part.len() > 1 && part.len() < 6, "a drag replaces only what it marked: {part}");
 }
 
 /// Owner 2026-12-15: "when renaming the sheets it does not allow you to press enter or click a checkmark". The

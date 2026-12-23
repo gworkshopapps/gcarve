@@ -98,12 +98,33 @@ fn weighted(bytes: Vec<u8>, wght: f32) -> FontData {
     d
 }
 
+/// (ascent, line height) of a font in ems, as egui reads them
+fn line_metrics(font: &[u8]) -> Option<(f32, f32)> {
+    let f = ttf_parser::Face::parse(font, 0).ok()?;
+    let em = f.units_per_em() as f32;
+    Some((f.ascender() as f32 / em, (f.ascender() as f32 - f.descender() as f32 + f.line_gap() as f32) / em))
+}
+
+/// the UI font's `line_metrics`, set by `install`
+static UI_LINE: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
+
+/// `FontTweak::y_offset_factor` that puts a fallback font on the UI font's baseline. egui centres a fallback font by its
+/// line height instead, so one with a big line gap (Hiragino on the Mac) sat too high and lost its tops.
+pub fn baseline_shift(font: &[u8]) -> f32 {
+    let ui = UI_LINE.lock().ok().and_then(|g| *g);
+    let (Some((ui_asc, ui_h)), Some((asc, h))) = (ui, line_metrics(font)) else { return 0.0 };
+    ui_asc - asc - 0.5 * (ui_h - h)
+}
+
 pub fn install(ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     let (ui, mono) = (system_ui(), system_mono());
     #[cfg(target_arch = "wasm32")]
     let (ui, mono): (Option<(Vec<u8>, Vec<u8>)>, Option<Vec<u8>>) = (None, None);
     let (reg, bold) = ui.unwrap_or_else(|| (INTER.to_vec(), INTER.to_vec()));
+    if let Ok(mut g) = UI_LINE.lock() {
+        *g = line_metrics(&reg);
+    }
     let mut f = FontDefinitions::default();
     f.font_data.insert("ui".into(), Arc::new(weighted(reg, 400.0)));
     f.font_data.insert("ui-bold".into(), Arc::new(weighted(bold, 700.0)));
@@ -118,7 +139,10 @@ pub fn install(ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     let cjk = WEB_CJK.lock().ok().and_then(|g| g.as_ref().filter(|(l, _)| *l == crate::i18n::current()).map(|(_, b)| b.clone()));
     if let Some(cjk) = cjk {
-        f.font_data.insert("cjk".into(), Arc::new(FontData::from_owned(cjk)));
+        let y_offset_factor = baseline_shift(&cjk);
+        let mut d = FontData::from_owned(cjk);
+        d.tweak.y_offset_factor = y_offset_factor;
+        f.font_data.insert("cjk".into(), Arc::new(d));
         f.families.get_mut(&FontFamily::Proportional).unwrap().push("cjk".into());
         f.families.get_mut(&FontFamily::Monospace).unwrap().push("cjk".into()); // the Control console
     }
@@ -131,4 +155,39 @@ pub fn install(ctx: &egui::Context) {
         f.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "mono".into());
     }
     ctx.set_fonts(f);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// Lays out "H" + a CJK character with the real fonts: the character must stay inside its row and sit on the baseline
+    #[test]
+    fn chinese_japanese_and_korean_sit_on_the_baseline() {
+        let web = |l: &str| std::fs::read(format!("{}/../gcarve-app/web/fonts/cjk-{l}.otf", env!("CARGO_MANIFEST_DIR"))).ok();
+        for (lang, ch) in [("ja", '設'), ("zh", '设'), ("ko", '설')] {
+            for font in [system_cjk(lang), web(lang)].into_iter().flatten() {
+                let ctx = egui::Context::default();
+                install(&ctx); // sets the UI metrics
+                let mut d = FontData::from_owned(font.clone());
+                d.tweak.y_offset_factor = baseline_shift(&font);
+                let mut f = FontDefinitions::default();
+                f.font_data.insert("ui".into(), Arc::new(weighted(system_ui().map_or(INTER.to_vec(), |u| u.0), 400.0)));
+                f.font_data.insert("cjk".into(), Arc::new(d));
+                f.families.insert(FontFamily::Proportional, vec!["ui".into(), "cjk".into()]);
+                ctx.set_fonts(f);
+                let mut ink = vec![];
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let g = ui.painter().layout_no_wrap(format!("H{ch}"), egui::FontId::proportional(40.0), egui::Color32::WHITE);
+                    let row = &g.rows[0];
+                    ink = row.glyphs.iter().map(|g| (g.pos.y + g.uv_rect.offset.y, g.pos.y + g.uv_rect.offset.y + g.uv_rect.size.y, row.size.y)).collect();
+                });
+                out.textures_delta.clear();
+                let (h, c) = (ink[0], ink[1]);
+                assert!(c.0 >= 0.0 && c.1 <= c.2, "{lang}: ink {} to {} in a row of {}", c.0, c.1, c.2);
+                // CJK characters hang a little below the baseline: 3 to 15 % of the size
+                assert!((0.02 * 40.0..0.16 * 40.0).contains(&(c.1 - h.1)), "{lang}: bottom {} against H at {}", c.1, h.1);
+            }
+        }
+    }
 }

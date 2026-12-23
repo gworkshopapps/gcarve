@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "原点復帰をせずにロックが解除されたため、機械は現在位置を把握していません。原点復帰を行うか、このワーク原点から加工が収まることを確認してください。",
 "A job is running: press Stop first, then close the window": "加工中です。先に停止を押してから、ウィンドウを閉じてください",
 "Stop": "停止",
-"Resume from line {n}": "{n} 行目から再開"
+"Resume from line {n}": "{n} 行目から再開",
+"Roughing path": "荒加工の経路",
+"Laps following the model": "モデルに沿った周回",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "各深さでモデルの形に沿って内側から外側へ周回します。間隔は最大で工具径の半分です。",
+"Choose how 3D roughing clears the board": "3D荒加工の進め方を選ぶ",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "3Dツールパスで「先に層ごとに荒加工」にチェックを入れ、「荒加工の経路」で「行」(往復)か「モデルに沿った周回」(各深さで形に沿って内側から外側へ)を選びます。どちらも、通り道が空いていれば切削の間も工具を下げたままにし、モデルを越えるときだけ上げます。"
 }

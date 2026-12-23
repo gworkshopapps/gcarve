@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "La macchina è stata sbloccata senza azzeramento degli assi, quindi non sa dove si trova: esegui l'azzeramento o assicurati che il lavoro ci stia da questo zero pezzo.",
 "A job is running: press Stop first, then close the window": "Un lavoro è in corso: premi prima Stop, poi chiudi la finestra",
 "Stop": "Stop",
-"Resume from line {n}": "Riprendi dalla riga {n}"
+"Resume from line {n}": "Riprendi dalla riga {n}",
+"Roughing path": "Percorso di sgrossatura",
+"Laps following the model": "Giri lungo il modello",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "I giri seguono la forma del modello a ogni profondità, dall'interno verso l'esterno, distanti al massimo mezza fresa.",
+"Choose how 3D roughing clears the board": "Scegliere come la sgrossatura 3D svuota la tavola",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "Nel percorso 3D spunta Sgrossa prima a strati, poi Percorso di sgrossatura: Righe (avanti e indietro) o Giri lungo il modello (intorno alla sua forma a ogni profondità, dall'interno verso l'esterno). In entrambi i casi la fresa resta giù tra i tagli dove il passaggio è libero e si alza solo per attraversare il modello."
 }

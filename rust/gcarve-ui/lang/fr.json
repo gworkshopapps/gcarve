@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "La machine a été déverrouillée sans prise d'origine, elle ne sait donc pas où elle est : faites la prise d'origine ou vérifiez que le travail tient à partir de ce zéro pièce.",
 "A job is running: press Stop first, then close the window": "Un travail est en cours : appuyez d'abord sur Stop, puis fermez la fenêtre",
 "Stop": "Stop",
-"Resume from line {n}": "Reprendre à la ligne {n}"
+"Resume from line {n}": "Reprendre à la ligne {n}",
+"Roughing path": "Trajet d'ébauche",
+"Laps following the model": "Tours suivant le modèle",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "Les tours suivent la forme du modèle à chaque profondeur, de l'intérieur vers l'extérieur, espacés d'une demi-fraise au plus.",
+"Choose how 3D roughing clears the board": "Choisir comment l'ébauche 3D dégage la planche",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "Dans le parcours 3D, cochez Ébaucher d'abord par couches, puis Trajet d'ébauche : Lignes (aller-retour) ou Tours suivant le modèle (autour de sa forme à chaque profondeur, de l'intérieur vers l'extérieur). Dans les deux cas, la fraise reste en bas entre les coupes quand le passage est libre et ne remonte que pour franchir le modèle."
 }

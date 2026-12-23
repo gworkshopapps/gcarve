@@ -310,6 +310,41 @@ fn compare_sample_pipeline_matches_cpp() {
     assert_eq!(strs(&c["safety"]), cam::safety_issues(&ops, &tools, &gen, &m));
 }
 
+/// 3D rows: C++ lifted at the end of every row, we stay down (inbox #471). So: the same toolpaths, and every point C++
+/// cuts at is one of ours.
+fn compare_cuts(cpp: &[Toolpath], rust: &[Toolpath]) -> Result<f64, String> {
+    if cpp.len() != rust.len() {
+        return Err(format!("{} paths (C++) vs {} (Rust)", cpp.len(), rust.len()));
+    }
+    let mut worst: f64 = 0.0;
+    for (a, b) in cpp.iter().zip(rust) {
+        if a.name != b.name || a.tool != b.tool || a.feed_xy != b.feed_xy || a.feed_z != b.feed_z {
+            return Err(format!("{:?} vs {:?}", a.name, b.name));
+        }
+        let cuts = |tp: &Toolpath| -> Vec<[f64; 3]> { tp.moves.iter().filter(|m| m.kind == MoveType::Linear).map(|m| [m.x.unwrap(), m.y.unwrap(), m.z.unwrap()]).collect() };
+        let ours = cuts(b);
+        for p in cuts(a) {
+            let d = ours.iter().map(|q| (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max)).fold(f64::MAX, f64::min);
+            // a row cut the other way round is thinned from its other end, by at most the thinning's 0.0005 in
+            if d > EPS && !ours.windows(2).any(|w| on_line(p, w[0], w[1])) {
+                return Err(format!("{}: C++ cuts at {p:?}, {d} from ours", a.name));
+            }
+            worst = worst.max(if d > EPS { 0.0 } else { d });
+        }
+    }
+    Ok(worst)
+}
+
+/// `p` within 0.001 in of the line from `a` to `b`
+fn on_line(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> bool {
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let sub = |u: [f64; 3], v: [f64; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+    let ab = sub(b, a);
+    let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-18)).clamp(0.0, 1.0);
+    let e = sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]);
+    dot(e, e).sqrt() < 0.001
+}
+
 #[test]
 fn relief_and_sim_match_cpp() {
     let c = data("relief_sim.json");
@@ -349,11 +384,11 @@ fn relief_and_sim_match_cpp() {
     let bnd = contours(&c["boundary"]);
     let a = generate_relief(&op, &ball, Some(&flat), &r, &m, None);
     assert_eq!(strs(&c["warnings"]), a.warnings);
-    let d1 = compare(&paths(&c["rough_finish"]), &a.paths).unwrap_or_else(|e| panic!("relief rough+finish: {e}"));
+    let d1 = compare_cuts(&paths(&c["rough_finish"]), &a.paths).unwrap_or_else(|e| panic!("relief rough+finish: {e}"));
     let b = generate_relief(&op, &ball, None, &r, &m, Some(&bnd));
-    let d2 = compare(&paths(&c["bounded"]), &b.paths).unwrap_or_else(|e| panic!("relief bounded: {e}"));
+    let d2 = compare_cuts(&paths(&c["bounded"]), &b.paths).unwrap_or_else(|e| panic!("relief bounded: {e}"));
     let cc = generate_relief(&op_y, &vee, None, &rm, &m, None);
-    let d3 = compare(&paths(&c["vee_y_mirror"]), &cc.paths).unwrap_or_else(|e| panic!("relief vee/y/mirror: {e}"));
+    let d3 = compare_cuts(&paths(&c["vee_y_mirror"]), &cc.paths).unwrap_or_else(|e| panic!("relief vee/y/mirror: {e}"));
     println!("relief max diff {d1:.1e} {d2:.1e} {d3:.1e}");
 
     let sm: Material = of(&c["sim_material"]);

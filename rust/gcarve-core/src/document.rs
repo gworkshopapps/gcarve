@@ -464,6 +464,9 @@ pub struct Op {
     /// (JSON "reliefWay"), 2 laps that follow the outline inwards, a stepover apart (offset / 3D contour). Waterline is
     /// its own switch above
     pub relief_way: u8,
+    /// relief roughing: 0 rows (`raster_angle`), 1 laps that follow the model's shape at each layer (JSON "roughWay" when
+    /// set, inbox #471, Rust only)
+    pub rough_way: u8,
     /// relief: where to machine when no boundary vectors are picked: 0 the model's box (+ a bit radius), 1 only where the
     /// model stands (its outline + a bit radius), 2 the whole board (JSON "reliefArea")
     pub relief_area: u8,
@@ -588,6 +591,7 @@ impl Default for Op {
             waterline: false,
             steep_angle: 0.0,
             relief_way: 0,
+            rough_way: 0,
             relief_area: 0,
             fit_holes: false,
             start_first: false,

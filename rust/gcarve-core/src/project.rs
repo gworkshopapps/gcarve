@@ -394,6 +394,9 @@ pub(crate) fn op_json(op: &Op, tools: &[Tool]) -> Value {
     if op.relief_way != 0 {
         m.insert("reliefWay".into(), json!(op.relief_way));
     }
+    if op.rough_way != 0 {
+        m.insert("roughWay".into(), json!(op.rough_way));
+    }
     if op.relief_area != 0 {
         m.insert("reliefArea".into(), json!(op.relief_area));
     }
@@ -522,6 +525,7 @@ pub(crate) fn op_from(o: &Value, tool_count: i32) -> Op {
         waterline: flag(o, "waterline", false),
         steep_angle: num(o, "steepAngle", 0.0).clamp(0.0, 85.0),
         relief_way: int(o, "reliefWay", 0).clamp(0, 2) as u8,
+        rough_way: int(o, "roughWay", 0).clamp(0, 1) as u8,
         relief_area: int(o, "reliefArea", 0).clamp(0, 2) as u8,
         fit_holes: flag(o, "fitHoles", false),
         start_first: flag(o, "startFirst", false),

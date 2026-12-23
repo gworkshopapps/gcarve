@@ -815,6 +815,58 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
     res
 }
 
+/// `boundary` and every ring inside it, a stepover apart, until nothing is left.
+fn ring_levels(boundary: &PathsD, step: f64) -> Vec<PathsD> {
+    // Each ring is the previous one moved in by a stepover (as the C++ engine does). Round joins add points ring after
+    // ring (a 40 in pocket reached 1.3 million, a panel of 278 shapes 7 million), so a heavy ring is thinned by a
+    // tenth of the arc tolerance before it is offset again: the shape stays within 0.00005 in per level, the point
+    // count stays near the boundary's, and each offset stays cheap (offsetting from the boundary every time was 0.4 s
+    // a ring on a busy panel).
+    let mut levels = vec![boundary.clone()];
+    loop {
+        let mut prev = levels.last().unwrap().clone();
+        if prev.iter().map(Vec::len).sum::<usize>() > 2000 {
+            prev = simplify_paths(&prev, TOL / 10.0, true);
+        }
+        let next = offset_region(&prev, -step);
+        if next.is_empty() {
+            break;
+        }
+        levels.push(next);
+        if levels.len() > 10000 {
+            break; // safety
+        }
+    }
+    levels
+}
+
+/// The rings in cutting order (each wall's chain from the inside out), closed, turned for climb or conventional cutting.
+fn cut_rings(levels: &[PathsD], climb: bool) -> Vec<Vec<Pt>> {
+    let mut rings: Vec<Vec<Pt>> = Vec::new();
+    for (mut p, _) in order_rings(levels) {
+        let hole = !is_positive(&p);
+        let mut ccw = !hole; // climb with CW spindle: outer walls CCW, island walls CW
+        if !climb {
+            ccw = !ccw;
+        }
+        if is_positive(&p) != ccw {
+            p.reverse();
+        }
+        let mut pts = pts_of(&p);
+        pts.push(pts[0]);
+        rings.push(pts);
+    }
+    rings
+}
+
+/// Rings that clear the area inside `outlines` (even-odd: outlines within outlines are islands), kept `inset` off them,
+/// `step` apart, in cutting order.
+pub(crate) fn clearing_rings(outlines: &[Vec<Pt>], inset: f64, step: f64, climb: bool) -> Vec<Vec<Pt>> {
+    let polys: PathsD = outlines.iter().filter(|p| p.len() >= 3).map(|p| p.iter().map(|q| PointD::new(q.x, q.y)).collect()).collect();
+    let boundary = simplify_paths(&offset_region(&union_subjects_d(&polys, FillRule::EvenOdd, PREC), -inset), inset / 4.0, true);
+    if boundary.is_empty() { Vec::new() } else { cut_rings(&ring_levels(&boundary, step), climb) }
+}
+
 /// Offset-strategy pocket: concentric rings from the boundary inward, cut inside-out per depth pass.
 /// ponytail: no raster strategy yet; add raster when a user needs it for long thin pockets.
 pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) -> CamResult {
@@ -868,46 +920,14 @@ pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material)
         res.paths.push(pocket_raster(op, tool, &boundary, step, m));
         return res;
     }
-    // Each ring is the previous one moved in by a stepover (as the C++ engine does). Round joins add points ring after
-    // ring (a 40 in pocket reached 1.3 million, a panel of 278 shapes 7 million), so a heavy ring is thinned by a
-    // tenth of the arc tolerance before it is offset again: the shape stays within 0.00005 in per level, the point
-    // count stays near the boundary's, and each offset stays cheap (offsetting from the boundary every time was 0.4 s
-    // a ring on a busy panel).
-    let mut levels = vec![boundary.clone()];
-    loop {
-        let mut prev = levels.last().unwrap().clone();
-        if prev.iter().map(Vec::len).sum::<usize>() > 2000 {
-            prev = simplify_paths(&prev, TOL / 10.0, true);
-        }
-        let next = offset_region(&prev, -step);
-        if next.is_empty() {
-            break;
-        }
-        levels.push(next);
-        if levels.len() > 10000 {
-            break; // safety
-        }
-    }
+    let levels = ring_levels(&boundary, step);
     let prof = std::env::var_os("GCARVE_PROF").is_some();
     if prof {
         eprintln!("pocket: {} levels, {} rings, {} points, boundary {} points", levels.len(), levels.iter().map(Vec::len).sum::<usize>(), levels.iter().flatten().map(Vec::len).sum::<usize>(), boundary.iter().map(Vec::len).sum::<usize>());
     }
     let inside_boundary = |q: Pt| boundary.iter().filter(|p| inside(q, p)).count() % 2 == 1;
 
-    let mut rings: Vec<Vec<Pt>> = Vec::new();
-    for (mut p, _) in order_rings(&levels) {
-        let hole = !is_positive(&p);
-        let mut ccw = !hole; // climb with CW spindle: outer walls CCW, island walls CW
-        if !op.climb {
-            ccw = !ccw;
-        }
-        if is_positive(&p) != ccw {
-            p.reverse();
-        }
-        let mut pts = pts_of(&p);
-        pts.push(pts[0]);
-        rings.push(pts);
-    }
+    let rings = cut_rings(&levels, op.climb);
     if rings.is_empty() {
         return res;
     }

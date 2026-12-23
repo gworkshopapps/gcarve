@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "Die Maschine wurde ohne Referenzfahrt entsperrt und kennt ihre Position nicht: Führe eine Referenzfahrt aus, oder stelle sicher, dass der Auftrag von diesem Werkstücknullpunkt aus passt.",
 "A job is running: press Stop first, then close the window": "Ein Auftrag läuft: Drücke zuerst Stopp, dann schließe das Fenster",
 "Stop": "Stopp",
-"Resume from line {n}": "Weiter ab Zeile {n}"
+"Resume from line {n}": "Weiter ab Zeile {n}",
+"Roughing path": "Schruppweg",
+"Laps following the model": "Runden entlang des Modells",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "Die Runden folgen in jeder Tiefe der Form des Modells, von innen nach außen, höchstens einen halben Fräser auseinander.",
+"Choose how 3D roughing clears the board": "Wählen, wie das 3D-Schruppen das Brett ausräumt",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "Im 3D-Werkzeugweg Zuerst in Schichten ausräumen anhaken, dann Schruppweg: Zeilen (hin und her) oder Runden entlang des Modells (in jeder Tiefe um seine Form, von innen nach außen). Bei beiden bleibt der Fräser zwischen den Schnitten unten, wo der Weg frei ist, und hebt nur ab, um das Modell zu überqueren."
 }

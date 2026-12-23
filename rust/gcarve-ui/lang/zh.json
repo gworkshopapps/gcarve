@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "机器在未回零的情况下解锁，因此不知道自己的位置：请先回零，或确认从此工件零点开始加工不会超出行程。",
 "A job is running: press Stop first, then close the window": "正在加工：请先按停止，再关闭窗口",
 "Stop": "停止",
-"Resume from line {n}": "从第 {n} 行继续"
+"Resume from line {n}": "从第 {n} 行继续",
+"Roughing path": "粗加工路径",
+"Laps following the model": "沿模型绕圈",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "每个深度都沿模型形状由内向外绕圈，间距最多为刀具直径的一半。",
+"Choose how 3D roughing clears the board": "选择 3D 粗加工的清料方式",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "在 3D 刀具路径中勾选“先分层粗加工”，然后选择“粗加工路径”：“行”（来回）或“沿模型绕圈”（每个深度沿其形状由内向外）。两种方式在通道畅通时都会在切削之间保持下刀，只在越过模型时抬刀。"
 }

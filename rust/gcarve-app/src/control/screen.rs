@@ -82,9 +82,62 @@ impl Keeper {
     }
 }
 
+/// The browser's keeper: the same hand-over, with a 5 ms page timer in place of the thread. A frame comes every 17 to
+/// 33 ms (100 on a slow computer) and one buffer full of short 3D moves is cut in less: the bit stood still in the cut.
+/// ponytail: the timer shares the page's one thread, so a single very long frame still delays it; a worker if that shows
+#[cfg(target_arch = "wasm32")]
+struct Keeper {
+    slot: std::rc::Rc<std::cell::RefCell<(Link, bool)>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Keeper {
+    fn new() -> Self {
+        use wasm_bindgen::{closure::Closure, JsCast};
+        let slot = std::rc::Rc::new(std::cell::RefCell::new((Link::default(), true)));
+        let weak = std::rc::Rc::downgrade(&slot);
+        let tick = Closure::<dyn FnMut()>::new(move || {
+            let Some(slot) = weak.upgrade() else { return };
+            // a hidden page sent the hold by itself: nothing moves on until it is in front again
+            if web_sys::window().and_then(|w| w.document()).is_none_or(|d| d.hidden()) {
+                return;
+            }
+            if let Ok(mut g) = slot.try_borrow_mut() {
+                if !g.1 {
+                    g.0.update(Self::clock());
+                }
+            };
+        });
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 5);
+        }
+        tick.forget(); // lives as long as the page
+        Keeper { slot }
+    }
+    fn clock() -> f64 {
+        web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now() / 1000.0)
+    }
+    fn now(&self) -> f64 {
+        Self::clock()
+    }
+    fn take(&self, link: &mut Link) {
+        let mut g = self.slot.borrow_mut();
+        if !g.1 {
+            std::mem::swap(link, &mut g.0);
+            g.1 = true;
+        }
+    }
+    fn give(&self, link: &mut Link) {
+        let mut g = self.slot.borrow_mut();
+        if g.1 {
+            std::mem::swap(link, &mut g.0);
+            g.1 = false;
+        }
+    }
+}
+
 pub struct ControlApp {
     link: Link,
-    #[cfg(not(target_arch = "wasm32"))]
     keeper: Keeper,
     cfg: Settings,
     files: Files,
@@ -206,7 +259,6 @@ impl ControlApp {
             port_text: cfg.port.to_string(),
             serial_ports: Link::serial_ports(),
             link,
-            #[cfg(not(target_arch = "wasm32"))]
             keeper: Keeper::new(),
             cfg,
             files: Files::default(),
@@ -931,10 +983,8 @@ impl eframe::App for ControlApp {
         crate::app::end_process_on_mac();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        #[cfg(not(target_arch = "wasm32"))]
         self.keeper.take(&mut self.link);
         self.frame(ui);
-        #[cfg(not(target_arch = "wasm32"))]
         self.keeper.give(&mut self.link);
     }
 }
@@ -944,10 +994,7 @@ impl ControlApp {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let was_streaming = self.link.streaming;
-        #[cfg(not(target_arch = "wasm32"))]
         self.link.update(self.keeper.now());
-        #[cfg(target_arch = "wasm32")]
-        self.link.update(now);
         self.demo_step(now);
         // the close button is easily hit: like Disconnect, it doesn't work while a job runs
         if self.link.streaming && ctx.input(|i| i.viewport().close_requested()) {
@@ -1088,6 +1135,171 @@ mod tests {
         assert!(!moved(&mut h, egui::Key::ArrowRight), "a dialog is open");
         h.state_mut().surfacing = None;
         assert!(moved(&mut h, egui::Key::ArrowRight), "a click elsewhere gives the keys back");
+    }
+
+    /// Every button that moves the machine or runs a job, pressed with the mouse against the simulated controller. GBurn's
+    /// Start closed its card and started nothing for two weeks (Dec 2026): its tests started jobs by command.
+    #[test]
+    fn every_button_that_moves_the_machine_works_with_the_mouse() {
+        type H = egui_kittest::Harness<'static, ControlApp>;
+        crate::ui_e2e::sandbox();
+        // tall enough that nothing has to be scrolled into view
+        let mut h: H = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 1500.0)).with_max_steps(400).build_eframe(|cc| ControlApp::new(cc, None));
+        h.run_steps(3);
+        fn link<R>(h: &mut H, f: impl FnOnce(&mut Link) -> R) -> R {
+            let a = h.state_mut();
+            a.keeper.take(&mut a.link);
+            let r = f(&mut a.link);
+            a.keeper.give(&mut a.link);
+            r
+        }
+        // the machine runs on the real clock
+        fn wait(h: &mut H, what: &str, f: impl Fn(&Link) -> bool) {
+            let t0 = std::time::Instant::now();
+            while t0.elapsed().as_secs() < 20 {
+                h.run_steps(1);
+                if link(h, |l| f(l)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{what}: {:?}", link(h, |l| (l.state().to_string(), l.st.mpos, l.last_error.clone(), l.log.clone())));
+        }
+        // the label's button (`dialog` = the one in the open dialog, not the panel's), pressed and let go with the pointer
+        fn press(h: &mut H, label: &str, dialog: bool) {
+            use egui_kittest::kittest::{By, NodeT, Queryable};
+            h.run_steps(3);
+            let at: Vec<egui::Rect> = h.root().query_all(By::new())
+                .filter(|n| {
+                    let a = n.accesskit_node();
+                    a.label().as_deref() == Some(label) && !a.is_disabled() && matches!(a.role(), egui::accesskit::Role::Button | egui::accesskit::Role::CheckBox)
+                })
+                .map(|n| n.rect())
+                .filter(|r| !dialog || (380.0..900.0).contains(&r.center().x))
+                .collect();
+            assert_eq!(at.len(), 1, "one enabled button {label:?}: {at:?}");
+            let pos = at[0].center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+        }
+        // a stop ends with the controller's reset, a moment after it stands still: a person is never that quick
+        fn stopped(h: &mut H, what: &str) {
+            wait(h, what, |l| !l.streaming && l.st.rpm == 0.0 && l.idle());
+            for _ in 0..10 {
+                h.run_steps(1);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            let was = link(h, |l| (l.st.mpos.x, l.st.mpos.y, l.st.mpos.z));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            h.run_steps(1);
+            assert_eq!(link(h, |l| (l.st.mpos.x, l.st.mpos.y, l.st.mpos.z)), was, "{what}: nothing moves any more");
+        }
+        let idle = |l: &Link| l.idle();
+        let pos = |h: &mut H| link(h, |l| l.st.mpos);
+        // Start, tick the box, Start in the card: the job must run and the card must be gone
+        fn start(h: &mut H, button: &str) {
+            press(h, button, false);
+            assert!(h.state().start.as_ref().is_some_and(|d| d.errors.is_empty()), "{button} opens the check without errors");
+            press(h, "I checked all of this", true);
+            press(h, "Start", true);
+            assert!(h.state().start.is_none() && link(h, |l| l.streaming), "{button}: the job runs");
+        }
+
+        press(&mut h, "Connect", false);
+        wait(&mut h, "Connect", |l| l.connected() && l.alarm());
+        press(&mut h, "Unlock", false);
+        wait(&mut h, "Unlock", idle);
+        press(&mut h, "4", false);
+        for (b, k) in [("X+", 0), ("Y+", 1), ("Z\u{2212}", 2), ("X\u{2212}", 0), ("X+", 0)] {
+            let was = pos(&mut h);
+            press(&mut h, b, false);
+            wait(&mut h, b, |l| {
+                let d = [l.st.mpos.x - was.x, l.st.mpos.y - was.y, l.st.mpos.z - was.z][k];
+                idle(l) && (d.abs() - 4.0).abs() < 0.01 && (d > 0.0) == b.ends_with('+')
+            });
+            if b.starts_with('Z') {
+                press(&mut h, "1", false); // up an inch, clear of the simulator's plate at -4
+                press(&mut h, "Z+", false);
+                wait(&mut h, "Z+", |l| idle(l) && (l.st.mpos.z + 3.0).abs() < 0.01);
+                press(&mut h, "4", false);
+            }
+        }
+        press(&mut h, "Zero XYZ", false);
+        wait(&mut h, "Zero XYZ", |l| idle(l) && l.work_zero_set() && l.st.wpos().x.abs() + l.st.wpos().y.abs() + l.st.wpos().z.abs() < 0.001);
+
+        // a job with a tool change: Start, Hold, Resume, the new bit, Stop, Resume from line, STOP
+        let mut g = String::from("G20 G90\nT1 M6\nM3 S10000\nG0 X0 Y0 Z0.2\nG1 Z-0.1 F60\nG1 X2 F60\nG0 Z0.5\nM5\nT2 M6\nM3 S10000\nG0 X0 Y0\nG1 Z-0.1 F60\n");
+        (1..=200).for_each(|i| g += &format!("G1 X{:.2} F60\n", i as f64 * 0.1));
+        g += "G0 Z0.5\nM5\nM30\n";
+        link(&mut h, |l| l.load_program("job.nc", &g));
+        start(&mut h, "Start");
+        wait(&mut h, "the first bit", |l| l.tool_wait().is_some_and(|t| t.contains("T1")) && l.idle());
+        press(&mut h, "Continue", false);
+        wait(&mut h, "cutting", |l| l.state() == "Run" && l.st.wpos().z < 0.0 && l.st.wpos().x > 0.2);
+        press(&mut h, "Hold", false);
+        wait(&mut h, "Hold", |l| l.hold());
+        let held = pos(&mut h);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        h.run_steps(2);
+        assert_eq!(pos(&mut h).x, held.x, "standing still on Hold");
+        press(&mut h, "Resume", false);
+        wait(&mut h, "Resume", |l| l.streaming && !l.hold() && l.st.mpos.x > held.x + 0.1);
+        wait(&mut h, "the second bit", |l| l.tool_wait().is_some_and(|t| t.contains("T2")) && l.idle());
+        press(&mut h, "Continue", false);
+        wait(&mut h, "Continue", |l| l.tool_wait().is_none() && l.st.wpos().z < 0.0 && l.st.wpos().x > 2.2);
+        press(&mut h, "Stop", false);
+        stopped(&mut h, "Stop");
+        let again = format!("Resume from line {}", link(&mut h, |l| l.stopped_line.unwrap()));
+        let from = pos(&mut h);
+        start(&mut h, &again);
+        wait(&mut h, "it lifts first", |l| l.st.mpos.z > from.z + 0.2);
+        wait(&mut h, &again, |l| l.st.wpos().z < 0.0 && l.st.rpm > 0.0 && l.st.mpos.x > from.x);
+        press(&mut h, "STOP", false);
+        stopped(&mut h, "STOP");
+        // Stop the job while it waits for a bit
+        start(&mut h, "Start");
+        wait(&mut h, "the first bit", |l| l.tool_wait().is_some() && l.idle());
+        press(&mut h, "Stop the job", false);
+        stopped(&mut h, "Stop the job");
+
+        // the moves that are no program
+        let was = pos(&mut h);
+        assert!(was.x > 4.2, "away from the zero");
+        press(&mut h, "Go to X0 Y0", false);
+        wait(&mut h, "Go to X0 Y0", |l| idle(l) && l.st.wpos().x.abs() < 0.001 && l.st.wpos().y.abs() < 0.001 && l.st.mpos.z >= was.z);
+        link(&mut h, |l| l.load_program("small.nc", "G20 G90\nM3 S10000\nG0 X0 Y0 Z0.2\nG1 Z-0.1 F100\nG1 X10 F100\nG1 Y10\nG0 Z0.5\nM5\nM30\n"));
+        press(&mut h, "Outline the job", false);
+        wait(&mut h, "Outline the job", |l| l.st.wpos().x > 5.0 && l.st.wpos().z > 0.0);
+        wait(&mut h, "the outline's end", idle);
+        press(&mut h, "Spindle on", false);
+        wait(&mut h, "Spindle on", |l| l.st.rpm > 0.0 && l.idle());
+        press(&mut h, "Spindle off", false);
+        wait(&mut h, "Spindle off", |l| l.st.rpm == 0.0 && l.idle());
+        press(&mut h, "Warm up", false);
+        // the simulator doesn't hold M5 back until the G4 is over as grbl does: only that it was sent
+        wait(&mut h, "Warm up", |l| l.log.iter().any(|t| t.starts_with("Spindle warm-up")));
+        press(&mut h, "STOP", false);
+        stopped(&mut h, "STOP while warming up");
+        {
+            let c = &mut h.state_mut().cfg; // the simulator's surface is the plate itself; a quick probe
+            (c.plate, c.probe_max, c.probe_feed) = (0.0, 1.8, 100.0);
+        }
+        press(&mut h, "Probe Z", false);
+        wait(&mut h, "Probe Z", |l| l.probing);
+        wait(&mut h, "the plate", |l| !l.probing && idle(l) && l.log.iter().any(|t| t.contains("PRB")));
+        press(&mut h, "Probe the surface", false);
+        wait(&mut h, "Probe the surface", |l| l.leveling().is_some() && !idle(l));
+        press(&mut h, "Cancel probing", false);
+        wait(&mut h, "Cancel probing", |l| l.leveling().is_none() && idle(l));
+        // Park needs a homed machine
+        press(&mut h, "Home", false);
+        wait(&mut h, "Home", |l| idle(l) && l.st.mpos.x.abs() + l.st.mpos.y.abs() + l.st.mpos.z.abs() < 0.3);
+        press(&mut h, "Park", false);
+        wait(&mut h, "Park", |l| idle(l) && l.st.mpos.y > 90.0);
     }
 
     /// inbox #439: the console's top edge drags, and the height stays put afterwards

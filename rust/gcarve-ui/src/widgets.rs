@@ -727,17 +727,23 @@ pub fn unit_field(ui: &mut Ui, text: &mut String, suffix: &str, width: f32) -> R
 /// click places the cursor; a drag still selects a part. The selection goes in once the button is up: while it
 /// is held the text edit keeps moving the cursor to the pointer.
 pub fn select_on_focus(ui: &Ui, r: &Response, text: &str) {
+    // pending; true once the mouse has moved further than a click does. Not `r.clicked()`: for egui a press over
+    // 0.8 s (or a few slow frames) is no click, and typing was then added to the old number (GBurn, 2026-12-22)
     let pend = r.id.with("select-on-focus");
     if r.gained_focus() {
-        ui.data_mut(|d| d.insert_temp(pend, true));
+        ui.data_mut(|d| d.insert_temp(pend, false));
     }
-    if ui.data(|d| d.get_temp::<bool>(pend)).is_none() || ui.input(|i| i.pointer.any_down()) {
+    let Some(mut moved) = ui.data(|d| d.get_temp::<bool>(pend)) else { return };
+    if ui.input(|i| i.pointer.any_down()) {
+        let far = ui.ctx().options(|o| o.input_options.max_click_dist);
+        moved |= ui.input(|i| i.pointer.total_drag_delta()).is_some_and(|d| d.length() > far);
+        ui.data_mut(|d| d.insert_temp(pend, moved));
         return;
     }
     ui.data_mut(|d| d.remove_temp::<bool>(pend));
-    let dragged = ui.input(|i| i.pointer.any_released()) && !r.clicked();
+    let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+    let dragged = moved && st.cursor.char_range().is_some_and(|c| !c.is_empty());
     if r.has_focus() && !dragged {
-        let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
         st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
         st.store(ui.ctx(), r.id);
     }

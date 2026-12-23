@@ -11,7 +11,7 @@ use crate::relief::{add_simplified, tip_height, Relief};
 use std::collections::HashMap;
 
 /// most points of the bit-tip grid
-const MAX_GRID: f64 = 600_000.0;
+pub(crate) const MAX_GRID: f64 = 600_000.0;
 /// the next lap this near is reached without lifting (when the way is clear)
 const LINK: f64 = 0.3;
 
@@ -168,7 +168,7 @@ fn split(mut pts: Vec<Option<Pt>>, closed: bool, out: &mut Vec<(Vec<Pt>, bool)>)
 
 /// Contour lines of a grid of values at `level` (marching squares), in grid units, each with whether it closes.
 /// Lines only end at the grid's edge.
-fn contours(v: &[f64], nx: usize, ny: usize, level: f64) -> Vec<(Vec<Pt>, bool)> {
+pub(crate) fn contours(v: &[f64], nx: usize, ny: usize, level: f64) -> Vec<(Vec<Pt>, bool)> {
     // a crossing is named by the grid edge it is on: point index × 2, + 1 for the edge going up instead of right
     let (bottom, left) = (|i: usize, j: usize| ((j * nx + i) * 2) as u64, |i: usize, j: usize| ((j * nx + i) * 2 + 1) as u64);
     let mut segs: Vec<[u64; 2]> = Vec::new();

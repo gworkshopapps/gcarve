@@ -3155,5 +3155,10 @@
 "The machine was unlocked without homing, so it doesn't know where it is: home it, or make sure the job fits from this work zero.": "Maszynę odblokowano bez bazowania, więc nie zna swojego położenia: wykonaj bazowanie albo upewnij się, że zadanie mieści się od tego zera roboczego.",
 "A job is running: press Stop first, then close the window": "Trwa zadanie: najpierw naciśnij Stop, potem zamknij okno",
 "Stop": "Stop",
-"Resume from line {n}": "Wznów od linii {n}"
+"Resume from line {n}": "Wznów od linii {n}",
+"Roughing path": "Ścieżka zgrubna",
+"Laps following the model": "Okrążenia wzdłuż modelu",
+"Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "Okrążenia biegną wokół kształtu modelu na każdej głębokości, od środka na zewnątrz, w odstępie najwyżej pół freza.",
+"Choose how 3D roughing clears the board": "Wybór sposobu obróbki zgrubnej 3D",
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "W ścieżce 3D zaznacz Najpierw zgrubnie warstwami, a potem Ścieżka zgrubna: Rzędy (tam i z powrotem) lub Okrążenia wzdłuż modelu (wokół jego kształtu na każdej głębokości, od środka na zewnątrz). W obu frez zostaje na dole między cięciami tam, gdzie droga jest wolna, i podnosi się tylko, by przejść nad modelem."
 }
