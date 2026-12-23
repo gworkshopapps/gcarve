@@ -1043,7 +1043,7 @@
 "What this board costs you. With a shop rate, the setup sheet and the toolpath list show the job's cost.": "",
 "Shop rate ($ / hour)": "",
 "Your charge per hour of machine time. Kept on this device for new drawings.": "",
-"Where you zero the machine": "",
+"Workpiece zero": "",
 "X and Y": "",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "",
 " of the board": "",

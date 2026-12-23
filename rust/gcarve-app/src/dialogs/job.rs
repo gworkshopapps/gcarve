@@ -354,7 +354,7 @@ impl JobDialog {
             });
             ui.add_space(18.0);
             ui.vertical(|ui| {
-            ui.label(RichText::new(i18n::t("Where you zero the machine")).family(crate::widgets::bold_family()));
+            ui.label(RichText::new(i18n::t("Workpiece zero")).family(crate::widgets::bold_family()));
             egui::Grid::new("job-zero").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                 ui.label(i18n::t("X and Y")).on_hover_text(i18n::t("XY zero (datum): the point of the board you set as X0 Y0 on the machine"));
                 let (w, h) = (self.f.get_or("w", doc, 1.5), self.f.get_or("h", doc, 1.0));

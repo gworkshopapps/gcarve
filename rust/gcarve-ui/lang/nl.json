@@ -737,7 +737,7 @@
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "Terugtrek-Z: het korte sprongetje tussen nabije sneden van één freesbaan, boven de plaat.",
 "Into the spoilboard": "In de offerplaat",
 "How far below the board a cut may go before Export warns about it (through cuts usually go a little past the board).": "Hoe ver onder de plaat een snede mag gaan voordat Exporteren waarschuwt (doorgaande sneden gaan meestal net iets door de plaat).",
-"Where you zero the machine": "Waar je de machine op nul zet",
+"Workpiece zero": "Werkstuknulpunt",
 "X and Y": "X en Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "XY-nul (referentiepunt): het punt van de plaat dat je op de machine als X0 Y0 instelt",
 " of the board": " van de plaat",

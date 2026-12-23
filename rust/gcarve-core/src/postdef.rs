@@ -634,7 +634,8 @@ pub fn post_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         if let Some(j) = jobs.first().filter(|j| j.a_axis) {
             o.text = o.text.split_inclusive('\n').map(|l| y_to_a(l, j.a_along_y)).collect();
         }
-        if let Some(f) = jobs.first().map(|j| j.fixture).filter(|f| (54..=59).contains(f)) {
+        // each file its own job's (every sheet has its own); a combined file's jobs share one (pipeline::post_files)
+        if let Some(f) = jobs.get(if combined { 0 } else { k }).map(|j| j.fixture).filter(|f| (54..=59).contains(f)) {
             o.text = with_fixture(&o.text, f);
         }
     }

@@ -44,7 +44,7 @@ With Homebrew on a Mac: `brew tap gworkshopapps/tap && brew trust gworkshopapps/
 ### First start
 
 - **macOS:** open the .dmg, drag GCarve to Applications and double-click it. The app is signed and notarized by Apple.
-- **Windows:** run the setup file (no administrator rights needed), or unzip and run `gcarve.exe`. It is not code-signed yet, so SmartScreen may say "unknown publisher": **More info → Run anyway**. Settings live in `%APPDATA%\GCarve`. On Windows 10 / 11 without a working graphics driver it starts on the software renderer it brings along.
+- **Windows:** run the setup file (no administrator rights needed), or unzip and run `gcarve.exe`. Since 0.1.81 the setup and the programs are signed (Fill in the Blank, LLC). Windows may still ask for a while: **More info → Run anyway**. Settings live in `%APPDATA%\GCarve`. On Windows 10 / 11 without a working graphics driver it starts on the software renderer it brings along.
 - **Linux:** on Debian / Ubuntu, `sudo apt install ./GCarve-<version>-Linux-<arch>.deb` (removes with `sudo apt remove gcarve`). Otherwise `tar xzf` the file, then run `./gcarve` (or `./install.sh` to add it to your applications menu). Needs OpenGL 2.0 (Mesa is fine).
 
 Your bit library, machines and settings stay on your computer. Signing in with a free account (optional on the desktop) adds cloud projects and shared libraries. GCarve tells you when a newer version is out and can install it.

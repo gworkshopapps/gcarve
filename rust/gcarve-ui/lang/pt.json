@@ -387,7 +387,7 @@
 "Safe Z: how high above the board the bit travels between parts. Clear your clamps.": "Z seguro: a que altura acima da chapa a fresa viaja entre as peças. Livre dos seus grampos.",
 "Small lift": "Elevação curta",
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "Z de recuo: o pequeno salto entre cortes próximos de um mesmo percurso, acima da chapa.",
-"Where you zero the machine": "Onde você zera a máquina",
+"Workpiece zero": "Zero da peça",
 "X and Y": "X e Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "Zero XY (origem): o ponto da chapa que você define como X0 Y0 na máquina",
 " of the board": " da chapa",

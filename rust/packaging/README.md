@@ -11,7 +11,7 @@ Packages keep the `screenshot` feature (inactive unless `GCARVE_SHOT` is set): t
 | Windows 10/11 x64 | `sh rust/packaging/windows/build.sh x64` | Mac, `brew install mingw-w64` | `GCarve-<v>-Windows-x64.zip` |
 | Windows 7/8 x64 | `sh rust/packaging/windows/build.sh win7-x64` | Docker (auto) | `GCarve-<v>-Windows-win7-x64.zip` |
 | Windows 7/8 32-bit | `sh rust/packaging/windows/build.sh win7-x86` | Docker (auto) | `GCarve-<v>-Windows-win7-x86.zip` |
-| Windows installer (7 to 11) | `sh rust/packaging/windows/installer.sh`, after the three zips | Mac, `brew install makensis` | `GCarve-<v>-Windows-setup.exe` |
+| Windows installer (7 to 11) | `sh rust/packaging/windows/installer.sh`, after the three zips; release: `GCARVE_RELEASE=1` signs the programs, remakes the zips and signs the setup | Mac, `brew install makensis` | `GCarve-<v>-Windows-setup.exe` |
 | Linux x86_64 + arm64 | `sh rust/packaging/linux/build.sh` (test: `linux/test.sh [aarch64\|x86_64]`) | Docker (auto) | `GCarve-<v>-Linux-<arch>.tar.gz` |
 | Debian / Ubuntu / Mint x86_64 + arm64 | `sh rust/packaging/linux/deb.sh`, after the Linux build (test: `linux/test-deb.sh [aarch64\|x86_64] [image]`) | Docker (auto) | `GCarve-<v>-Linux-<arch>.deb` |
 
@@ -25,7 +25,11 @@ Caches (mine, safe to delete): `rust/target/docker/`, Docker volume `gcarve-rust
   Info.plist = `rust/packaging/macos/Info.plist.in` (registers `.tlp`, docicon) with LSMinimumSystemVersion 10.13; signed ad-hoc,
   or `GCARVE_CODESIGN_IDENTITY="GCarve Dev"`; release: `GCARVE_RELEASE=1` signs with the Developer ID, then `macos/notarize.sh`; `.dmg` via hdiutil (with an /Applications link).
   Install window picture = `macos/dmg/background.tiff`, from the hub's kit (`gworkshop/apps-standard/dmg/backgrounds/gcarve.tiff`, new arrow
-  2026-12-22, first used in the release after 0.1.79). Open the finished DMG once and look at it before it goes out.
+  2026-12-22, first used in 0.1.80). Open the finished DMG once and look at it before it goes out.
+- **Windows signing** (from the first release after 0.1.80; rules: `gworkshop/apps-standard/STANDARD.md` §8): test on the PC with
+  the signed files, `Get-AuthenticodeSignature` must say Valid for the setup and all three programs; no unsigned release.
+  NSIS's own `uninstall.exe` is not signed. Not tried: signed programs on a real Windows 7 / 8 or 32-bit PC (none here).
+  With the first signed release: change "not code-signed yet" in the public README (`release-repo/README.md`) and tell the hub the version.
 - **Windows**: icon (`app/branding/appicon.ico`) + VERSIONINFO from `windows/gcarve.rc.in` (windres object
   passed as a link arg, no build.rs change); GUI subsystem via `-Wl,--subsystem,windows`. Zip = gcarve.exe,
   README.txt, run-tests.cmd, samples\ (libgcc linked statically). The x64 zip also has software\ = Mesa's software OpenGL,
@@ -56,6 +60,9 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.80 (2026-12-23): as 0.1.79 (Windows 11 laptop, Mac arm64 + Rosetta, Linux desktop, containers; 0.1.79 updating itself on Windows
+  and the Mac), plus Chinese / Japanese / Korean on Windows, and `gcarve export` of a 3D job: the same G-code from every package tried.
+  apt in debian:bookworm-slim hung on the arm64 package list twice; ubuntu:24.04 worked for that .deb.
 - 0.1.79 (2026-12-22): Windows 11 laptop (setup, both win7 zips, save over a project, two quick starts, close refused during a
   simulator job, uninstall, 0.1.78 updating itself), Mac arm64 + Rosetta (and 0.1.78 updating itself), Linux desktop (UTM, Debian 13:
   ARM .deb, x86_64 archive), all four Linux packages in containers. Over ssh keep the session open after `uninstall.exe /S`: its helper dies with it.

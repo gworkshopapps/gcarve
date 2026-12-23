@@ -387,7 +387,7 @@
 "Safe Z: how high above the board the bit travels between parts. Clear your clamps.": "安全Z：部品間の移動時にビットが板からどれだけ上を通るか。クランプを避けてください。",
 "Small lift": "小さな上昇",
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "退避Z：同じツールパス内の近い切削間の短いホップ、板の上。",
-"Where you zero the machine": "機械の原点を合わせる場所",
+"Workpiece zero": "ワーク原点",
 "X and Y": "XとY",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "XY原点（基準点）：機械でX0 Y0に設定する板上の点",
 " of the board": "（板）",

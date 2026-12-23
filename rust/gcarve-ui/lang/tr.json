@@ -737,7 +737,7 @@
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "Geri çekme Z: bir takım yolunun yakın kesimleri arasındaki, plakanın üzerindeki kısa sıçrama.",
 "Into the spoilboard": "Kurban tablaya",
 "How far below the board a cut may go before Export warns about it (through cuts usually go a little past the board).": "Dışa Aktar uyarmadan önce bir kesimin plakanın ne kadar altına inebileceği (boydan boya kesimler genellikle plakayı biraz geçer).",
-"Where you zero the machine": "Makineyi nerede sıfırladığınız",
+"Workpiece zero": "İş parçası sıfırı",
 "X and Y": "X ve Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "XY sıfırı (referans): makinede X0 Y0 olarak ayarladığınız plaka noktası",
 " of the board": " (plakanın)",

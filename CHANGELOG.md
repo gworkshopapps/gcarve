@@ -2,6 +2,20 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.81 (2026-12-23)
+
+**Several sheets with different work offsets: please update.** If one project has sheets set to different work offsets (Board / Job Setup › Work offset, G54 to G59), every exported file got the first sheet's offset. A sheet meant for the second station would have cut at the first one. Now every file uses its own sheet's offset. Projects with one sheet, or the same offset on all sheets, were right.
+
+If you have such files from an older version, export them again before you cut.
+
+Fixed
+- Work offset: every sheet's files use that sheet's own offset. Styles that write one file with tool changes now write one file per offset.
+- "Park the bit at" uses each sheet's own position. It used the open sheet's for all of them.
+- The safety check before an export looks at every sheet, not only the open one. Findings on another sheet start with its name.
+
+Changed
+- Board / Job Setup: "Where you zero the machine" is now called "Workpiece zero". It means the zero point on your board, not the machine's own zero.
+
 ## 0.1.80 (2026-12-23)
 
 **3D carving lifts far less.** The bit used to go up at the end of every row, even with the next row right beside it. Now it stays down when the way is clear, and lifts only to cross a high part of the model or to reach another area.

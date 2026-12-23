@@ -383,12 +383,13 @@ pub fn setup_sheet(
     if air_cut_raise > 0.0 {
         cam::make_air_cut(&mut jobs, air_cut_raise);
     }
-    let files = post_jobs(&jobs, post);
-    let combined = files.len() != jobs.len(); // one tool-change file for all jobs
+    let files = post_files(&jobs, post);
+    // the file each job is in (one tool-change file can hold them all)
+    let file_of: Vec<usize> = (0..jobs.len()).map(|k| files.iter().position(|(_, r)| r.contains(&k)).unwrap_or(usize::MAX)).collect();
     let mut jobs = jobs.into_iter().enumerate();
     for (p, n) in pages.iter_mut().zip(counts) {
         for (k, j) in jobs.by_ref().take(n) {
-            let f = files.get(if combined { 0 } else { k }).map(|f| clean_file_name(names.get(if combined { 0 } else { k }).map(String::as_str).unwrap_or(""), &f.filename));
+            let f = files.get(file_of[k]).map(|(f, _)| clean_file_name(names.get(file_of[k]).map(String::as_str).unwrap_or(""), &f.filename));
             p.files.push(f.unwrap_or_else(|| j.filename.clone()));
             if !post.tool_change.is_empty() {
                 p.tool_slots.push(if j.slot > 0 { j.slot } else { k as i32 + 1 }); // TOOLNUM in the combined file
@@ -405,6 +406,29 @@ pub fn active_post(doc: &Document, user_posts: &dyn Fn(&str) -> Option<PostDef>)
         return p.clone();
     }
     user_posts(&doc.material.post).unwrap_or_else(|| find_post("wincnc-single").cloned().expect("wincnc-single"))
+}
+
+/// The posted files, each with the jobs in it. A tool-change post writes one file for all jobs, except when the
+/// sheets use different work offsets: one file per offset then, so a file never travels to another station by itself.
+fn post_files(jobs: &[Job], post: &PostDef) -> Vec<(PostOutput, std::ops::Range<usize>)> {
+    if post.tool_change.is_empty() || jobs.windows(2).all(|w| w[0].fixture == w[1].fixture) {
+        return post_part(jobs, post, 0);
+    }
+    // a bit without a slot is numbered by its place among ALL jobs: T2 stays the same bit in every file
+    let jobs: Vec<Job> = (1..).zip(jobs).map(|(n, j)| Job { slot: if j.slot > 0 { j.slot } else { n }, ..j.clone() }).collect();
+    let mut at = 0;
+    let mut out = Vec::new();
+    for part in jobs.chunk_by(|a, b| a.fixture == b.fixture) {
+        out.extend(post_part(part, post, at));
+        at += part.len();
+    }
+    out
+}
+
+fn post_part(jobs: &[Job], post: &PostDef, at: usize) -> Vec<(PostOutput, std::ops::Range<usize>)> {
+    let files = post_jobs(jobs, post);
+    let each = files.len() == jobs.len();
+    files.into_iter().enumerate().map(|(i, f)| (f, if each { at + i..at + i + 1 } else { at..at + jobs.len() })).collect()
 }
 
 pub struct ExportResult {
@@ -502,11 +526,22 @@ pub fn export_tiled(doc: &Document, gen: &Generated, project: &str, timestamp: &
 #[allow(clippy::too_many_arguments)]
 pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timestamp: &str, air_cut_raise: f64, post: &PostDef, tiling: Option<Tiling>, ghost: bool) -> ExportResult {
     let eff: Vec<Tool> = (0..doc.tools.len()).map(|i| tool_for_cut(doc, i)).collect();
-    let mut safety = cam::safety_issues(&doc.ops, &eff, &gen.paths, &doc.material);
-    safety.extend(machine_issues(doc, &eff));
-    safety.extend(order_issues(doc));
-    safety.extend(keep_out_issues(doc, &eff, &gen.paths));
-    let mut jobs = all_jobs(doc, gen, project, timestamp);
+    // every sheet that gets files is checked, the open one first; the others' findings name their sheet
+    let check = |d: &Document, g: &Generated| {
+        let mut v = cam::safety_issues(&d.ops, &eff, &g.paths, &d.material);
+        v.extend(machine_issues(d, &eff));
+        v.extend(order_issues(d));
+        v.extend(keep_out_issues(d, &eff, &g.paths));
+        v
+    };
+    let mut safety = check(doc, gen);
+    let mut others = Vec::new();
+    let mut jobs = all_jobs_each(doc, gen, project, timestamp, &mut |d, g, js| {
+        if d.active_sheet != doc.active_sheet && !js.is_empty() {
+            others.extend(check(d, g).into_iter().filter(|i| !safety.contains(i)).map(|i| format!("{}: {i}", d.sheet_name(d.active_sheet as usize))));
+        }
+    });
+    safety.extend(others);
     safety.extend(crate::plasma::post_issues(&jobs, post));
     if doc.material.merge {
         cam::merge_jobs(&mut jobs, doc.material.t);
@@ -540,15 +575,13 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
             jobs = cam::tile_jobs(&jobs, t.along_x, t.len, t.overlap, if t.along_x { doc.material.w } else { doc.material.h });
         }
     }
-    if let Some(h) = doc.material.home {
-        cam::go_home(&mut jobs, h);
-    }
+    cam::go_home(&mut jobs);
     let mo = motion(doc);
-    let files = post_jobs(&jobs, post);
-    let plan = (0..files.len())
-        .map(|i| {
-            // one file per job, or one combined tool-change file for all of them
-            let mine: Vec<&Job> = jobs.iter().enumerate().filter(|(k, _)| files.len() != jobs.len() || *k == i).map(|(_, j)| j).collect();
+    let (files, holds): (Vec<PostOutput>, Vec<_>) = post_files(&jobs, post).into_iter().unzip();
+    let plan = holds
+        .into_iter()
+        .map(|r| {
+            let mine = &jobs[r];
             let mut paths: Vec<&str> = Vec::new();
             for tp in mine.iter().flat_map(|j| &j.toolpaths) {
                 if !paths.contains(&tp.name.as_str()) {

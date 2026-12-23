@@ -939,7 +939,7 @@
 "What this board costs you. With a shop rate, the setup sheet and the toolpath list show the job's cost.": "Phôi này tốn bao nhiêu. Khi có giá công của xưởng, phiếu thiết lập và danh sách đường chạy dao hiện chi phí công việc.",
 "Shop rate ($ / hour)": "Giá công của xưởng ($ / giờ)",
 "Your charge per hour of machine time. Kept on this device for new drawings.": "Mức tính mỗi giờ máy chạy. Được giữ trên thiết bị này cho các bản vẽ mới.",
-"Where you zero the machine": "Nơi bạn đặt điểm gốc máy",
+"Workpiece zero": "Điểm gốc phôi",
 "X and Y": "X và Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "Điểm gốc XY (mốc): điểm của phôi bạn đặt làm X0 Y0 trên máy",
 " of the board": " của phôi",

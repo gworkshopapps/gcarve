@@ -3363,10 +3363,11 @@ pub fn wrap_jobs(jobs: &mut [Job], diameter: f64) {
     }
 }
 
-/// Home position: each job ends with the bit at its highest Z of the job (the travel height) over `home`, which is
-/// measured from the XY zero like every move of the job.
-pub fn go_home(jobs: &mut [Job], home: [f64; 2]) {
+/// Home position: each job ends with the bit at its highest Z of the job (the travel height) over its sheet's home,
+/// which is measured from the XY zero like every move of the job. No home = left as it is.
+pub fn go_home(jobs: &mut [Job]) {
     for j in jobs {
+        let Some(home) = j.home else { continue };
         let top = j.toolpaths.iter().flat_map(|tp| tp.moves.iter().filter_map(|m| m.z)).fold(f64::MIN, f64::max);
         if let Some(tp) = j.toolpaths.last_mut().filter(|_| top > f64::MIN) {
             tp.moves.push(crate::job::Move::rapid(None, None, Some(top)));
@@ -4180,8 +4181,9 @@ mod tab_tests {
     fn each_file_ends_at_the_home_position_at_travel_height() {
         use crate::job::{Job, Move, Toolpath};
         let tp = Toolpath { moves: vec![Move::rapid(Some(1.0), Some(1.0), Some(0.8)), Move::linear(None, None, Some(-0.2)), Move::rapid(None, None, Some(0.8))], ..Default::default() };
-        let mut jobs = vec![Job { toolpaths: vec![tp], ..Default::default() }];
-        go_home(&mut jobs, [0.0, 20.0]);
+        let mut jobs = vec![Job { toolpaths: vec![tp.clone()], home: Some([0.0, 20.0]), ..Default::default() }, Job { toolpaths: vec![tp], ..Default::default() }];
+        go_home(&mut jobs);
+        assert_eq!(jobs[1].toolpaths[0].moves.len(), 3, "no home: left as it is");
         let mv = &jobs[0].toolpaths[0].moves;
         let n = mv.len();
         assert_eq!((mv[n - 2].z, mv[n - 1].x, mv[n - 1].y, mv[n - 1].z), (Some(0.8), Some(0.0), Some(20.0), None));

@@ -387,7 +387,7 @@
 "Safe Z: how high above the board the bit travels between parts. Clear your clamps.": "安全 Z：刀具在零件间移动时距板材的高度。要避开你的夹具。",
 "Small lift": "小抬刀",
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "回退 Z：同一刀路中相邻切削之间的小跳跃，在板材上方。",
-"Where you zero the machine": "机器置零位置",
+"Workpiece zero": "工件零点",
 "X and Y": "X 和 Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "XY 零点（基准）：你在机器上设为 X0 Y0 的板材上的点",
 " of the board": "（板材）",

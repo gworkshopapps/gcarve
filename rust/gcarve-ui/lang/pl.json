@@ -737,7 +737,7 @@
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "Z wycofania: krótki przeskok między pobliskimi cięciami jednej ścieżki, nad płytą.",
 "Into the spoilboard": "W płytę ofiarną",
 "How far below the board a cut may go before Export warns about it (through cuts usually go a little past the board).": "Jak głęboko pod płytę może wejść cięcie, zanim Eksport ostrzeże (cięcia na wylot zwykle wchodzą trochę za płytę).",
-"Where you zero the machine": "Gdzie zerujesz maszynę",
+"Workpiece zero": "Zero przedmiotu",
 "X and Y": "X i Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "Zero XY (baza): punkt płyty, który ustawiasz na maszynie jako X0 Y0",
 " of the board": " płyty",

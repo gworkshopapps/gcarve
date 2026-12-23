@@ -333,3 +333,46 @@ fn a_wide_holder_near_a_clamp_is_flagged_where_the_bare_bit_clears() {
     let low = pipeline::keep_out_issues(&doc, &tools, &gen.paths);
     assert_eq!(low.len(), before.len(), "{before:?} / {low:?}");
 }
+
+/// Every sheet's files use that sheet's own work offset and parking place, whichever sheet is open (they all took the
+/// first / the open sheet's: two workstations set to G55 and G56 both came out as G55; inbox #415), and the check
+/// before an export looks at every sheet.
+#[test]
+fn every_sheet_exports_with_its_own_work_offset_home_and_safety_check() {
+    let mut doc = load_project(&std::fs::read_to_string(root().join("samples/showcase.tlp")).unwrap()).unwrap();
+    assert_eq!(doc.sheets.len(), 2);
+    for (i, (f, y)) in [(55, 31.0), (56, 47.0)].into_iter().enumerate() {
+        doc.set_active_sheet(i as i32);
+        (doc.material.fixture, doc.material.home) = (f, Some([0.0, y]));
+        doc.sync_sheet();
+    }
+    let offsets = |t: &str| -> Vec<String> { t.split_whitespace().filter(|w| w.len() == 3 && ("G54"..="G59").contains(w)).map(String::from).collect() };
+    for open in [0, 1] {
+        doc.set_active_sheet(open);
+        let gen = pipeline::regenerate(&doc);
+        for id in ["wincnc-single", "grbl-in", "grbl-m6-in", "mach3-atc-in", "fanuc-in"] {
+            let Some(post) = gcarve_core::find_post(id) else { continue };
+            let r = pipeline::export(&doc, &gen, "p", "t", 0.0, post);
+            assert_eq!(r.files.len(), r.plan.len());
+            if !post.tool_change.is_empty() {
+                assert_eq!(r.files.len(), 2, "{id}: one file per station");
+                assert!(!r.plan[0].1.contains("Spare parts") && r.plan[1].1.starts_with("Spare parts"), "{id}: {:?}", r.plan);
+            }
+            for f in &r.files {
+                let (g, y) = if f.filename.contains("Sheet1") { ("G55", "Y31.0") } else { ("G56", "Y47.0") };
+                let o = offsets(&f.text);
+                assert!(!o.is_empty() && o.iter().all(|w| w == g), "{id} {}: {o:?}", f.filename);
+                assert!(f.text.contains(y), "{id} {}: parks elsewhere", f.filename);
+            }
+            // the setup sheet names the same files
+            let html = pipeline::setup_sheet(&doc, &gen, "p", "t", 0.0, post, &[], &mut |_, _| None);
+            assert!(r.files.iter().all(|f| html.contains(&f.filename)), "{id}");
+        }
+    }
+    // the sheet that is not open is checked too
+    doc.set_active_sheet(1);
+    doc.material.machine = Some(gcarve_core::document::MachineLimits { name: "Tiny".into(), travel_x: 2.0, travel_y: 2.0, ..Default::default() });
+    doc.set_active_sheet(0);
+    let r = pipeline::export(&doc, &pipeline::regenerate(&doc), "p", "t", 0.0, gcarve_core::find_post("grbl-in").unwrap());
+    assert!(r.safety.iter().any(|s| s.starts_with("Sheet 2: ") && s.contains("Tiny")), "{:?}", r.safety);
+}

@@ -737,7 +737,7 @@
 "Retract Z: the short hop between nearby cuts of one toolpath, above the board.": "후퇴 Z: 한 툴패스 안에서 가까운 가공 사이를 판재 위로 짧게 건너는 높이.",
 "Into the spoilboard": "스포일보드 안으로",
 "How far below the board a cut may go before Export warns about it (through cuts usually go a little past the board).": "내보내기가 경고하기 전까지 가공이 판재 아래로 내려갈 수 있는 깊이(관통 가공은 보통 판재를 조금 지나감).",
-"Where you zero the machine": "기계 원점 잡는 곳",
+"Workpiece zero": "공작물 원점",
 "X and Y": "X와 Y",
 "XY zero (datum): the point of the board you set as X0 Y0 on the machine": "XY 원점(기준점): 기계에서 X0 Y0으로 잡는 판재의 지점",
 " of the board": " (판재)",
