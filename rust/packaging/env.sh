@@ -20,5 +20,5 @@ in_docker() {
   [ -f /.dockerenv ] && return 0
   docker build -q -t gcarve-rust-build -f "$PKG/docker/Dockerfile.build" "$PKG/docker" >/dev/null
   exec docker run --rm -v "$REPO:/src" -v gcarve-rust-registry:/opt/cargo/registry \
-    -e CARGO_TARGET_DIR=/src/rust/target/docker -w /src gcarve-rust-build sh "/src/${SCRIPT#"$REPO"/}" "$@"
+    -e CARGO_BUILD_JOBS -e CARGO_TARGET_DIR=/src/rust/target/docker -w /src gcarve-rust-build sh "/src/${SCRIPT#"$REPO"/}" "$@"
 }

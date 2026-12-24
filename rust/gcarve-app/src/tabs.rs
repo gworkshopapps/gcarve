@@ -17,6 +17,8 @@ pub struct DocState {
     pub canvas: Canvas,
     pub name: String,
     pub cloud_id: String,
+    /// the version of it this drawing was opened or saved as (0 = not known)
+    pub cloud_rev: i64,
     pub path: Option<PathBuf>,
     pub gen: Option<Generated>,
     pub gen_rev: u64,
@@ -25,7 +27,7 @@ pub struct DocState {
 
 impl DocState {
     pub fn new(id: u64, canvas: Canvas) -> Self {
-        DocState { id, canvas, name: i18n::t("Untitled").into(), cloud_id: String::new(), path: None, gen: None, gen_rev: 0, gen_cov: Vec::new() }
+        DocState { id, canvas, name: i18n::t("Untitled").into(), cloud_id: String::new(), cloud_rev: 0, path: None, gen: None, gen_rev: 0, gen_cov: Vec::new() }
     }
     /// empty and untouched: an open reuses it instead of adding a tab
     pub fn blank(c: &Canvas) -> bool {

@@ -80,6 +80,16 @@ struct CloudSave {
     name: String,
     doc: u64,
     rev: u64,
+    /// Save was pressed again meanwhile: once more when this one is answered (it needs the new version number)
+    again: bool,
+}
+
+/// a save the account refused, waiting for the person's answer
+struct Refused {
+    doc: u64,
+    /// the version this drawing was made from
+    base: i64,
+    c: gcarve_ui::conflict::Conflict,
 }
 
 pub struct App {
@@ -214,6 +224,9 @@ pub struct App {
     guide: dialogs::guide::Guide,
     ui_state: UiState,
     cloud: Cloud,
+    cloud_rev: i64,            // …and the version of it (tabs.rs)
+    refused: Vec<Refused>,
+    reopen: Option<u64>,       // the drawing that the project being opened takes the place of ("Use that one")
     cloud_id: String,          // cloud project this document came from / was saved to
     account: gcarve_ui::account::Account,
     /// web start: the sign-in box only appears once the session check says nobody is signed in
@@ -270,7 +283,7 @@ impl App {
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
         let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
-            share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
+            share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
             cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
             project_path: None,
@@ -339,7 +352,7 @@ impl App {
         app.projects.open = dialog == "cloud";
         if app.projects.open {
             // dev screenshot: a few sample projects in folders
-            let p = |n: &str, f: &str| crate::cloud::ProjectInfo { id: n.into(), name: n.into(), folder: f.into(), size: 40_000, updated: 1_791_000_000 };
+            let p = |n: &str, f: &str| crate::cloud::ProjectInfo { id: n.into(), name: n.into(), folder: f.into(), size: 40_000, updated: 1_791_000_000, ..Default::default() };
             app.cloud.projects = vec![p(i18n::t("Welcome sign"), ""), p(i18n::t("Cabinet doors"), i18n::t("Kitchen")), p(i18n::t("Drawer fronts"), i18n::t("Kitchen")), p(i18n::t("Bar top"), i18n::t("Shop/Signs")), p(i18n::t("Logo"), i18n::t("Shop"))];
             app.cloud.storage = Some((13_400_000, 41_943_040, 5, 200));
         }
@@ -462,6 +475,7 @@ impl App {
             canvas: std::mem::take(&mut self.canvas),
             name: std::mem::take(&mut self.name),
             cloud_id: std::mem::take(&mut self.cloud_id),
+            cloud_rev: std::mem::take(&mut self.cloud_rev),
             path: self.project_path.take(),
             gen: self.gen.take(),
             gen_rev: self.gen_rev,
@@ -487,6 +501,7 @@ impl App {
         self.canvas = d.canvas;
         self.name = d.name;
         self.cloud_id = d.cloud_id;
+        self.cloud_rev = d.cloud_rev;
         self.project_path = d.path;
         self.gen = d.gen;
         self.gen_rev = d.gen_rev;
@@ -707,6 +722,7 @@ impl App {
                 let tlp = note.is_empty();
                 self.name = name.trim_end_matches(".tlpt").trim_end_matches(".tlp").trim_end_matches(".crv").trim_end_matches(".c2d").to_string();
                 self.cloud_id.clear();
+                self.cloud_rev = 0;
                 self.message = if tlp { i18n::tf("Opened {name}: {shapes} shapes, {ops} toolpaths", &[("name", &name), ("shapes", &(self.canvas.doc.shapes.len())), ("ops", &(self.canvas.doc.ops.len()))]) } else { format!("Opened {name}: {note}") };
                 if !tlp {
                     self.canvas.dirty = true; // never saved over the VCarve file: Save asks where the .tlp goes
@@ -1842,10 +1858,21 @@ impl eframe::App for App {
             match ev {
                 // the answer belongs to the document that was sent, wherever it is now (switching tabs or opening
                 // another project during a slow upload gave that one the cloud id: its next Save overwrote the first)
-                Reply::Saved { id, name } => {
-                    self.cloud_landed(&id, &name);
+                Reply::SavedAt { id, name, rev } => {
+                    if self.cloud_landed(&id, &name, rev) {
+                        self.save_to_cloud(&ctx);
+                    }
                     self.message = i18n::tf("Saved to the cloud: {name}", &[("name", &name)]);
                 }
+                Reply::Stale { id, rev, updated, gone } => self.cloud_refused(&id, rev, updated, gone),
+                Reply::Versions { id, list } => self.projects.on_versions(id, list),
+                Reply::VersionData { name, json } => match project::load_project(&json) {
+                    Ok(d) => {
+                        self.open_copy(d, &name);
+                        self.message = i18n::tf("Opened an earlier version of “{name}” as a copy", &[("name", &name)]);
+                    }
+                    Err(e) => self.message = e,
+                },
                 Reply::Prefs(Some(p)) => {
                     // account copy wins when it has one; an empty account gets the local settings
                     if p.as_object().is_some_and(|o| o.is_empty()) {
@@ -1912,16 +1939,23 @@ impl eframe::App for App {
                         self.message = e;
                     }
                 },
-                Reply::Opened { id, name, json } => match project::load_project(&json) {
+                Reply::OpenedAt { id, name, json, rev } => match project::load_project(&json) {
                     Ok(mut d) => {
                         dialogs::relief::rehydrate(&mut d);
-                        self.open_target();
+                        match self.reopen.take().and_then(|doc| self.tab_index(doc)) {
+                            Some(i) => {
+                                self.switch_tab(i); // "Use that one": in place of the drawing that was asked about
+                                self.close_windows();
+                            }
+                            None => self.open_target(),
+                        }
                         self.canvas = Canvas::with_doc(d);
                         self.canvas.hit_scale = self.cam.prefs.hit_scale();
                         self.canvas.apply_bindings();
                         self.gen_rev = self.canvas.rev.wrapping_sub(1);
                         self.project_path = None;
                         self.cloud_id = id;
+                        self.cloud_rev = rev;
                         self.name = name.clone();
                         self.message = i18n::tf("Opened {name} from the cloud", &[("name", &name)]);
                         self.offer_make_it();
@@ -2117,6 +2151,10 @@ impl eframe::App for App {
             if hold {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.quit_wait.get_or_insert(now);
+            } else if !self.refused.is_empty() {
+                // the save it waited for was refused: the question about it comes first
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.quitting = false;
             } else if let Some(i) = self.next_unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.switch_tab(i);
@@ -2377,6 +2415,7 @@ impl eframe::App for App {
             self.message = m;
         }
         self.cloud_ui(&ctx);
+        self.refused_ui(&ctx);
         self.shares_ui(&ctx);
         self.share_project_ui(&ctx);
         self.sync_library(&ctx);
@@ -3101,22 +3140,69 @@ impl App {
             self.cloud_saving.clear(); // left by saves that failed
         }
         self.cloud_saving.retain(|s| s.id.is_empty() || s.id != id);
-        self.cloud_saving.push(CloudSave { id: id.into(), name: name.into(), doc: self.doc_id, rev: self.canvas.rev });
+        self.cloud_saving.push(CloudSave { id: id.into(), name: name.into(), doc: self.doc_id, rev: self.canvas.rev, again: false });
     }
 
-    /// a cloud save was answered
-    fn cloud_landed(&mut self, id: &str, name: &str) {
+    /// a cloud save was answered, `at` = the version it is now. True = Save was pressed again meanwhile.
+    fn cloud_landed(&mut self, id: &str, name: &str, at_rev: i64) -> bool {
         // (two saves can be on their way: the one with this id, else the new project of this name)
         let at = self.cloud_saving.iter().position(|s| s.id == id).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty() && s.name == name)).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty()));
-        let (doc, rev) = at.map(|i| self.cloud_saving.remove(i)).map_or((0, 0), |s| (s.doc, s.rev));
+        let (doc, rev, again) = at.map(|i| self.cloud_saving.remove(i)).map_or((0, 0, false), |s| (s.doc, s.rev, s.again));
         if doc == self.doc_id {
             self.cloud_id = id.into();
+            self.cloud_rev = at_rev;
             self.name = name.into();
             self.canvas.dirty &= self.canvas.rev != rev; // edits made while it uploaded stay unsaved
         } else if let Some(d) = self.tabs.iter_mut().flatten().find(|d| d.id == doc) {
             d.cloud_id = id.into();
+            d.cloud_rev = at_rev;
             d.name = name.into();
             d.canvas.dirty &= d.canvas.rev != rev;
+        }
+        again && doc == self.doc_id && self.canvas.dirty
+    }
+
+    /// a cloud save was refused: a newer version is there. Nothing was written; ask.
+    fn cloud_refused(&mut self, id: &str, rev: i64, updated: i64, gone: bool) {
+        let Some(i) = self.cloud_saving.iter().position(|s| s.id == id) else { return };
+        let s = self.cloud_saving.remove(i);
+        let base = if s.doc == self.doc_id { self.cloud_rev } else { self.tabs.iter().flatten().find(|d| d.id == s.doc).map_or(0, |d| d.cloud_rev) };
+        self.message = i18n::t("Not saved yet: the project was changed somewhere else").into();
+        self.refused.retain(|r| r.doc != s.doc);
+        self.refused.push(Refused { doc: s.doc, base, c: gcarve_ui::conflict::Conflict { id: id.into(), name: s.name, rev, updated, gone } });
+    }
+
+    fn refused_ui(&mut self, ctx: &egui::Context) {
+        use gcarve_ui::conflict::{ask, copy_name, Choice};
+        let Some(choice) = self.refused.first().and_then(|r| ask(ctx, &r.c)) else { return };
+        let Refused { doc, base, c } = self.refused.remove(0);
+        let Some(i) = self.tab_index(doc) else { return };
+        if choice != Choice::NotNow {
+            self.switch_tab(i);
+        }
+        let json = || project::save_project(&self.canvas.doc);
+        match choice {
+            Choice::KeepBoth => {
+                let j = json();
+                let folder = self.cloud.projects.iter().find(|p| p.id == c.id).map_or(String::new(), |p| p.folder.clone());
+                let name = if c.gone { c.name } else { copy_name(&c.name, &self.cloud.projects) };
+                self.cloud_sent("", &name);
+                if c.gone {
+                    self.cloud.save_version(ctx, "", &name, Some(&folder), &j, 0, false);
+                } else {
+                    self.cloud.save_copy(ctx, &c.id, base, &name, &folder, &j);
+                }
+            }
+            Choice::Replace => {
+                let j = json();
+                self.cloud_sent(&c.id, &c.name);
+                self.cloud.save_version(ctx, &c.id, &c.name, None, &j, c.rev, true);
+            }
+            Choice::UseStored => {
+                self.reopen = Some(doc);
+                self.cloud.open_version(ctx, &c.id);
+            }
+            Choice::NotNow => {}
         }
     }
 
@@ -3136,9 +3222,11 @@ impl App {
         if self.cloud_id.is_empty() {
             self.projects.show(&self.name.clone());
             self.cloud.refresh(ctx);
+        } else if let Some(s) = self.cloud_saving.iter_mut().find(|s| s.doc == self.doc_id).filter(|_| self.cloud.busy > 0) {
+            s.again = true; // goes out when the one on its way is answered: until then this drawing's version isn't known
         } else {
             self.cloud_sent(&self.cloud_id.clone(), &self.name.clone());
-            self.cloud.save_project(ctx, &self.cloud_id.clone(), &self.name.clone(), None, &project::save_project(&self.canvas.doc));
+            self.cloud.save_version(ctx, &self.cloud_id.clone(), &self.name.clone(), None, &project::save_project(&self.canvas.doc), self.cloud_rev, false);
         }
     }
 
@@ -3172,6 +3260,7 @@ impl App {
         self.gen_rev = self.canvas.rev.wrapping_sub(1);
         self.project_path = None;
         self.cloud_id = String::new();
+        self.cloud_rev = 0;
         self.name = name.to_string();
     }
 
@@ -3233,17 +3322,22 @@ impl App {
         let Some(act) = self.projects.ui(ctx, &mut self.cloud, &self.cloud_id) else { return };
         let json = || project::save_project(&self.canvas.doc);
         match act {
-            Action::Open(id) => self.cloud.open_project(ctx, &id),
+            Action::Open(id) => {
+                self.reopen = None;
+                self.cloud.open_version(ctx, &id);
+            }
             Action::SaveNew(name, folder) => {
                 let j = json();
                 self.cloud_sent("", &name);
-                self.cloud.save_project(ctx, "", &name, Some(&folder), &j);
+                self.cloud.save_version(ctx, "", &name, Some(&folder), &j, 0, false);
             }
             Action::Replace(id) => {
                 let name = self.projects.name.trim().to_string();
                 let j = json();
                 self.cloud_sent(&id, &name);
-                self.cloud.save_project(ctx, &id, &name, None, &j);
+                // the list's version: when a newer one landed since it was read, this asks too
+                let rev = self.cloud.projects.iter().find(|p| p.id == id).map_or(0, |p| p.rev);
+                self.cloud.save_version(ctx, &id, &name, None, &j, rev, true);
             }
             Action::FromComputer => self.files.pick(ctx, false),
             Action::Download => files::save(&format!("{}.tlp", self.name), json().into_bytes(), self.files.msg_tx.clone()),
@@ -3576,7 +3670,20 @@ impl App {
         self.cloud_saving.splice(0..0, on_their_way);
     }
     pub(crate) fn test_cloud_landed(&mut self, id: &str, name: &str) {
-        self.cloud_landed(id, name);
+        self.cloud_landed(id, name, 1);
+    }
+    /// review_1224_tests.rs: this drawing as opened from the account at `base`, signed in there
+    pub(crate) fn test_from_account(&mut self, base: &str, id: &str, name: &str, rev: i64) {
+        self.cloud.base = base.into();
+        self.cloud.user = Some(gcarve_ui::cloud::User { email: "maker@example.com".into(), role: "user".into() });
+        (self.cloud_id, self.name, self.cloud_rev, self.canvas.dirty) = (id.into(), name.into(), rev, true);
+    }
+    pub(crate) fn test_save_online(&mut self, ctx: &egui::Context) {
+        self.save_to_cloud(ctx);
+    }
+    /// (version, unsaved, questions waiting, saves on their way)
+    pub(crate) fn test_account_state(&self) -> (i64, bool, usize, usize) {
+        (self.cloud_rev, self.canvas.dirty, self.refused.len(), self.cloud_saving.len())
     }
     pub(crate) fn test_recovery(&mut self, name: &str) {
         self.recover = Some(crate::recover::Recovery { name: name.into(), time_ms: 1.0, json: project::save_project(&self.canvas.doc) });
@@ -3589,6 +3696,10 @@ impl App {
         self.open_picked(files::Picked { name: name.into(), bytes: bytes.to_vec(), path: None, import: false });
     }
 }
+
+#[cfg(test)]
+#[path = "review_1224_tests.rs"]
+mod review_1224_tests;
 
 #[cfg(test)]
 #[path = "review_1223_tests.rs"]

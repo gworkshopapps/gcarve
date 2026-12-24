@@ -3,7 +3,7 @@
 
 #[allow(unused_imports)] // a file may only use it under one cfg
 use gcarve_ui::i18n;
-use crate::cloud::{Cloud, ProjectInfo};
+use crate::cloud::{Cloud, ProjectInfo, VersionInfo};
 use crate::theme;
 use eframe::egui::{self, RichText};
 
@@ -20,6 +20,8 @@ pub struct ProjectsDialog {
     new_folder: Option<String>,
     rename: Option<(String, String)>,
     confirm_delete: Option<String>,
+    /// "Earlier versions…" of this project (None = on its way)
+    versions: Option<(String, Option<Vec<VersionInfo>>)>,
     /// clicked project (Open button)
     picked: Option<String>,
 }
@@ -62,6 +64,12 @@ impl ProjectsDialog {
     pub fn show(&mut self, name: &str) {
         self.open = true;
         self.name = name.to_string();
+    }
+
+    pub fn on_versions(&mut self, id: String, list: Vec<VersionInfo>) {
+        if let Some(v) = self.versions.as_mut().filter(|v| v.0 == id) {
+            v.1 = Some(list);
+        }
     }
 
     /// `current`: cloud id of the open document
@@ -204,7 +212,7 @@ impl ProjectsDialog {
                         let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 30.0));
                         ui.painter().rect_filled(r, 4.0, theme::active());
                     }
-                    let resp = row(ui, "save", &p.name, &format!("{when} · {} KB", (p.size + 1023) / 1024), col);
+                    let resp = row(ui, "save", &p.name, &if p.kept > 0 { format!("{} · {when} · {} KB", i18n::t("earlier version kept"), (p.size + 1023) / 1024) } else { format!("{when} · {} KB", (p.size + 1023) / 1024) }, col);
                     if resp.double_clicked() {
                         act = Some(Action::Open(p.id.clone()));
                     } else if resp.clicked() {
@@ -228,12 +236,44 @@ impl ProjectsDialog {
                                 }
                             }
                         });
+                        if ui.button(i18n::t("Earlier versions…")).clicked() {
+                            self.versions = Some((p.id.clone(), None));
+                            cloud.list_versions(ctx, &p.id);
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button(RichText::new(i18n::t("Delete…")).color(theme::danger())).clicked() {
                             self.confirm_delete = Some(p.id.clone());
                             ui.close();
                         }
                     });
+                    if let Some((_, list)) = self.versions.clone().filter(|v| v.0 == p.id) {
+                        egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 8, top: 2, bottom: 8 }).show(ui, |ui| {
+                            let dim = |t: String| RichText::new(t).small().color(theme::text_dim());
+                            match &list {
+                                None => drop(ui.label(dim(i18n::t("Loading…").into()))),
+                                Some(l) if l.is_empty() => drop(ui.label(dim(i18n::t("No earlier versions of this project").into()))),
+                                Some(_) => drop(ui.label(dim(i18n::t("What was written over in the last 90 days").into()))),
+                            }
+                            for v in list.iter().flatten() {
+                                ui.horizontal(|ui| {
+                                    let when = chrono::DateTime::from_timestamp(v.saved, 0).map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %H:%M").to_string()).unwrap_or_default();
+                                    ui.label(format!("{when} · {} KB", (v.size + 1023) / 1024));
+                                    if ui.button(i18n::t("Open a copy")).clicked() {
+                                        cloud.get_version(ctx, &p.id, v.n);
+                                        self.open = false;
+                                    }
+                                    if ui.button(i18n::t("Put it back")).on_hover_text(i18n::t("It becomes the project again. The one stored now is kept as an earlier version.")).clicked() {
+                                        cloud.restore_version(ctx, &p.id, v.n);
+                                        self.versions = None;
+                                    }
+                                });
+                            }
+                            if ui.link(i18n::t("Close")).clicked() {
+                                self.versions = None;
+                            }
+                        });
+                    }
                     if self.confirm_delete.as_deref() == Some(&p.id) {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(i18n::tf("Delete “{name}” from the cloud?", &[("name", &p.name)])).color(theme::danger()));
@@ -283,6 +323,7 @@ impl ProjectsDialog {
         }
         if matches!(act, Some(Action::Open(_) | Action::FromComputer)) {
             self.open = false;
+            self.versions = None;
         }
         if let Some(Action::SaveNew(_, f)) = &act {
             self.made.retain(|m| m != f);

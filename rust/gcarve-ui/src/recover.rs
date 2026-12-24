@@ -13,6 +13,103 @@ pub struct Recovery {
 
 const KEY: &str = "recover";
 
+/// The browser's copies live in IndexedDB (from GSketch 0.1.45): written to the disk before it says so. localStorage was up
+/// to a minute late (gone when the browser was killed) and holds 5 MB. It is read as before, and used while the database is
+/// away (iPhones close it behind a page's back): a copy in there is always the newer one.
+#[cfg(target_arch = "wasm32")]
+mod page {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen(inline_js = r#"
+// on: only an app that waited for gc_copies_open reads them back at its next start; any other keeps to localStorage
+let db = null, full = false, app = "", on = false;
+const had = {}, at = k => app + "." + k;
+const beside = (k, v) => { try { v === null ? localStorage.removeItem(at(k)) : localStorage.setItem(at(k), v); return true; } catch (_) { return false; } };
+const open = then => {
+  try {
+    const o = indexedDB.open(app + "-recovery", 1);
+    o.onupgradeneeded = () => o.result.createObjectStore("copies");
+    o.onsuccess = () => { db = o.result; db.onclose = () => { db = null; }; db.onversionchange = () => { db.close(); db = null; }; then(); };
+    o.onerror = o.onblocked = () => then();
+  } catch (_) { then(); }
+};
+// what is kept is read once, before the app starts and asks for it; a database that never answers doesn't hold it up
+export function gc_copies_open(name) {
+  on = true; app = name;
+  return new Promise(ready => {
+    if (typeof indexedDB === "undefined") return ready();
+    setTimeout(ready, 3000);
+    open(() => {
+      if (!db) return ready();
+      try {
+        const c = db.transaction("copies").objectStore("copies").openCursor();
+        c.onerror = () => ready();
+        c.onsuccess = () => {
+          if (!c.result) return ready();
+          had[c.result.key] = c.result.value;
+          c.result.continue();
+        };
+      } catch (_) { ready(); }
+    });
+  });
+}
+export function gc_copies_get(name, k) {
+  app = name;
+  let v = null;
+  try { v = localStorage.getItem(at(k)); } catch (_) {}
+  return v ?? had[k] ?? undefined;
+}
+// undefined takes it away; false = the last one could not be kept
+export function gc_copies_put(name, k, v) {
+  app = name; v = v ?? null;
+  delete had[k];
+  if (!on) return beside(k, v);
+  if (!db) { open(() => {}); return beside(k, v); }
+  try {
+    const t = db.transaction("copies", "readwrite", { durability: "strict" }), s = t.objectStore("copies");
+    v === null ? s.delete(k) : s.put(v, k);
+    t.oncomplete = () => { full = false; beside(k, null); };
+    t.onabort = () => { full = v !== null && !beside(k, v); };
+    return !full;
+  } catch (_) {
+    db = null;
+    open(() => {});
+    return beside(k, v);
+  }
+}
+"#)]
+    extern "C" {
+        pub fn gc_copies_open(app: &str) -> js_sys::Promise;
+        pub fn gc_copies_get(app: &str, key: &str) -> Option<String>;
+        pub fn gc_copies_put(app: &str, key: &str, text: Option<&str>) -> bool;
+    }
+}
+
+/// Web: await this before the app starts (`load` asks at once); desktop: nothing to wait for.
+pub async fn ready() {
+    #[cfg(target_arch = "wasm32")]
+    let _ = wasm_bindgen_futures::JsFuture::from(page::gc_copies_open(&store::app().to_lowercase())).await;
+}
+
+fn put(text: Option<&str>) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return store::frozen() || page::gc_copies_put(&store::app().to_lowercase(), KEY, text);
+    #[cfg(not(target_arch = "wasm32"))]
+    match text {
+        Some(t) => store::try_save(KEY, t),
+        None => {
+            store::remove(KEY);
+            true
+        }
+    }
+}
+
+fn get() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return page::gc_copies_get(&store::app().to_lowercase(), KEY);
+    #[cfg(not(target_arch = "wasm32"))]
+    store::load(KEY)
+}
+
 pub fn set_dirty(dirty: bool) {
     page_flag("Dirty", dirty) // the page reads this very name: never translated (it was, and no language but English got the warning);
 }
@@ -39,7 +136,7 @@ pub fn save(name: &str, json: &str) {
     let time_ms = js_now();
     // written by hand: json!() would copy the project text first (a big drawing's copy went over the web app's memory)
     let q = |t: &str| serde_json::to_string(t).unwrap_or_default();
-    let kept = store::try_save(KEY, &format!("{{\"json\":{},\"name\":{},\"time\":{}}}", q(json), q(name), serde_json::Number::from_f64(time_ms).map_or("0".into(), |n| n.to_string())));
+    let kept = put(Some(&format!("{{\"json\":{},\"name\":{},\"time\":{}}}", q(json), q(name), serde_json::Number::from_f64(time_ms).map_or("0".into(), |n| n.to_string()))));
     KEPT.store(kept, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -51,7 +148,7 @@ pub fn kept() -> bool {
 }
 
 pub fn load() -> Option<Recovery> {
-    let v: serde_json::Value = serde_json::from_str(&store::load(KEY)?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&get()?).ok()?;
     let json = v.get("json")?.as_str()?.to_string();
     if json.is_empty() {
         return None;
@@ -60,7 +157,7 @@ pub fn load() -> Option<Recovery> {
 }
 
 pub fn clear() {
-    store::remove(KEY);
+    put(None);
 }
 
 fn js_now() -> f64 {
@@ -102,11 +199,35 @@ mod tests {
         }
     }
 
+    /// The page's side in node (when it is there): an app that doesn't wait for the database keeps to localStorage, under
+    /// its own name, where it finds the copy again; one whose database is away does too.
+    #[test]
+    fn without_the_database_copies_go_where_they_are_read() {
+        let js = include_str!("recover.rs").split("inline_js = r#\"").nth(1).unwrap().split("\"#)]").next().unwrap();
+        let test = r#"
+const m = {}; globalThis.localStorage = { getItem: k => m[k] ?? null, setItem: (k, v) => { m[k] = v; }, removeItem: k => { delete m[k]; } };
+let opened = 0; globalThis.indexedDB = { open() { opened++; const o = {}; queueMicrotask(() => o.onerror()); return o; } };
+const is = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify([a, b])); };
+is([gc_copies_put("gburn", "recover", "one"), m, opened], [true, { "gburn.recover": "one" }, 0]);
+is(gc_copies_get("gburn", "recover"), "one");
+gc_copies_put("gburn", "recover", undefined); is(m, {});
+await gc_copies_open("gcarve"); is([gc_copies_put("gcarve", "recover", "two"), m], [true, { "gcarve.recover": "two" }]);
+is(gc_copies_get("gcarve", "recover"), "two");
+"#;
+        let f = std::env::temp_dir().join(format!("gcarve-recover-{}.mjs", std::process::id()));
+        std::fs::write(&f, format!("{js}{test}process.exit(0);")).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output();
+        let _ = std::fs::remove_file(&f);
+        if let Ok(o) = o {
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
     #[test]
     fn a_recovery_copy_comes_back_until_it_is_cleared() {
         let f = std::env::temp_dir().join(format!("gcarve-recover-{}.json", std::process::id()));
         std::env::set_var("GCARVE_RECOVER_FILE", &f);
-        super::save(crate::i18n::t("Door sign"), "{\"x\":1}");
+        super::save("Door sign", "{\"x\":1}");
         let r = super::load().expect("copy");
         assert_eq!((r.name.as_str(), r.json.as_str()), ("Door sign", "{\"x\":1}"));
         assert!(!super::when(r.time_ms).is_empty());

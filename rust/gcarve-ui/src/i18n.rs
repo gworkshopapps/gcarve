@@ -241,12 +241,17 @@ fn system_language() -> String {
     "en".into()
 }
 
+/// Tests: the language is one for the whole program. Whoever changes it, or compares translated words, holds this.
+#[cfg(test)]
+pub(crate) static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_pack_parses_and_an_unknown_string_falls_back_to_english() {
+        let _one = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
         for (code, _, json) in LANGS.iter().skip(1) {
             let map: HashMap<String, String> = serde_json::from_str(json).unwrap_or_else(|e| panic!("{code}: {e}"));
             assert!(!map.is_empty(), "{code} is empty");

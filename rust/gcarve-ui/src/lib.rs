@@ -3,11 +3,14 @@
 
 pub mod account;
 pub mod cloud;
+pub mod conflict;
 pub mod cli;
 pub mod color;
 pub mod fonts;
 pub mod glyphs;
 pub mod guide;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod download;
 pub mod help;
 pub mod i18n;
 pub mod keymap;

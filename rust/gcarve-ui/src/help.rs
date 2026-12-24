@@ -15,8 +15,14 @@ static NEWEST: Mutex<Option<(String, String)>> = Mutex::new(None);
 static FAILED: Mutex<bool> = Mutex::new(false);
 /// the version the newest release calls urgent (see `urgent_since`)
 static URGENT: Mutex<Option<String>> = Mutex::new(None);
-/// direct download link of the newest release's file for this computer (see `asset_suffix`)
-static ASSET: Mutex<Option<String>> = Mutex::new(None);
+/// the newest release's file for this computer (see `asset_suffix`): its direct link, size and checksum
+#[cfg(not(target_arch = "wasm32"))]
+static ASSET: Mutex<Option<crate::download::Asset>> = Mutex::new(None);
+/// what has arrived of a file (its link): a try that broke off or was cancelled goes on from here
+#[cfg(not(target_arch = "wasm32"))]
+static PART: Mutex<(String, Vec<u8>)> = Mutex::new((String::new(), Vec::new()));
+/// counts the downloads: one that is no longer the newest has been cancelled
+static TRY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// where "Install update" sends people when the download or opening fails (`set_download_page`; default the release page)
 static PAGE: OnceLock<&'static str> = OnceLock::new();
 static UPDATE: Mutex<Upd> = Mutex::new(Upd::Idle);
@@ -51,7 +57,10 @@ fn forget_problem() {
 #[derive(Clone, PartialEq)]
 enum Upd {
     Idle,
-    Downloading,
+    /// bytes so far, of all (0 = not known)
+    Downloading(u64, u64),
+    /// complete and checked: being put in place, no way back from here
+    Installing,
     /// saved here and opened
     Done(String),
     /// put in place of this program (`set_self_install`); the app restarts
@@ -125,6 +134,15 @@ fn pick_asset(release: &serde_json::Value, suffix: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `pick_asset` with the size and the SHA-256 GitHub lists for that file
+#[cfg(not(target_arch = "wasm32"))]
+fn asset(release: &serde_json::Value, suffix: &str) -> Option<crate::download::Asset> {
+    let url = pick_asset(release, suffix)?;
+    let a = release["assets"].as_array()?.iter().find(|a| a["browser_download_url"] == url.as_str())?;
+    let sha256 = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_lowercase();
+    Some(crate::download::Asset { size: a["size"].as_u64().unwrap_or(0), sha256, url })
+}
+
 /// `repo` = "owner/name" on GitHub that holds the public releases; `version` = the running program's version.
 pub fn init(repo: &'static str, version: &'static str) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -192,7 +210,7 @@ pub fn check(ctx: &egui::Context) {
                 // before NEWEST: the next frame may already look at both
                 *URGENT.lock().unwrap() = j.as_ref().and_then(|j| j["body"].as_str()).and_then(urgent_since).map(str::to_string);
                 *NEWEST.lock().unwrap() = Some((t.trim_start_matches('v').to_string(), u.to_string()));
-                *ASSET.lock().unwrap() = j.as_ref().and_then(|j| pick_asset(j, asset_suffix()));
+                *ASSET.lock().unwrap() = j.as_ref().and_then(|j| asset(j, asset_suffix()));
                 *SUMS.lock().unwrap() = j.as_ref().and_then(|j| pick_asset(j, "SHA256SUMS.txt"));
             } else {
                 *FAILED.lock().unwrap() = true;
@@ -210,53 +228,70 @@ pub fn installing() -> bool {
 }
 static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Download the newest file for this computer into Downloads and open it (macOS mounts the .dmg, Windows shows the
-/// zip, Linux the folder). Any failure → `Upd::Failed`, and the dialog opens the download page instead.
+/// Cancel: the download ends at once for the person; what has arrived is kept for the next try.
+fn cancel_update() {
+    let mut u = UPDATE.lock().unwrap();
+    if matches!(*u, Upd::Downloading(..)) {
+        TRY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *u = Upd::Idle;
+    }
+}
+
+/// Download the newest file for this computer into Downloads, check it, and put it in place of this program or open it
+/// (macOS mounts the .dmg, Windows shows the zip, Linux the folder). Any failure → `Upd::Failed`, and the dialog opens the
+/// download page instead. Pressed again while it runs: nothing.
 #[cfg(not(target_arch = "wasm32"))]
 fn update_now(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::Relaxed;
     if crate::store::frozen() {
         return;
     }
-    let Some(url) = ASSET.lock().ok().and_then(|a| a.clone()) else {
-        *UPDATE.lock().unwrap() = Upd::Failed(crate::i18n::t("No file for this computer in the release.").into(), false);
+    let file = ASSET.lock().unwrap().clone();
+    let mut u = UPDATE.lock().unwrap();
+    if matches!(*u, Upd::Downloading(..) | Upd::Installing | Upd::Installed) {
+        return;
+    }
+    let Some(file) = file else {
+        *u = Upd::Failed(crate::i18n::t("No file for this computer in the release.").into(), false);
         return;
     };
-    *UPDATE.lock().unwrap() = Upd::Downloading;
+    let me = TRY.fetch_add(1, Relaxed) + 1;
+    *u = Upd::Downloading(0, file.size);
+    drop(u);
     let ctx = ctx.clone();
-    let mut req = ehttp::Request::get(&url);
-    req.headers.insert("User-Agent", crate::i18n::t("GCarve"));
-    ehttp::fetch(req, move |r| {
-        let name = url.rsplit('/').next().unwrap_or("update").to_string();
-        let res = r.map_err(|e| e.to_string()).and_then(|r| if r.ok && r.bytes.len() > 1_000_000 { Ok(r.bytes) } else { Err(format!("download failed ({})", r.status)) }).and_then(|bytes| {
-            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
-            let dir = home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-            let path = dir.join(&name);
-            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-            if SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
-                // checked against the release's checksums, then put in place of this program; any failure = the old way
-                let sums = SUMS.lock().ok().and_then(|s| s.clone());
-                INSTALLING.store(true, std::sync::atomic::Ordering::Relaxed);
-                let done = selfupdate::checked(&bytes, &name, sums.as_deref()).and_then(|()| selfupdate::install(&path, &bytes));
-                INSTALLING.store(false, std::sync::atomic::Ordering::Relaxed);
-                match done {
-                    Ok(start) => {
-                        *RELAUNCH.lock().unwrap() = Some(start);
-                        RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                        return Ok(String::new());
-                    }
-                    // not the file we released: never opened with "install this" beside it
-                    Err(e) if e == selfupdate::WRONG_SUM || e == selfupdate::WRONG_TEAM => {
-                        let _ = std::fs::remove_file(&path);
-                        return Err(e);
-                    }
-                    Err(e) => eprintln!("self-update: {e}"),
-                }
+    std::thread::spawn(move || {
+        // a cancelled one lets go of it at its next step; wait for that, so nothing that arrived is lost
+        let mut part = PART.lock().unwrap_or_else(|e| e.into_inner());
+        if part.0 != file.url {
+            *part = (file.url.clone(), Vec::new());
+        }
+        let mut told = std::time::Instant::now();
+        let res = crate::download::fetch(&file, &mut part.1, &crate::download::PACE, &mut |n, all| {
+            let mut u = UPDATE.lock().unwrap();
+            if TRY.load(Relaxed) != me {
+                return false;
             }
-            let target = if cfg!(target_os = "linux") { dir.clone() } else { path.clone() };
-            let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-            std::process::Command::new(opener).arg(&target).spawn().map_err(|e| e.to_string())?;
-            Ok(path.display().to_string())
+            *u = Upd::Downloading(n, all);
+            if told.elapsed().as_millis() > 100 {
+                told = std::time::Instant::now();
+                ctx.request_repaint();
+            }
+            true
         });
+        {
+            let mut u = UPDATE.lock().unwrap();
+            if TRY.load(Relaxed) != me {
+                return; // cancelled, even if it was just complete
+            }
+            if res.is_ok() {
+                INSTALLING.store(true, Relaxed);
+                *u = Upd::Installing;
+            }
+        }
+        ctx.request_repaint();
+        let res = res.and_then(|()| put_in_place(&file.url, &std::mem::take(&mut part.1)));
+        drop(part);
+        INSTALLING.store(false, Relaxed);
         *UPDATE.lock().unwrap() = match res {
             Ok(p) if p.is_empty() => Upd::Installed,
             Ok(p) => Upd::Done(p),
@@ -264,6 +299,40 @@ fn update_now(ctx: &egui::Context) {
         };
         ctx.request_repaint();
     });
+}
+
+/// The complete file: kept in Downloads, installed ("" = done, a restart is asked for) or opened (its path)
+#[cfg(not(target_arch = "wasm32"))]
+fn put_in_place(url: &str, bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 1_000_000 {
+        return Err("download failed".into());
+    }
+    let name = url.rsplit('/').next().unwrap_or("update").to_string();
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+    let dir = home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    let path = dir.join(&name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    if SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
+        // checked against the release's checksums, then put in place of this program; any failure = the old way
+        let sums = SUMS.lock().ok().and_then(|s| s.clone());
+        match selfupdate::checked(bytes, &name, sums.as_deref()).and_then(|()| selfupdate::install(&path, bytes)) {
+            Ok(start) => {
+                *RELAUNCH.lock().unwrap() = Some(start);
+                RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                return Ok(String::new());
+            }
+            // not the file we released: never opened with "install this" beside it
+            Err(e) if e == selfupdate::WRONG_SUM || e == selfupdate::WRONG_TEAM => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+            Err(e) => eprintln!("self-update: {e}"),
+        }
+    }
+    let target = if cfg!(target_os = "linux") { dir.clone() } else { path.clone() };
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(&target).spawn().map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 /// A message in a plain system box, for when there is no window of ours to say it in (Windows: a GUI program has no
@@ -495,7 +564,7 @@ impl Help {
                             // dev: press Install update at once; a URL value replaces the file's link (a bad one tests the fallback)
                             self.told_dev = true;
                             if let Ok(u) = std::env::var("GCARVE_UPDATE_NOW").map(|u| u.trim().to_string()).and_then(|u| if u.starts_with("http") { Ok(u) } else { Err(std::env::VarError::NotPresent) }) {
-                                *ASSET.lock().unwrap() = Some(u);
+                                *ASSET.lock().unwrap() = Some(crate::download::Asset { url: u, ..Default::default() });
                             }
                             update_now(ctx);
                         }
@@ -516,10 +585,20 @@ impl Help {
                                 }
                             });
                         }
-                        Upd::Downloading => {
+                        Upd::Downloading(got, all) => {
+                            ui.label(crate::i18n::tf("Downloading {app} {v}…", &[("app", &app), ("v", &v)]));
+                            let mb = |n: u64| format!("{:.1}", n as f64 / 1e6);
+                            let part = if all > 0 { got as f32 / all as f32 } else { 0.0 };
+                            let text = if all > 0 { format!("{} / {} MB", mb(got), mb(all)) } else { format!("{} MB", mb(got)) };
+                            ui.add(egui::ProgressBar::new(part).desired_width(ui.available_width().min(320.0)).text(text).fill(theme::accent()));
+                            if ui.button(crate::i18n::t("Cancel")).clicked() {
+                                cancel_update();
+                            }
+                        }
+                        Upd::Installing => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label(crate::i18n::tf("Downloading {app} {v}…", &[("app", &app), ("v", &v)]));
+                                ui.label(crate::i18n::tf("Installing {app} {v}…", &[("app", &app), ("v", &v)]));
                             });
                         }
                         Upd::Installed => {
@@ -547,9 +626,15 @@ impl Help {
                                 *UPDATE.lock().unwrap() = Upd::Failed(e.clone(), true);
                             }
                             ui.label(RichText::new(i18n::tf("The update couldn't be downloaded here ({e}). The download page opened in your browser: get {app} {v} there.", &[("e", &e), ("app", &app), ("v", &v)])).color(theme::danger()));
-                            if ui.button(crate::i18n::t("Open the download page again")).clicked() {
-                                ctx.open_url(egui::OpenUrl::new_tab(page));
-                            }
+                            ui.horizontal(|ui| {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if ui.button(crate::i18n::t("Try again")).clicked() {
+                                    update_now(ctx); // goes on where it stopped
+                                }
+                                if ui.button(crate::i18n::t("Open the download page again")).clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(page));
+                                }
+                            });
                         }
                     }
                 }
@@ -563,7 +648,8 @@ impl Help {
                     ui.label(crate::i18n::t("Checking…"));
                 }
             }
-            if ui.button(crate::i18n::t("Check again")).clicked() {
+            let busy = matches!(*UPDATE.lock().unwrap(), Upd::Downloading(..) | Upd::Installing);
+            if !busy && ui.button(crate::i18n::t("Check again")).clicked() {
                 *FAILED.lock().unwrap() = false;
                 *NEWEST.lock().unwrap() = None;
                 check(ctx);
@@ -661,7 +747,7 @@ mod tests {
 mod selfupdate {
     use std::path::{Path, PathBuf};
 
-    pub const WRONG_SUM: &str = "the download doesn't match its checksum";
+    pub use crate::download::WRONG_SUM;
     pub const WRONG_TEAM: &str = "the update is signed by someone else";
 
     /// The download matches its line in the release's SHA256SUMS.txt. No checksum file: fine on a Mac (the app's
@@ -675,8 +761,7 @@ mod selfupdate {
     }
 
     pub fn check_sum(bytes: &[u8], name: &str, sums: &str) -> Result<(), String> {
-        use sha2::Digest;
-        let have: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let have = crate::download::sha256(bytes);
         let want = sums.lines().filter_map(|l| l.split_once(char::is_whitespace)).find(|(_, n)| n.trim().trim_start_matches('*') == name).map(|(h, _)| h.trim().to_lowercase());
         match want {
             Some(w) if w == have => Ok(()),

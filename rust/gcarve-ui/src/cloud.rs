@@ -37,6 +37,26 @@ pub struct ProjectInfo {
     pub size: i64,
     #[serde(default)]
     pub updated: i64,
+    /// the stored version (0 = a server that doesn't count them)
+    #[serde(default)]
+    pub rev: i64,
+    /// earlier versions another computer or browser wrote over (`list_versions`)
+    #[serde(default)]
+    pub kept: u32,
+}
+
+/// one kept earlier version of a project
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct VersionInfo {
+    pub n: i64,
+    #[serde(default)]
+    pub size: i64,
+    /// when it was saved
+    #[serde(default)]
+    pub saved: i64,
+    /// written over by another computer or browser
+    #[serde(default)]
+    pub other: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -66,6 +86,14 @@ pub enum Reply {
     /// a rename or move answered: reload the list
     Moved,
     Opened { id: String, name: String, json: String },
+    // with the stored version's number, for apps that send it back with the next save (`open_version`, `save_version`)
+    OpenedAt { id: String, name: String, json: String, rev: i64 },
+    SavedAt { id: String, name: String, rev: i64 },
+    /// refused, nothing written: a newer version is stored (`gone`: none any more). Ask (`conflict::ask`).
+    Stale { id: String, rev: i64, updated: i64, gone: bool },
+    /// the kept earlier versions of a project, and one of them
+    Versions { id: String, list: Vec<VersionInfo> },
+    VersionData { name: String, json: String },
     /// account app defaults (GET /api/account/prefs): Some(object, empty when the account has none); None = a save
     /// answered or the fetch failed
     Prefs(Option<serde_json::Value>),
@@ -150,11 +178,21 @@ struct Doc {
     data: String,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    rev: i64,
+    #[serde(default)]
+    updated: i64,
+    #[serde(default)]
+    stale: bool,
 }
 /// one project / template (GET, POST, PUT answers)
 fn doc_reply(status: u16, text: &str) -> Result<Doc, String> {
     let d: Doc = serde_json::from_str(text).unwrap_or_default();
     if status < 400 { Ok(d) } else { Err(d.error.unwrap_or_else(|| crate::i18n::tf("Request failed ({status})", &[("status", &status)]))) }
+}
+
+fn saved_at(status: u16, text: &str) -> Reply {
+    doc_reply(status, text).map_or_else(Reply::Error, |p| Reply::SavedAt { id: p.id, name: p.name, rev: p.rev })
 }
 
 /// server/api.go projectDocs.maxBytes
@@ -290,6 +328,8 @@ impl Cloud {
         {
             req.mode = ehttp::Mode::SameOrigin; // the session cookie travels with same-origin requests
         }
+        // (30 s for everything was the default: a big project on a slow line never got through)
+        req.timeout = Some(std::time::Duration::from_secs(if path.starts_with("/api/auth/") { 30 } else { 600 }));
         self.busy += 1;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -419,11 +459,81 @@ impl Cloud {
         }
     }
 
-    /// `folder`: Some for a new project (where it goes), None keeps the folder of an existing one
-    pub fn save_project(&mut self, ctx: &egui::Context, id: &str, name: &str, folder: Option<&str>, json: &str) {
+    fn too_big(&mut self, json: &str) -> bool {
         // the server's limit, said before the upload instead of after a long one
         if json.len() > MAX_PROJECT_BYTES {
             self.error = crate::i18n::tf("This project is {mb} MB and cloud projects can be at most {max} MB. Save it to this computer instead (File › Download Project), or remove big pictures or traced images from it.", &[("mb", &format!("{:.1}", json.len() as f64 / 1_048_576.0)), ("max", &(MAX_PROJECT_BYTES >> 20))]);
+        }
+        json.len() > MAX_PROJECT_BYTES
+    }
+
+    /// Save a project (`id` "" = a new one) made from version `base` of it: the `rev` of the last `OpenedAt` / `SavedAt` of
+    /// THIS document (each tab its own), 0 when not known. Answers `SavedAt`, or `Stale` when a newer one is stored. `replace`:
+    /// the person has seen that and chose to write over it (`base` = the `rev` they were told). One save of a document at a
+    /// time: a second one before the answer would still carry the old base.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_version(&mut self, ctx: &egui::Context, id: &str, name: &str, folder: Option<&str>, json: &str, base: i64, replace: bool) {
+        if self.too_big(json) {
+            return;
+        }
+        let mut body = serde_json::json!({"name": name, "data": json});
+        if let Some(f) = folder {
+            body["folder"] = f.into();
+        }
+        if id.is_empty() {
+            return self.request(ctx, "POST", &format!("/api/{}", self.docs), Some(body), saved_at);
+        }
+        body["base"] = base.into();
+        if replace {
+            body["replace"] = true.into();
+        }
+        let of = id.to_string();
+        self.request(ctx, "PUT", &format!("/api/{}/{id}", self.docs), Some(body), move |status, text| {
+            let d: Doc = serde_json::from_str(text).unwrap_or_default();
+            if status == 404 || (status == 409 && d.stale) {
+                return Reply::Stale { id: of, rev: d.rev, updated: d.updated, gone: status == 404 };
+            }
+            saved_at(status, text)
+        });
+    }
+
+    /// "Keep both" after a `Stale` save of `of` (made from version `base`): a copy that the plan's limits don't count
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_copy(&mut self, ctx: &egui::Context, of: &str, base: i64, name: &str, folder: &str, json: &str) {
+        if !self.too_big(json) {
+            self.request(ctx, "POST", &format!("/api/{}", self.docs), Some(serde_json::json!({"name": name, "data": json, "folder": folder, "copy_of": of, "base": base})), saved_at);
+        }
+    }
+
+    /// `open_project` with the version's number: answers `OpenedAt`
+    pub fn open_version(&mut self, ctx: &egui::Context, id: &str) {
+        self.request(ctx, "GET", &format!("/api/{}/{id}", self.docs), None, |status, text| doc_reply(status, text).map_or_else(Reply::Error, |p| Reply::OpenedAt { id: p.id, name: p.name, json: p.data, rev: p.rev }));
+    }
+
+    pub fn list_versions(&mut self, ctx: &egui::Context, id: &str) {
+        let of = id.to_string();
+        self.request(ctx, "GET", &format!("/api/{}/{id}/versions", self.docs), None, move |status, text| {
+            #[derive(Deserialize, Default)]
+            struct L {
+                #[serde(default)]
+                versions: Vec<VersionInfo>,
+            }
+            doc_reply(status, text).map_or_else(Reply::Error, |_| Reply::Versions { id: of, list: serde_json::from_str::<L>(text).unwrap_or_default().versions })
+        });
+    }
+    /// one earlier version to look at: answers `VersionData`
+    pub fn get_version(&mut self, ctx: &egui::Context, id: &str, n: i64) {
+        self.request(ctx, "GET", &format!("/api/{}/{id}/versions/{n}", self.docs), None, |status, text| doc_reply(status, text).map_or_else(Reply::Error, |p| Reply::VersionData { name: p.name, json: p.data }));
+    }
+    /// it becomes the stored one again, and the one stored now is kept in turn: answers `Moved`
+    pub fn restore_version(&mut self, ctx: &egui::Context, id: &str, n: i64) {
+        self.request(ctx, "POST", &format!("/api/{}/{id}/versions/{n}/restore", self.docs), Some(serde_json::json!({})), |status, text| doc_reply(status, text).map_or_else(Reply::Error, |_| Reply::Moved));
+    }
+
+    /// Without the check of `save_version`: whatever is stored is written over (the server keeps it as an earlier version).
+    /// `folder`: Some for a new project (where it goes), None keeps the folder of an existing one
+    pub fn save_project(&mut self, ctx: &egui::Context, id: &str, name: &str, folder: Option<&str>, json: &str) {
+        if self.too_big(json) {
             return;
         }
         let mut body = serde_json::json!({"name": name, "data": json});
@@ -774,6 +884,11 @@ impl Cloud {
                     self.refresh(ctx);
                     events.push(Reply::Saved { id, name });
                 }
+                Reply::SavedAt { id, name, rev } => {
+                    self.error.clear();
+                    self.refresh(ctx);
+                    events.push(Reply::SavedAt { id, name, rev });
+                }
                 other => events.push(other),
             }
         }
@@ -1002,6 +1117,50 @@ mod live {
         c.sign_out(&ctx);
         pump(&mut c, &ctx, |c| !c.signed_in());
         assert!(c.load_token().is_empty(), "token must be forgotten on sign-out");
+    }
+
+    /// Two computers on one account against a real server (GCARVE_CLOUD_URL, GCARVE_TEST_INVITE5): the refused save, the
+    /// copy, an app from before this (`save_project`) writing over a newer save, and that save brought back.
+    #[test]
+    #[ignore]
+    fn two_computers_one_project() {
+        let Ok(invite) = std::env::var("GCARVE_TEST_INVITE5") else { return };
+        let ctx = egui::Context::default();
+        let mut a = Cloud::new();
+        a.token.clear();
+        a.register(&ctx, "two@example.com", "correct-horse-battery", &invite);
+        pump(&mut a, &ctx, |c| c.signed_in());
+        let mut b = Cloud::new();
+        b.token.clear();
+        b.sign_in(&ctx, "two@example.com", "correct-horse-battery", "");
+        pump(&mut b, &ctx, |c| c.signed_in());
+        let doc = |t: &str| format!(r#"{{"app":"GCarve","version":3,"note":"{t}"}}"#);
+        a.save_version(&ctx, "", "Sign", Some("Shop"), &doc("one"), 0, false);
+        let ev = pump(&mut a, &ctx, |c| !c.projects.is_empty());
+        let (id, rev) = ev.iter().find_map(|e| if let Reply::SavedAt { id, rev, .. } = e { Some((id.clone(), *rev)) } else { None }).expect("saved");
+        assert_eq!(rev, 1);
+        b.open_version(&ctx, &id);
+        assert!(pump(&mut b, &ctx, |_| true).iter().any(|e| matches!(e, Reply::OpenedAt { rev: 1, .. })));
+        a.save_version(&ctx, &id, "Sign", None, &doc("a"), 1, false);
+        assert!(pump(&mut a, &ctx, |_| true).iter().any(|e| matches!(e, Reply::SavedAt { rev: 2, .. })));
+        b.save_version(&ctx, &id, "Sign", None, &doc("b"), 1, false);
+        let ev = pump(&mut b, &ctx, |_| true);
+        assert!(ev.iter().any(|e| matches!(e, Reply::Stale { rev: 2, gone: false, updated, .. } if *updated > 0)) && b.error.is_empty());
+        b.save_copy(&ctx, &id, 1, "Sign (2)", "Shop", &doc("b"));
+        assert!(pump(&mut b, &ctx, |_| true).iter().any(|e| matches!(e, Reply::SavedAt { rev: 1, name, .. } if name == "Sign (2)")));
+        // the installed apps: saved without a question, and a's version can be had back
+        b.save_project(&ctx, &id, "Sign", None, &doc("old app"));
+        assert!(pump(&mut b, &ctx, |_| true).iter().any(|e| matches!(e, Reply::Saved { .. })) && b.error.is_empty());
+        a.refresh(&ctx);
+        pump(&mut a, &ctx, |c| c.projects.iter().any(|p| p.kept == 1));
+        a.list_versions(&ctx, &id);
+        let n = pump(&mut a, &ctx, |_| true).iter().find_map(|e| if let Reply::Versions { list, .. } = e { list.iter().find(|v| v.other).map(|v| v.n) } else { None }).expect("kept");
+        a.get_version(&ctx, &id, n);
+        assert!(pump(&mut a, &ctx, |_| true).iter().any(|e| matches!(e, Reply::VersionData { json, .. } if *json == doc("a"))));
+        a.restore_version(&ctx, &id, n);
+        pump(&mut a, &ctx, |_| true);
+        a.open_version(&ctx, &id);
+        assert!(pump(&mut a, &ctx, |_| true).iter().any(|e| matches!(e, Reply::OpenedAt { json, .. } if *json == doc("a"))) && a.error.is_empty());
     }
 
     /// owner 2026-11-22, end to end against a real server (GCARVE_TEST_INVITE4 + GCARVE_TEST_ADMIN="email:password"

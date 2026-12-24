@@ -227,6 +227,7 @@ mod tests {
 
     #[test]
     fn a_hand_made_mouse_map_round_trips_and_names_itself() {
+        let _one = crate::i18n::LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
         for (nav, ..) in Nav::ALL {
             let m = MouseMap::from_nav(nav);
             for b in [Primary, Middle, Secondary] {

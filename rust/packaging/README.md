@@ -59,6 +59,12 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.83 (2026-12-24): full suite, both UI sweeps and the export audit without a failure. Stop: port tests on real pseudo ports on
+  the Mac and on Linux (full, slow, silent, gone), a stand-in full port in a Windows program on the Windows 11 PC, the web app in
+  headless Chrome with a fake board (15 of 15 Stops, sleep by a shifted clock, red bar in 13 languages). Packages: Mac arm64 + Rosetta,
+  notarized; Windows 11: setup, installed copy, x64, win7-x64, win7-x86, all signatures valid; four Linux containers + the Linux
+  desktop; same G-code from every package started. Self-update 0.1.82 to 0.1.83: Mac 6 s; Windows gave up twice (30 s limit for the
+  whole download), third try worked. Not tried: a real machine, a real full COM port on Windows, a real computer sleep, Windows 7 / 8.
 - 0.1.82 (2026-12-24): 556 tests, three UI sweeps (typing, buttons, keyboard) at desktop and phone size, export audit over every style, damaged
   files. Mac (Apple + Intel, notarized, project opened from Finder), Windows 11 (setup, installed program, x64 zip and both win7 zips signed
   Valid; job running = close refused), four Linux packages in containers + the Linux desktop: the same G-code from every package tried.

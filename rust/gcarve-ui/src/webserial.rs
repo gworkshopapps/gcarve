@@ -5,7 +5,7 @@
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
-let live = null, inbox = [], state = "", gen = 0, onHide = null, heldOnHide = false, last = null;
+let live = null, inbox = [], state = "", gen = 0, onHide = null, heldOnHide = false, napped = false, last = null;
 // a hidden tab gets no frames, so nothing feeds the controller: send the app's "pause" bytes the moment the page hides
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && live && onHide && onHide.length) {
@@ -21,10 +21,11 @@ document.addEventListener("visibilitychange", () => {
 function engine(emit) {
   let port = null, writer = null, reader = null, closed = false;
   let q = [], fly = [], used = 0, cap = 0, pend = [], part = "", halt = false, held = false;
-  // the computer slept: the machine ran dry mid-job, and must not go on by itself when it wakes. Nothing more goes out
-  // until the page has answered `slept` (its pause bytes, or `wake`)
-  let beat = Date.now(), slept = false;
-  const awake = () => { const gap = Date.now() - beat; beat += gap; if (gap > 5000 && cap && q.length) { slept = true; emit({ slept: true }); } };
+  // the computer slept: the machine ran dry mid-job, and must not go on by itself when it wakes, also when the board takes
+  // no hold (it stands idle) or knows none (Marlin). Nothing more goes out until Resume (~, or `wake`) but what the page
+  // says from its answer on (`first`: the pause bytes), which goes ahead of the job's lines (`pri`)
+  let beat = Date.now(), slept = false, told = false, pri = [];
+  const awake = () => { const gap = Date.now() - beat; beat += gap; if (gap > 5000 && cap && (q.length || fly.length)) { slept = true; told = false; emit({ slept: true }); } };
   const pulse = setInterval(awake, 1000);
   // bytes handed to the port that it hasn't taken yet, and what is written while `clear` throws those away
   let waiting = 0, hold = null, clearing = null;
@@ -53,10 +54,12 @@ function engine(emit) {
   const feed = () => {
     awake();
     let out = [], n = 0;
+    while (pri.length && (!fly.length || used + pri[0].length <= cap)) { used += pri[0].length; fly.push(pri[0].length); out = out.concat(pri.shift()); }
     while (!held && !slept && n < q.length && (!fly.length || used + q[n].length <= cap)) {
       used += q[n].length; fly.push(q[n].length); out = out.concat(q[n++]);
     }
-    if (n) { q.splice(0, n); put(out); }
+    q.splice(0, n);
+    if (out.length) put(out);
   };
   const answers = bytes => {
     for (const c of bytes) {
@@ -115,8 +118,9 @@ function engine(emit) {
     if (m.close) return close();
     if (m.waiting) return waiting;
     if (m.clear) return clear();
-    if (m.wake || m.drop !== undefined || m.pace !== undefined || (m.bytes && m.bytes.some(c => c !== 63))) slept = false; // (a status question is no answer)
+    if (m.wake || m.drop !== undefined || m.pace !== undefined) { q = pri.concat(q); pri = []; slept = told = false; }
     if (m.wake) return feed();
+    if (m.first) { told = slept; m = { bytes: m.first }; }
     if (m.pace !== undefined) {
       if (!m.pace) q.forEach(put);
       if (!m.pace) q = [];
@@ -128,15 +132,15 @@ function engine(emit) {
     else for (const c of m.bytes) {
       if (!pend.length && (c === 63 || c === 33 || c === 126 || c === 24 || c >= 128)) { // ? ! ~ reset, overrides
         if (c === 33) held = true;
-        if (c === 126 || c === 24) held = false;
+        if (c === 126 || c === 24) held = slept = told = false;
         if (c === 24) {
           if (used) clear(); // a reset must not wait behind lines the port hasn't sent
-          q = []; fly = []; used = 0;
+          q = []; pri = []; fly = []; used = 0;
         }
         put([c]);
       } else {
         pend.push(c);
-        if (c === 10) { if (!halt) q.push(pend); pend = []; }
+        if (c === 10) { if (!halt) (told ? pri : q).push(pend); pend = []; }
       }
     }
     feed();
@@ -198,7 +202,7 @@ async function attachNow(p, my, baud, hardware, worker) {
     }
     else if (m.slept) {
       if (!live) return;
-      if (onHide && onHide.length) { live({ bytes: onHide }); heldOnHide = true; } else live({ wake: true });
+      if (onHide && onHide.length) { live({ first: Array.from(onHide) }); heldOnHide = napped = true; } else live({ wake: true });
     }
     else if (m.lost !== undefined && state.startsWith("open:")) state = "lost: " + m.lost;
   };
@@ -241,6 +245,8 @@ export function gc_serial_write(bytes) {
 export function gc_serial_waiting() { return (live && live({ waiting: true })) | 0; }
 export function gc_serial_clear() { if (live) live({ clear: true }); }
 export function gc_serial_pace(cap) { if (live) live({ pace: cap }); }
+export function gc_serial_napped() { const n = napped; napped = false; return n; }
+export function gc_serial_wake() { if (live) live({ wake: true }); }
 export function gc_serial_drop(answers) { if (live) live({ drop: answers }); }
 export function gc_serial_on_hide(bytes) { onHide = bytes.length ? Uint8Array.from(bytes) : null; }
 export function gc_serial_held_on_hide() { const h = heldOnHide; heldOnHide = false; return h; }
@@ -259,6 +265,8 @@ extern "C" {
     fn gc_serial_waiting() -> u32;
     fn gc_serial_clear();
     fn gc_serial_drop(answers: bool);
+    fn gc_serial_wake();
+    fn gc_serial_napped() -> bool;
     fn gc_serial_reopen() -> bool;
     fn gc_serial_take() -> Vec<u8>;
     fn gc_serial_write(bytes: &[u8]) -> bool;
@@ -287,6 +295,14 @@ pub fn open_paced(baud: u32) {
 /// soon as an ok is in, whatever the page's frames do; 0 = bytes pass straight on. Starts the count again.
 pub fn pace(cap: usize) {
     gc_serial_pace(cap as u32);
+}
+/// true once when the last `held_on_hide` was a sleep: the job's lines wait, and what is written now goes ahead of them.
+pub fn slept() -> bool {
+    gc_serial_napped()
+}
+/// Resume after `held_on_hide`: the lines held since the computer slept go out again (GRBL's `~` does it too).
+pub fn go_on() {
+    gc_serial_wake();
 }
 /// Forget the lines still waiting for `pace` (and, with `answers`, the controller's outstanding answers); after a refused
 /// line nothing goes out until this.

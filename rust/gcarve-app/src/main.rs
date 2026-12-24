@@ -225,6 +225,7 @@ fn main() {
     wasm_bindgen_futures::spawn_local(async {
         let document = web_sys::window().unwrap().document().unwrap();
         let canvas = document.get_element_by_id("gcarve").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
+        gcarve_ui::recover::ready().await;
         let result = if control::requested() {
             eframe::WebRunner::new().start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(control::ControlApp::new(cc, None))))).await
         } else {

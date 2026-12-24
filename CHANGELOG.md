@@ -2,6 +2,22 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.84 (2026-12-24)
+
+Your work in the account
+- **The same project on two computers, or in two browser tabs: a save no longer writes over the other one.** GCarve says when the project was saved somewhere else and asks: keep both, use that one, or replace it.
+- Earlier versions: what was written over is kept for 90 days. File › Open, right-click a project › Earlier versions… opens one as a copy or puts it back. Neither these nor a "keep both" copy count toward your plan's limits.
+- Pressing Save again while a save is still on its way saves your newest changes.
+- Big projects on a slow connection are saved too. After 30 seconds GCarve used to give up.
+
+In the browser
+- The safety copy for "Restore unsaved work?" is on the disk at once, also when the whole browser stops. Drawings over 5 MB have one now too.
+
+Updates (desktop app)
+- **Install update works on slow connections.** It used to give up after 30 seconds. Now it shows how far it is, goes on where it stopped when the connection breaks, and can be cancelled.
+- The file's size and checksum are checked before anything is installed.
+- To get this version, Install update still works the old way: if it gives up, use the download page once more.
+
 ## 0.1.83 (2026-12-24)
 
 **Please update if you run your machine with GCarve Control: this release is about Stop.**
