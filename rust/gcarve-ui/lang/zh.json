@@ -3160,5 +3160,9 @@
 "Laps following the model": "沿模型绕圈",
 "Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "每个深度都沿模型形状由内向外绕圈，间距最多为刀具直径的一半。",
 "Choose how 3D roughing clears the board": "选择 3D 粗加工的清料方式",
-"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "在 3D 刀具路径中勾选“先分层粗加工”，然后选择“粗加工路径”：“行”（来回）或“沿模型绕圈”（每个深度沿其形状由内向外）。两种方式在通道畅通时都会在切削之间保持下刀，只在越过模型时抬刀。"
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "在 3D 刀具路径中勾选“先分层粗加工”，然后选择“粗加工路径”：“行”（来回）或“沿模型绕圈”（每个深度沿其形状由内向外）。两种方式在通道畅通时都会在切削之间保持下刀，只在越过模型时抬刀。",
+"Stop is not confirmed: the machine may still be moving and its spindle turning. Use the stop button on the machine itself NOW, or switch it off.": "停止未确认：机器可能仍在移动，主轴可能仍在旋转。请立即使用机器自身的停止按钮，或切断电源。",
+"It stands still": "机器已停止",
+"No answer to Stop: use the machine's own stop button": "停止无响应：请使用机器自身的停止按钮",
+"Paused: the computer was asleep while the job ran. The machine may have run on for a moment and then stopped in the cut. Check it first: is the bit where it should be, does the spindle turn? Then press Resume, or Stop.": "已暂停：作业运行时计算机进入了睡眠。机器可能又运行了片刻，然后停在切削中。请先检查机器：刀具位置是否正确，主轴是否在旋转？然后按继续，或停止作业。"
 }

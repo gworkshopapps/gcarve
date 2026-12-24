@@ -45,6 +45,9 @@ truck-meshalgo = { version = "0.4", default-features = false, features = ["tesse
 serialport = { version = "4.7", default-features = false, optional = true }   # GCarve Control over USB (no libudev: port names only on Linux)
 rusqlite = { version = "0.40", features = ["bundled"] }   # Vectric .vtdb tool databases (SQLite; bundled = no system lib)
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"   # a full serial port must not block Stop (control/link.rs `never_block`)
+
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.21", default-features = false }   # the macOS menu bar at the top of the screen (Tauri's, MIT / Apache-2.0)
 objc2 = "0.6"   # one AppKit call (no macOS window tabs); already in the tree through winit / muda

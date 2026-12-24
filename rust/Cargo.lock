@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "gcarve-app"
-version = "0.1.82"
+version = "0.1.83"
 dependencies = [
  "acadrust",
  "chrono",
@@ -1522,6 +1522,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "js-sys",
+ "libc",
  "miniz_oxide 0.8.9",
  "muda",
  "objc2 0.6.5",
@@ -1544,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "gcarve-core"
-version = "0.1.82"
+version = "0.1.83"
 dependencies = [
  "boostvoronoi",
  "clipper2-rust",
@@ -1555,7 +1556,7 @@ dependencies = [
 
 [[package]]
 name = "gcarve-ui"
-version = "0.1.82"
+version = "0.1.83"
 dependencies = [
  "chrono",
  "eframe",

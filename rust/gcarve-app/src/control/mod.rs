@@ -211,3 +211,42 @@ pub fn run_native() -> eframe::Result {
 pub fn requested() -> bool {
     web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|s| s.contains("control"))
 }
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+/// While a job runs the computer doesn't go to sleep by itself (closing the lid still does it, see `Link::slept`). The same
+/// as GBurn's: Mac `caffeinate`, Linux `systemd-inhibit` (without systemd: nothing), both ending with this program.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn keep_awake(on: bool) {
+    static AWAKE: std::sync::Mutex<Option<Option<std::process::Child>>> = std::sync::Mutex::new(None);
+    let Ok(mut g) = AWAKE.lock() else { return };
+    if g.is_some() == on || (on && gcarve_ui::store::frozen()) {
+        return;
+    }
+    #[cfg(windows)]
+    // SAFETY: a plain call without pointers
+    unsafe {
+        SetThreadExecutionState(if on { 0x8000_0001 } else { 0x8000_0000 }); // continuous, system required
+    }
+    if on {
+        #[cfg(target_os = "macos")]
+        let child = std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).spawn().ok();
+        #[cfg(target_os = "linux")]
+        let child = std::process::Command::new("systemd-inhibit")
+            .args(["--what=sleep:idle", "--who=GCarve", "--why=A job is running", "tail", &format!("--pid={}", std::process::id()), "-f", "/dev/null"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let child = None;
+        *g = Some(child);
+    } else if let Some(Some(mut c)) = g.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}

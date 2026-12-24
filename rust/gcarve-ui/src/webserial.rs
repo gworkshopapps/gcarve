@@ -21,6 +21,11 @@ document.addEventListener("visibilitychange", () => {
 function engine(emit) {
   let port = null, writer = null, reader = null, closed = false;
   let q = [], fly = [], used = 0, cap = 0, pend = [], part = "", halt = false, held = false;
+  // the computer slept: the machine ran dry mid-job, and must not go on by itself when it wakes. Nothing more goes out
+  // until the page has answered `slept` (its pause bytes, or `wake`)
+  let beat = Date.now(), slept = false;
+  const awake = () => { const gap = Date.now() - beat; beat += gap; if (gap > 5000 && cap && q.length) { slept = true; emit({ slept: true }); } };
+  const pulse = setInterval(awake, 1000);
   // bytes handed to the port that it hasn't taken yet, and what is written while `clear` throws those away
   let waiting = 0, hold = null, clearing = null;
   const put = b => {
@@ -28,7 +33,7 @@ function engine(emit) {
     const w = writer;
     if (!w) return;
     waiting += b.length;
-    w.write(Uint8Array.from(b)).then(() => { if (w === writer) waiting -= b.length; }, e => { if (w === writer) emit({ lost: e.message }); });
+    w.write(Uint8Array.from(b)).then(() => { if (w === writer || closed) waiting -= b.length; }, e => { if (w === writer) emit({ lost: e.message }); });
   };
   // forget what isn't out yet, the port's own buffer included, so a Stop doesn't wait behind a job
   const clear = () => {
@@ -46,8 +51,9 @@ function engine(emit) {
     })();
   };
   const feed = () => {
+    awake();
     let out = [], n = 0;
-    while (!held && n < q.length && (!fly.length || used + q[n].length <= cap)) {
+    while (!held && !slept && n < q.length && (!fly.length || used + q[n].length <= cap)) {
       used += q[n].length; fly.push(q[n].length); out = out.concat(q[n++]);
     }
     if (n) { q.splice(0, n); put(out); }
@@ -87,13 +93,20 @@ function engine(emit) {
   }
   async function close() {
     closed = true; q = [];
+    clearInterval(pulse);
     if (clearing) await clearing; // a stop written just before still goes out
     const p = port, r = reader, w = writer;
     port = reader = writer = null;
     try { if (r) await r.cancel(); } catch (_) {}
-    // what was written just before (a reset, a stop) goes out first; a device that stopped listening gets half a second
-    try { if (w) { await Promise.race([w.close(), new Promise(r => setTimeout(r, 500))]); } } catch (_) {}
-    try { if (w) { w.releaseLock(); } } catch (_) {}
+    // what was written just before (a reset, a stop) goes out first: until the port has taken it (at most half a second),
+    // then a moment for the wire. Never w.close(): Chrome drains there and can't be stopped once it has begun, so a device
+    // that takes nothing (no CTS under hardware flow control: a GRBL board opened as a Ruida) kept the port open for good
+    if (w) {
+      for (let k = 0; k < 25 && waiting > 0; k++) await new Promise(r => setTimeout(r, 20));
+      await new Promise(r => setTimeout(r, 300));
+      try { await w.abort(); } catch (_) {}
+      try { w.releaseLock(); } catch (_) {}
+    }
     try { if (p) await p.close(); } catch (_) {}
     emit({ closed: true });
   }
@@ -102,6 +115,8 @@ function engine(emit) {
     if (m.close) return close();
     if (m.waiting) return waiting;
     if (m.clear) return clear();
+    if (m.wake || m.drop !== undefined || m.pace !== undefined || (m.bytes && m.bytes.some(c => c !== 63))) slept = false; // (a status question is no answer)
+    if (m.wake) return feed();
     if (m.pace !== undefined) {
       if (!m.pace) q.forEach(put);
       if (!m.pace) q = [];
@@ -114,7 +129,10 @@ function engine(emit) {
       if (!pend.length && (c === 63 || c === 33 || c === 126 || c === 24 || c >= 128)) { // ? ! ~ reset, overrides
         if (c === 33) held = true;
         if (c === 126 || c === 24) held = false;
-        if (c === 24) { q = []; fly = []; used = 0; }
+        if (c === 24) {
+          if (used) clear(); // a reset must not wait behind lines the port hasn't sent
+          q = []; fly = []; used = 0;
+        }
         put([c]);
       } else {
         pend.push(c);
@@ -124,6 +142,9 @@ function engine(emit) {
     feed();
   };
 }
+// ports close and open one after the other: a port still closing can't be opened again ("already open")
+let tail = Promise.resolve();
+const shut = send => { tail = Promise.allSettled([tail, send({ close: true })]); };
 const same = (a, b) => a.usbVendorId === b.usbVendorId && a.usbProductId === b.usbProductId;
 // the port opened inside a worker (the page's slow frames don't reach it); null when that can't be done: no Web Serial
 // there, or two boards of the same kind, which a worker can't tell apart
@@ -135,13 +156,14 @@ onmessage = async ({ data: m }) => {
   try { await e({ ...m, open: (await navigator.serial.getPorts()).find(p => same(p.getInfo(), m.open)) }); } catch (x) { postMessage({ failed: x.message }); }
 };`], { type: "text/javascript" }));
   return new Promise(res => {
-    let w;
+    let w, ended;
     const fail = () => { if (w) w.terminate(); URL.revokeObjectURL(url); res(null); };
     try { w = new Worker(url); } catch (_) { return fail(); }
     w.onerror = fail;
     w.onmessage = ({ data: m }) => {
       if (m.failed) return fail();
-      if (m.open) { URL.revokeObjectURL(url); res(m => w.postMessage(m)); }
+      if (m.open) { URL.revokeObjectURL(url); res(m => { w.postMessage(m); if (m.close) return new Promise(r => ended = r); }); }
+      if (m.closed && ended) ended();
       emit(m);
     };
     w.postMessage({ open: { usbVendorId: info.usbVendorId, usbProductId: info.usbProductId }, baud, hardware });
@@ -153,12 +175,19 @@ export function gc_serial_open(baud, hardware, worker) {
   if (!navigator.serial) { state = "error: this browser has no Web Serial (use Chrome or Edge on a computer)"; return; }
   const my = ++gen; // a later open or close makes this one stale: its loop and its late port never touch the new state
   state = "opening"; inbox = [];
+  if (live) { shut(live); live = null; }
   navigator.serial.requestPort({}).then(p => {
     if (my !== gen) return; // closed or reopened while the chooser was up: leave the device alone
     return attach(p, my, baud, hardware, worker);
   }).catch(e => { if (my === gen) state = e.name === "NotFoundError" ? "cancelled" : "error: " + e.message; });
 }
-async function attach(p, my, baud, hardware, worker) {
+function attach(p, my, baud, hardware, worker) {
+  // ponytail: 5 s at most, so a browser that never finishes closing one port doesn't block every other one
+  const mine = Promise.race([tail, new Promise(r => setTimeout(r, 5000))]).then(() => my === gen ? attachNow(p, my, baud, hardware, worker) : undefined);
+  tail = mine.catch(() => {});
+  return mine;
+}
+async function attachNow(p, my, baud, hardware, worker) {
   const info = p.getInfo();
   const emit = m => {
     if (my !== gen) return;
@@ -167,6 +196,10 @@ async function attach(p, my, baud, hardware, worker) {
       for (const b of m.data) inbox.push(b);
       dispatchEvent(new Event("gc-link-data")); // for an app that answers between its frames (GBurn's Keeper)
     }
+    else if (m.slept) {
+      if (!live) return;
+      if (onHide && onHide.length) { live({ bytes: onHide }); heldOnHide = true; } else live({ wake: true });
+    }
     else if (m.lost !== undefined && state.startsWith("open:")) state = "lost: " + m.lost;
   };
   let send = worker ? await inWorker(info, baud, hardware, emit) : null;
@@ -174,7 +207,7 @@ async function attach(p, my, baud, hardware, worker) {
     send = engine(emit);
     await send({ open: p, baud, hardware });
   }
-  if (my !== gen) { if (send) send({ close: true }); return; }
+  if (my !== gen) { if (send) await send({ close: true }); return; }
   live = send;
   last = { info, baud, hardware, worker };
   state = "open:" + (info.usbVendorId ? "USB " + info.usbVendorId.toString(16).padStart(4, "0") + ":" + info.usbProductId.toString(16).padStart(4, "0") : "serial port");
@@ -187,7 +220,7 @@ export function gc_serial_reopen() {
   state = "opening"; inbox = [];
   const old = live;
   live = null;
-  if (old) old({ close: true });
+  if (old) shut(old);
   (async () => {
     for (let k = 0; k < 24 && my === gen; k++) {
       await new Promise(r => setTimeout(r, 250));
@@ -215,7 +248,7 @@ export function gc_serial_close() {
   gen++; state = ""; onHide = null; inbox = [];
   const l = live;
   live = null;
-  if (l) l({ close: true });
+  if (l) shut(l);
 }
 "#)]
 extern "C" {
@@ -315,7 +348,7 @@ pub fn close() {
 pub fn on_hide(bytes: &[u8]) {
     gc_serial_on_hide(bytes);
 }
-/// true once after the page wrote the `on_hide` bytes
+/// true once after the page wrote the `on_hide` bytes (hidden, or a paced job when the computer woke from sleep)
 pub fn held_on_hide() -> bool {
     gc_serial_held_on_hide()
 }

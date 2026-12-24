@@ -2,6 +2,25 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.83 (2026-12-24)
+
+**Please update if you run your machine with GCarve Control: this release is about Stop.**
+
+GCarve Control
+- Stop now always goes out at once, whatever is still waiting to be sent. No line of the job follows it.
+- **GCarve says so if the machine doesn't answer.** When nothing shows within about a second that the Stop arrived, or the connection breaks while the machine moves, a red bar across the window tells you to use the stop button on the machine itself. Before, the screen said nothing.
+- On a connection that had stopped working, GCarve Control could stand still for a while, and Stop with it. It no longer waits for the port.
+- Pressing Stop several times no longer puts off the reset that stops the spindle.
+- STOP works with a window such as Machine settings open.
+- Start, jogging and typed commands wait until the Stop has arrived.
+- The computer no longer goes to sleep by itself while a job runs (desktop app). If it did sleep, because the lid was closed for example, the job is held when it wakes, and GCarve asks you to look at the machine first: it may have run on for a moment and then stopped in the cut. It goes on only when you press Resume.
+- In the browser: after a board that didn't answer, connecting again works without reloading the page.
+
+GCarve
+- After a crash, the safety copy holds your last change, also when the mouse didn't move after it.
+
+The stop button on the machine is still the real one: keep it in reach. Not run on a real machine: tested against simulated controllers and ports that were full, slow, silent and unplugged.
+
 ## 0.1.82 (2026-12-24)
 
 **Please update: this release fixes faults that could cut in the wrong place.** Another full review of GCarve, every fault proven with a test before it was fixed. If you have files from an older version for a job like the ones below, export them again before you cut.

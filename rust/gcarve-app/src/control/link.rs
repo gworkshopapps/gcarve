@@ -14,7 +14,7 @@ enum Transport {
     #[cfg(not(target_arch = "wasm32"))]
     Tcp { stream: Option<std::net::TcpStream>, connecting: Option<std::sync::mpsc::Receiver<std::io::Result<std::net::TcpStream>>>, peer: String, outbox: Vec<u8> },
     #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
-    Serial(Box<dyn serialport::SerialPort>, String),
+    Serial { port: Box<dyn serialport::SerialPort>, name: String, outbox: Vec<u8> },
     /// Web Serial (browser USB); the name arrives once the user picked the device
     #[cfg(target_arch = "wasm32")]
     WebSerial(Option<String>),
@@ -55,6 +55,10 @@ struct Ctl {
     now: f64,
     /// Stop: the reset follows the feed hold once the machine stands still (or at this time)
     stop_at: Option<f64>,
+    /// Stop went out and nothing from the controller shows yet that it arrived: past this time the screen says so
+    unsure_at: Option<f64>,
+    /// the wall clock (seconds) at the last round: a jump means the computer slept, and nothing fed the machine
+    wall: f64,
     /// touch plate: 0 none, 1 going down, 2 touched (zero once it stands still), 3 zero sent (then lift)
     probe: u8,
     probe_hit: f64,
@@ -62,6 +66,9 @@ struct Ctl {
     /// found when the program was loaded: (errors, warnings) for the start check
     notes: (Vec<String>, Vec<String>),
 }
+
+/// (nobody knows what the machine did meanwhile: it cuts what its buffer holds, and may have lost power or its place)
+pub const SLEPT: &str = "Paused: the computer was asleep while the job ran. The machine may have run on for a moment and then stopped in the cut. Check it first: is the bit where it should be, does the spindle turn? Then press Resume, or Stop."; // i18n
 
 pub struct Link {
     transport: Option<Transport>,
@@ -101,6 +108,14 @@ pub struct Link {
     run_base: Option<i32>,
     /// where the operator stopped a run: "Resume from line" starts there
     pub stopped_line: Option<usize>,
+    /// it isn't sure that a Stop arrived (no answer, port gone): the screen says to use the machine's own stop, until
+    /// the controller shows that it stopped or the operator has read it. Outlives the connection.
+    pub stop_alert: bool,
+    /// held because the computer slept during the job: the screen says to look at the machine before Resume
+    pub asleep: bool,
+    /// nothing of the job goes out before Resume (after a sleep, or a hidden browser tab), whatever the board makes of
+    /// the hold. Not for the Hold button: a machine's own cycle start button may end that one.
+    parked: bool,
     c: Ctl,
 }
 
@@ -133,6 +148,9 @@ impl Default for Link {
             stopped_on_error: false,
             run_base: Some(0),
             stopped_line: None,
+            stop_alert: false,
+            asleep: false,
+            parked: false,
             c: Ctl::default(),
         }
     }
@@ -153,7 +171,7 @@ impl Link {
             #[cfg(not(target_arch = "wasm32"))]
             Some(Transport::Tcp { peer, .. }) => peer.clone(),
             #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
-            Some(Transport::Serial(_, name)) => name.clone(),
+            Some(Transport::Serial { name, .. }) => name.clone(),
             #[cfg(target_arch = "wasm32")]
             Some(Transport::WebSerial(name)) => name.clone().unwrap_or_else(|| i18n::t("Choosing a USB device…").into()),
             None => String::new(),
@@ -171,6 +189,10 @@ impl Link {
     }
     pub fn hold(&self) -> bool {
         status_is(self.state(), "Hold")
+    }
+    /// waits for Resume
+    pub fn held(&self) -> bool {
+        self.hold() || self.parked
     }
     pub fn work_zero_set(&self) -> bool {
         self.zeroed.iter().all(|z| *z)
@@ -256,11 +278,12 @@ impl Link {
             self.disconnect();
             let name = port.split(" — ").next().unwrap_or(port).to_string();
             // DTR on: native-USB boards (grblHAL, FluidNC) stay silent without it, and Windows leaves it off
-            // 250 ms: on Windows the timeout covers a whole write, and 128 bytes take ~11 ms at 115200 (1 ms cut writes
-            // short and dropped the link mid-job); reads only take what bytes_to_read says is there, so never wait
-            match serialport::new(&name, baud).timeout(std::time::Duration::from_millis(250)).dtr_on_open(true).open() {
-                Ok(p) => {
-                    self.transport = Some(Transport::Serial(p, name));
+            // 50 ms: on Windows the timeout covers a whole write, and 128 bytes take ~11 ms at 115200 (22 at 57600); what a
+            // full port doesn't take stays in the outbox. Reads only take what bytes_to_read says is there, so never wait
+            match serialport::new(&name, baud).timeout(std::time::Duration::from_millis(50)).dtr_on_open(true).open_native() {
+                Ok(mut p) => {
+                    never_block(&mut p);
+                    self.transport = Some(Transport::Serial { port: Box::new(p), name, outbox: Vec::new() });
                     self.last_tick = None;
                     self.add_log(crate::i18n::tf("Connected to {port} at {baud}", &[("port", &port), ("baud", &baud)]));
                     self.reset(); // fresh controller state, prints the Grbl banner
@@ -289,7 +312,8 @@ impl Link {
     pub fn disconnect(&mut self) {
         // Stop pressed a moment ago, or a rejected line: the machine is held and its spindle still turns. The reset
         // that ends it has to go out before the line is cut.
-        if self.c.stop_at.take().is_some() | std::mem::take(&mut self.stopped_on_error) {
+        let stopping = self.c.stop_at.take().is_some();
+        if stopping | std::mem::take(&mut self.stopped_on_error) {
             self.reset();
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(Transport::Tcp { stream: Some(s), outbox, .. }) = &mut self.transport {
@@ -299,13 +323,27 @@ impl Link {
                 let _ = s.write_all(outbox);
             }
         }
+        // the line is cut before the controller has shown that the Stop arrived
+        self.stop_alert |= stopping || self.c.unsure_at.is_some();
+        #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
+        if let Some(Transport::Serial { port, outbox, .. }) = &mut self.transport {
+            // half a second for what was just written (a reset), then the rest is dropped: closing waits for it otherwise
+            let t0 = std::time::Instant::now();
+            while t0.elapsed().as_millis() < 500 {
+                if !matches!(pump_out(port, outbox, self.parked), Ok(())) || (outbox.is_empty() && port.bytes_to_write().unwrap_or(0) == 0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = port.clear(serialport::ClearBuffer::Output);
+        }
         #[cfg(target_arch = "wasm32")]
         if matches!(self.transport, Some(Transport::WebSerial(_))) {
             super::webserial::close();
         }
         self.transport = None;
         self.probing = false;
-        self.streaming = false;
+        (self.streaming, self.asleep, self.parked) = (false, false, false);
         self.leveling = None; // or it went on by itself after the next Connect
         self.streamer.stop();
         self.zeroed = [false; 3];
@@ -318,6 +356,8 @@ impl Link {
 
     /// the transport dropped under us
     fn lost(&mut self, why: &str) {
+        // moving, or told to stop a moment ago: nobody can stop it from here any more
+        self.stop_alert |= self.streaming || self.c.stop_at.is_some() || self.c.unsure_at.is_some() || ["Run", "Jog", "Hold", "Home"].iter().any(|s| status_is(&self.st.state, s));
         if self.streaming {
             self.last_error = i18n::t("Connection lost while running: check the machine NOW (use its E-stop)").into();
         } else if !why.is_empty() {
@@ -331,10 +371,14 @@ impl Link {
         if bytes.is_empty() {
             return;
         }
+        // hold, reset, resume, jog cancel, overrides: grbl picks them out wherever they stand, so they go ahead of
+        // whatever the port hasn't taken yet
+        #[cfg(not(target_arch = "wasm32"))]
+        let ahead = bytes.len() == 1;
         match &mut self.transport {
             Some(Transport::Sim(s)) => s.receive(bytes),
             #[cfg(not(target_arch = "wasm32"))]
-            Some(Transport::Tcp { outbox, .. }) => outbox.extend_from_slice(bytes),
+            Some(Transport::Tcp { outbox, .. }) => queue_out(outbox, bytes, ahead),
             #[cfg(target_arch = "wasm32")]
             Some(Transport::WebSerial(name)) => {
                 if name.is_some() && !super::webserial::write(bytes) {
@@ -342,8 +386,9 @@ impl Link {
                 }
             }
             #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
-            Some(Transport::Serial(p, _)) => {
-                if let Err(e) = p.write_all(bytes) {
+            Some(Transport::Serial { port, outbox, .. }) => {
+                queue_out(outbox, bytes, ahead);
+                if let Err(e) = pump_out(port, outbox, self.parked) {
                     let msg = crate::i18n::tf("Serial: {e}", &[("e", &e)]);
                     self.lost(&msg);
                 }
@@ -351,8 +396,44 @@ impl Link {
             None => {}
         }
     }
+    /// something written hasn't left this computer's side yet: the port is full (the browser's too)
+    fn stuck(&self) -> bool {
+        match &self.transport {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Transport::Tcp { stream, outbox, .. }) => stream.is_some() && sendable(outbox, self.parked) > 0,
+            #[cfg(target_arch = "wasm32")]
+            Some(Transport::WebSerial(_)) => super::webserial::waiting() > 0,
+            #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
+            Some(Transport::Serial { outbox, .. }) => sendable(outbox, self.parked) > 0,
+            _ => false,
+        }
+    }
+    /// A Stop (or a reset) is about to go out: what a full port still holds is thrown away, so the Stop doesn't wait
+    /// behind it and no line of the job follows it.
+    fn drop_unsent(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if !self.stuck() {
+            return; // the browser reopens its writer for this: only when there is something to throw away
+        }
+        match &mut self.transport {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Transport::Tcp { outbox, .. }) => outbox.truncate(commands_first(outbox)),
+            #[cfg(target_arch = "wasm32")]
+            Some(Transport::WebSerial(_)) => super::webserial::clear(),
+            #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
+            Some(Transport::Serial { port, outbox, .. }) => {
+                if outbox.is_empty() && port.bytes_to_write().unwrap_or(0) == 0 {
+                    return;
+                }
+                outbox.truncate(commands_first(outbox));
+                let _ = port.clear(serialport::ClearBuffer::Output);
+            }
+            _ => {}
+        }
+    }
     fn reset(&mut self) {
         self.c.reset_sent = true;
+        self.drop_unsent();
         self.write(&[grbl::RESET]);
     }
     /// The operator's own lines (jog, probe, zero, MDI…): booked with the streamer so their replies are never taken
@@ -381,6 +462,13 @@ impl Link {
         let dt = self.last_tick.map_or(0.02, |t| (now - t).clamp(0.0, 0.2));
         self.last_tick = Some(now);
         self.c.now = now;
+        #[cfg(target_arch = "wasm32")]
+        if super::webserial::held_on_hide() {
+            self.c.wall = wall_clock(); // held already: that was no sleep
+            self.parked = self.streaming;
+            self.add_log(i18n::t("Paused: this tab was hidden while the job ran. Press Resume to carry on (keep the tab in front)"));
+        }
+        self.slept(wall_clock()); // before anything goes out
         let mut incoming = Vec::new();
         let mut dropped: Option<String> = None;
         #[cfg(target_arch = "wasm32")]
@@ -442,8 +530,12 @@ impl Link {
                             }
                         }
                     }
-                    while !outbox.is_empty() && dropped.is_none() {
-                        match s.write(outbox) {
+                    while dropped.is_none() {
+                        let n = sendable(outbox, self.parked);
+                        if n == 0 {
+                            break;
+                        }
+                        match s.write(&outbox[..n]) {
                             Ok(n) => {
                                 outbox.drain(..n);
                             }
@@ -454,13 +546,16 @@ impl Link {
                 }
             }
             #[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
-            Some(Transport::Serial(p, _)) => {
-                let n = p.bytes_to_read().unwrap_or(0) as usize;
+            Some(Transport::Serial { port: p, outbox, .. }) => {
+                let n = pump_out(p, outbox, self.parked).and_then(|()| Ok(p.bytes_to_read()? as usize)).unwrap_or_else(|e| {
+                    dropped = Some(crate::i18n::tf("Serial: {e}", &[("e", &e)]));
+                    0
+                });
                 if n > 0 {
                     let mut buf = vec![0u8; n];
                     match p.read(&mut buf) {
                         Ok(k) => incoming.extend_from_slice(&buf[..k]),
-                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
                         Err(e) => dropped = Some(if self.streaming { i18n::t("USB connection lost while running: check the machine NOW (use its E-stop)").into() } else { crate::i18n::tf("Serial: {e}", &[("e", &e)]) }),
                     }
                 }
@@ -482,16 +577,18 @@ impl Link {
         {
             // while a job runs, hiding the tab holds the feed at once (no frames = nothing feeds the controller)
             super::webserial::on_hide(if self.streaming && self.streamer.tool_wait().is_none() { &[grbl::HOLD] } else { &[] });
-            if super::webserial::held_on_hide() {
-                self.add_log(i18n::t("Paused: this tab was hidden while the job ran. Press Resume to carry on (keep the tab in front)"));
-            }
         }
         if self.c.stop_at.is_some_and(|t| now >= t || self.st.state == "Hold:0" || self.idle() || self.alarm()) {
             // Stop, second half: standing still now, so the reset loses no steps
             self.c.stop_at = None;
             self.reset();
+            self.c.unsure_at = Some(now + 1.0); // the hold may have arrived: the reset, which stops the spindle, has to as well
         }
-        if now - self.last_poll >= 0.1 {
+        if self.c.unsure_at.take_if(|t| now >= *t).is_some() {
+            self.stop_alert = true;
+            self.add_log(i18n::t("No answer to Stop: use the machine's own stop button"));
+        }
+        if now - self.last_poll >= 0.1 && !self.stuck() {
             self.last_poll = now;
             self.write(&[grbl::STATUS]); // status reports at 10 Hz
         }
@@ -519,6 +616,11 @@ impl Link {
         if grbl::parse_status(l, &mut self.st, unit) {
             self.c.homing |= self.st.state.starts_with("Home");
             self.c.fresh += 1;
+            // the hold is confirmed by anything but moving, the reset by Idle, Alarm or Sleep
+            let still = ["Idle", "Alarm", "Sleep"].iter().any(|s| self.st.state.starts_with(s));
+            if still || (self.c.stop_at.is_some() && !["Run", "Jog", "Home"].iter().any(|s| self.st.state.starts_with(s))) {
+                self.stop_arrived();
+            }
             let m = self.st.mpos;
             for (i, v) in [m.x, m.y, m.z].into_iter().enumerate() {
                 self.c.neg[i] |= v < -1e-3;
@@ -571,6 +673,7 @@ impl Link {
             let why = grbl::alarm_text(code.trim().parse().unwrap_or(0));
             self.c.last_alarm = code.trim().parse().unwrap_or(0);
             self.c.stop_at = None; // the controller stopped by itself
+            self.stop_arrived();
             if !matches!(self.c.last_alarm, 2 | 4 | 5) {
                 self.position_lost(); // a soft limit or a probe that missed stops cleanly; anything else loses steps
             }
@@ -602,6 +705,7 @@ impl Link {
         }
         if l.starts_with("Grbl") {
             // banner = the controller reset: nothing of ours is queued any more
+            self.stop_arrived();
             if !std::mem::take(&mut self.c.reset_sent) {
                 self.position_lost(); // it restarted by itself: it counts from wherever the machine stands now
             }
@@ -650,8 +754,29 @@ impl Link {
         }
     }
 
+    /// The computer slept, or this program stood still: the machine ran dry in the middle of the cut. It must not go on
+    /// by itself when somebody opens the lid hours later.
+    fn slept(&mut self, wall: f64) {
+        let gap = wall - std::mem::replace(&mut self.c.wall, wall);
+        if self.c.wall > gap && gap > 5.0 && self.streaming && !self.hold() && self.streamer.tool_wait().is_none() {
+            (self.asleep, self.parked) = (true, true);
+            self.write(&[grbl::HOLD]);
+            self.add_log(i18n::t(SLEPT));
+        }
+    }
+    /// Stop is on its way: the controller has not shown yet that it got it (2.5 s at most, then `stop_alert`)
+    pub fn stopping(&self) -> bool {
+        self.connected() && !self.stop_alert && (self.c.stop_at.is_some() || self.c.unsure_at.is_some())
+    }
+    /// the controller shows that it stopped
+    fn stop_arrived(&mut self) {
+        self.c.unsure_at = None;
+        self.stop_alert = false;
+    }
+
     fn pump(&mut self) {
-        if !self.streaming {
+        // asleep: the machine had run dry and stood idle, and a board may take no hold then: nothing before Resume
+        if !self.streaming || self.parked {
             return;
         }
         if let Some(t) = self.tool_wait() {
@@ -712,7 +837,7 @@ impl Link {
 
     /// idle and free for the operator's commands: no program running, or one waiting at a tool change
     fn ready(&self) -> bool {
-        self.connected() && (!self.streaming || self.streamer.tool_wait().is_some()) && self.idle()
+        self.connected() && (!self.streaming || self.streamer.tool_wait().is_some()) && self.idle() && !self.stopping()
     }
 
     /// the bit to put in, while a program waits at a tool change (M6) with the machine stopped
@@ -775,7 +900,7 @@ impl Link {
     }
 
     pub fn home(&mut self) {
-        if self.connected() && !self.streaming {
+        if self.connected() && !self.streaming && !self.stopping() {
             self.send("$H\n");
             self.c.homing_run = true;
             self.st.state = "Home".into(); // grbl answers nothing while it homes: don't offer Zero / Start meanwhile
@@ -783,7 +908,7 @@ impl Link {
         }
     }
     pub fn unlock(&mut self) {
-        if self.connected() && !self.streaming {
+        if self.connected() && !self.streaming && !self.stopping() {
             if matches!(self.c.last_alarm, 1 | 2) {
                 // after a limit alarm grbl hears nothing but a reset
                 self.c.last_alarm = 0;
@@ -799,7 +924,7 @@ impl Link {
     /// inches, relative
     pub fn jog(&mut self, dx: f64, dy: f64, dz: f64, feed: f64) {
         let busy = self.streaming && self.streamer.tool_wait().is_none(); // jogging is fine at a tool change
-        if !self.connected() || busy || !(self.idle() || self.state() == "Jog") {
+        if !self.connected() || busy || self.stopping() || !(self.idle() || self.state() == "Jog") {
             return;
         }
         if self.streamer.room() < 64 {
@@ -972,7 +1097,7 @@ impl Link {
         }
     }
     pub fn spindle(&mut self, on: bool, rpm: i32) {
-        if self.connected() && !self.streaming {
+        if self.connected() && !self.streaming && !self.stopping() {
             self.send(&if on { format!("M3 S{}\n", rpm.max(0)) } else { "M5\n".into() });
         }
     }
@@ -1018,7 +1143,7 @@ impl Link {
         }
         if conn && self.alarm() {
             errors.push(i18n::t("The machine is in alarm: Home (or Unlock) first.").into());
-        } else if conn && !self.idle() {
+        } else if conn && (!self.idle() || self.stopping()) {
             errors.push(crate::i18n::tf("The machine is busy ({state}): wait for Idle.", &[("state", &self.state())]));
         }
         if p.lines.is_empty() {
@@ -1130,6 +1255,7 @@ impl Link {
             return;
         }
         if self.connected() && self.c.stop_at.is_none() {
+            (self.asleep, self.parked) = (false, false);
             self.write(&[grbl::RESUME]);
             self.add_log(i18n::t("Resume"));
         }
@@ -1138,7 +1264,7 @@ impl Link {
     /// what it has and then stands in the wood with the spindle turning.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn shut_down(&mut self, now: impl Fn() -> f64) {
-        if !self.connected() || !(self.streaming || self.hold()) {
+        if !self.connected() || !(self.streaming || self.hold() || self.c.stop_at.is_some()) {
             return;
         }
         self.c.now = now();
@@ -1155,7 +1281,7 @@ impl Link {
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn outbox_empty(&self) -> bool {
-        !matches!(&self.transport, Some(Transport::Tcp { outbox, .. }) if !outbox.is_empty())
+        !self.stuck()
     }
     /// feed hold + soft reset: motion and spindle stop, queue cleared
     pub fn stop(&mut self) {
@@ -1164,11 +1290,15 @@ impl Link {
         }
         // hold first; the reset follows once it stands still (update): a reset while moving loses steps and the
         // zero with them (ALARM:3). Nothing moving = reset at once.
+        (self.asleep, self.parked) = (false, false);
+        self.drop_unsent();
+        let homing = status_is(&self.st.state, "Home"); // grbl answers nothing while it homes, but it takes the reset
         self.write(&[grbl::HOLD]);
+        self.c.unsure_at.get_or_insert(self.c.now + if homing { 2.5 } else { 1.0 });
         if self.idle() || self.alarm() || self.st.state == "Hold:0" {
             self.reset();
         } else {
-            self.c.stop_at = Some(self.c.now + 1.5);
+            self.c.stop_at.get_or_insert(self.c.now + 1.5); // pressed again: not later
         }
         (self.probing, self.c.probe) = (false, 0);
         self.streamer.stop();
@@ -1211,7 +1341,7 @@ impl Link {
     /// MDI
     pub fn send_command(&mut self, line: &str) {
         let l = line.trim();
-        if !self.connected() || (self.streaming && self.tool_wait().is_none()) || l.is_empty() {
+        if !self.connected() || self.stopping() || (self.streaming && self.tool_wait().is_none()) || l.is_empty() {
             return;
         }
         self.add_log(format!("> {l}"));
@@ -1231,6 +1361,67 @@ impl Link {
         self.streamer.total()
     }
 }
+
+fn wall_clock() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return js_sys::Date::now() / 1000.0;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// how many single-byte commands stand at the front of the outbox
+#[cfg(not(target_arch = "wasm32"))]
+fn commands_first(outbox: &[u8]) -> usize {
+    outbox.iter().take_while(|&&b| matches!(b, b'?' | b'!' | b'~' | grbl::RESET | 0x80..)).count()
+}
+
+/// how much of the outbox may go out now: after a sleep only the commands, the job's lines wait for Resume
+#[cfg(not(target_arch = "wasm32"))]
+fn sendable(outbox: &[u8], parked: bool) -> usize {
+    if parked { commands_first(outbox) } else { outbox.len() }
+}
+
+/// Behind what waits, or (`ahead`) before its lines, in the order the single-byte commands were given: a hold after a
+/// resume must stay after it.
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_out(outbox: &mut Vec<u8>, bytes: &[u8], ahead: bool) {
+    let at = if ahead { commands_first(outbox) } else { outbox.len() };
+    outbox.splice(at..at, bytes.iter().copied());
+}
+
+/// As much of the outbox as the port takes now. A full port is only busy; any other error means it is gone.
+#[cfg(all(feature = "serial", not(target_arch = "wasm32")))]
+fn pump_out(port: &mut Box<dyn serialport::SerialPort>, outbox: &mut Vec<u8>, parked: bool) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    loop {
+        let n = sendable(outbox, parked);
+        if n == 0 {
+            break;
+        }
+        match port.write(&outbox[..n]) {
+            Ok(0) => break,
+            Ok(k) => drop(outbox.drain(..k)),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Mac and Linux: a write to a nearly full port waits until every byte has found room, for ever if the machine takes
+/// nothing, and Stop waits with it. From here on the port takes what fits (Windows: the port's timeout does that).
+#[cfg(all(feature = "serial", unix))]
+fn never_block(port: &mut serialport::TTYPort) {
+    use std::os::fd::AsRawFd;
+    let _ = serialport::SerialPort::set_timeout(port, std::time::Duration::ZERO); // and never wait for room either
+    // SAFETY: plain flag calls on a descriptor that `port` keeps open
+    unsafe {
+        let fd = port.as_raw_fd();
+        libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
+    }
+}
+#[cfg(all(feature = "serial", windows))]
+fn never_block(_: &mut serialport::COMPort) {}
 
 /// What a GRBL controller would refuse part-way through the job, found when the file is loaded: (errors, warnings).
 fn file_notes(lines: &[String]) -> (Vec<String>, Vec<String>) {
@@ -1737,5 +1928,356 @@ mod tests {
         assert!(l.start_check().0.iter().any(|e| e.contains("Line 5")), "{:?}", l.start_check().0);
         l.load_program("arc.nc", "G20 G90\nM3 S9000\nG1 X1 Y0 F30\nG2 X0 Y-1 I-1 J0\nM5\n");
         assert!(!l.start_check().0.iter().any(|e| e.contains("arc")));
+    }
+
+    /// Stop on a real (pseudo) serial port: one that is full, one that is slow, one whose machine goes deaf, one that
+    /// disappears. Stop never waits, no line of the job follows it, and when nothing shows that it arrived the screen
+    /// is told to say so.
+    #[cfg(all(unix, feature = "serial"))]
+    #[test]
+    fn stop_goes_out_at_once_whatever_the_port_does() {
+        use serialport::TTYPort;
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let tick = |l: &mut Link, t0: Instant| {
+            l.update(t0.elapsed().as_secs_f64());
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // a job running on a fresh port; the far end is the machine
+        let running = |t0: Instant| {
+            let (mut far, mut near) = TTYPort::pair().unwrap();
+            never_block(&mut near);
+            serialport::SerialPort::set_timeout(&mut far, Duration::from_millis(1)).unwrap();
+            let mut l = Link { transport: Some(Transport::Serial { port: Box::new(near), name: "pty".into(), outbox: Vec::new() }), ..Link::default() };
+            let mut prog = String::from("G20 G90\nM3 S9000\nG0 Z0.2\nG0 X0 Y0\nG1 Z-0.1 F20\n");
+            (0..500).for_each(|i| prog += &format!("G1 X{}.5 Y{} F60\n", i % 9, i % 7));
+            l.load_program("a.nc", &(prog + "G0 Z0.2\nM5\n"));
+            far.write_all(b"<Idle|MPos:0.000,0.000,0.000>\r\n").unwrap();
+            while !l.idle() {
+                tick(&mut l, t0);
+            }
+            assert!(l.start(1), "{}", l.last_error);
+            tick(&mut l, t0);
+            assert!(l.streaming);
+            (far, l)
+        };
+        let read = |far: &mut TTYPort, most: usize| {
+            let mut b = vec![0; most];
+            let n = far.read(&mut b).unwrap_or(0);
+            b.truncate(n);
+            b
+        };
+        let alert = |l: &mut Link, t0: Instant, from: Instant| {
+            while !l.stop_alert {
+                assert!(from.elapsed().as_secs_f64() < 3.0, "nothing said: {:?}", l.log);
+                tick(l, t0);
+            }
+            from.elapsed()
+        };
+
+        // full: the machine took nothing for minutes. Stop is handed to the port at once, ahead of the job.
+        let t0 = Instant::now();
+        let (mut far, mut l) = running(t0);
+        for _ in 0..100_000 {
+            l.write(b"G1 X1\n"); // (single status bytes would take minutes to fill it; Linux takes 64 KB)
+            if l.stuck() {
+                break;
+            }
+        }
+        assert!(l.stuck());
+        let t = Instant::now();
+        l.stop();
+        let took = t.elapsed();
+        assert!(took < Duration::from_millis(100), "Stop took {took:?}");
+        println!("full port: Stop left GCarve in {took:?}, alert after {:?}", alert(&mut l, t0, t));
+        std::thread::sleep(Duration::from_millis(600));
+        tick(&mut l, t0);
+        let mut got = Vec::new();
+        while let b @ [_, ..] = &read(&mut far, 512)[..] {
+            got.extend_from_slice(b);
+        }
+        // (at most what the machine's side of the port had already taken stands before it)
+        let at = got.iter().position(|&b| b == grbl::RESET).expect("the reset is out");
+        assert!(!got[at..].contains(&b'G'), "a line of the job after the Stop: {:?}", String::from_utf8_lossy(&got[at..]));
+        // it hears again: the alert goes by itself
+        far.write_all(b"\r\nGrbl 1.1h ['$' for help]\r\n").unwrap();
+        let t = Instant::now();
+        while l.stop_alert && t.elapsed().as_secs() < 2 {
+            tick(&mut l, t0);
+        }
+        assert!(!l.stop_alert);
+        let t = Instant::now();
+        l.disconnect();
+        assert!(t.elapsed() < Duration::from_millis(900), "Disconnect took {:?}", t.elapsed());
+
+        // slow (960 bytes a second), a machine that answers: the hold is there after what GRBL's buffer holds
+        let t0 = Instant::now();
+        let (mut far, mut l) = running(t0);
+        let machine = std::thread::spawn(move || {
+            let (mut got, mut hold, t) = (Vec::new(), None, Instant::now());
+            while t.elapsed().as_secs() < 3 && !got.contains(&grbl::RESET) {
+                let b = read(&mut far, 5);
+                if b.contains(&b'!') {
+                    hold = Some(Instant::now());
+                }
+                for &c in &b {
+                    let _ = match c {
+                        b'?' if hold.is_some() => far.write_all(b"<Hold:0|MPos:0.000,0.000,0.000>\r\n"),
+                        b'?' => far.write_all(b"<Run|MPos:0.000,0.000,0.000>\r\n"),
+                        grbl::RESET => far.write_all(b"\r\nGrbl 1.1h ['$' for help]\r\n"),
+                        _ => Ok(()),
+                    };
+                }
+                got.extend_from_slice(&b);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            (hold.expect("the hold arrived"), got)
+        });
+        for _ in 0..4 {
+            tick(&mut l, t0);
+        }
+        let t = Instant::now();
+        l.stop();
+        while l.stopping() {
+            tick(&mut l, t0);
+        }
+        println!("slow port: Stop confirmed after {:?}", t.elapsed());
+        assert!(!l.stop_alert && t.elapsed().as_secs_f64() < 1.0, "{:?}", l.log);
+        let (hold, got) = machine.join().unwrap();
+        println!("slow port: the hold reached the machine after {:?}", hold.duration_since(t));
+        let at = got.iter().position(|&b| b == b'!').unwrap();
+        assert!(!got[at..].contains(&b'G'), "{:?}", String::from_utf8_lossy(&got));
+
+        // gone in the middle, just after Stop, and while the job runs
+        for stopped in [true, false] {
+            let t0 = Instant::now();
+            let (far, mut l) = running(t0);
+            if stopped {
+                l.stop();
+            }
+            drop(far);
+            let t = Instant::now();
+            println!("port gone (Stop pressed: {stopped}): alert after {:?}", alert(&mut l, t0, t));
+            assert!(!l.connected() && !l.last_error.is_empty());
+        }
+    }
+
+    /// single-byte commands go ahead of lines a full port still holds, in the order they were given
+    #[test]
+    fn a_hold_overtakes_lines_and_not_the_resume_before_it() {
+        let mut out = b"G1 X1\n".to_vec();
+        for b in [grbl::RESUME, grbl::HOLD] {
+            queue_out(&mut out, &[b], true);
+        }
+        queue_out(&mut out, b"G1 X2\n", false);
+        assert_eq!(out, b"~!G1 X1\nG1 X2\n");
+    }
+
+    /// Stop on a machine that answers: no alert, and it is confirmed soon
+    #[test]
+    fn a_stop_that_arrives_says_nothing() {
+        let (mut l, mut t) = (Link::default(), 0.0);
+        l.load_program("a.nc", "G20 G90\nM3 S9000\nG0 Z0.2\nG0 X0 Y0\nG1 Z-0.1 F20\nG1 X40 F20\nG0 Z0.2\nM5\n");
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(10.0, 10.0, -3.0, 3000.0);
+        settle(&mut l, &mut t);
+        for running in [true, false] {
+            if running {
+                l.zero_axes("XYZ");
+                settle(&mut l, &mut t);
+                assert!(l.start(1), "{}", l.last_error);
+                run(&mut l, &mut t, |l| l.st.state == "Run" && l.st.valid);
+            }
+            l.stop();
+            assert!(l.stopping());
+            run(&mut l, &mut t, |l| !l.stopping());
+            assert!(!l.stop_alert, "{:?}", l.log);
+        }
+        // Stop during homing: the controller answers nothing until the reset
+        l.home();
+        l.stop();
+        run(&mut l, &mut t, |l| !l.stopping());
+        assert!(!l.stop_alert, "{:?}", l.log);
+    }
+
+    /// Stop pressed again and again must not put the reset off, and Start is refused until the Stop has arrived
+    #[test]
+    fn stop_twice_and_start_again() {
+        let (mut l, mut t) = (Link::default(), 0.0);
+        l.load_program("a.nc", "G20 G90\nM3 S9000\nG0 Z0.2\nG0 X0 Y0\nG1 Z-0.1 F20\nG1 X40 F20\nG0 Z0.2\nM5\n");
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(10.0, 10.0, -3.0, 3000.0);
+        settle(&mut l, &mut t);
+        l.zero_axes("XYZ");
+        settle(&mut l, &mut t);
+        assert!(l.start(1), "{}", l.last_error);
+        run(&mut l, &mut t, |l| l.st.state == "Run" && l.st.valid);
+        l.stop();
+        let (at, unsure) = (l.c.stop_at, l.c.unsure_at);
+        assert!(at.is_some());
+        l.c.now += 0.7;
+        l.stop();
+        assert_eq!((l.c.stop_at, l.c.unsure_at), (at, unsure));
+        l.st.state = "Idle".into(); // even then
+        assert!(!l.start(1) && !l.streaming, "Start before the Stop arrived");
+        l.jog(1.0, 0.0, 0.0, 100.0);
+        l.send_command("G0 X1");
+        assert!(!l.log.iter().any(|s| s == "> G0 X1"));
+        run(&mut l, &mut t, |l| !l.stopping());
+        settle(&mut l, &mut t);
+        // and then it starts from its first line
+        assert!(l.start(1), "{}", l.last_error);
+        run(&mut l, &mut t, |l| !l.streaming);
+        assert!(l.log.iter().any(|s| s.starts_with("Program finished")) && !l.stop_alert, "{}", l.log.join("\n"));
+    }
+
+    /// The computer sleeps during a job: it stays held on waking, and goes on only with Resume
+    #[test]
+    fn a_job_is_held_after_the_computer_slept() {
+        let mut l = Link { transport: Some(Transport::Sim(Box::default())), streaming: true, ..Link::default() };
+        l.streamer.load(&["G1 X1 F10"]);
+        l.streamer.start();
+        l.st.state = "Run".into();
+        l.slept(1000.0); // the first round is no jump
+        l.slept(1000.1);
+        assert!(!l.asleep);
+        l.slept(5000.0);
+        assert!(l.held() && l.log.iter().any(|s| s.contains("asleep")));
+        // even when the board, idle by then, takes no notice of the hold: no line goes out before Resume
+        l.st.state = "Idle".into();
+        l.pump();
+        assert_eq!(l.streamer.room(), 127);
+        l.resume();
+        l.pump();
+        assert!(!l.held() && l.streamer.room() < 127);
+    }
+
+    #[cfg(feature = "serial")]
+    /// a port like Windows': a write to a full one takes its 50 ms and then reports what went (nothing)
+    struct Full(std::sync::Arc<std::sync::Mutex<(usize, Vec<u8>)>>);
+    #[cfg(feature = "serial")]
+    mod full {
+        use super::Full;
+        use serialport::{ClearBuffer, DataBits, FlowControl, Parity, Result, SerialPort, StopBits};
+        impl std::io::Read for Full {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+        impl std::io::Write for Full {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                let mut g = self.0.lock().unwrap();
+                let n = b.len().min(g.0);
+                if n < b.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                g.0 -= n;
+                g.1.extend_from_slice(&b[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        #[rustfmt::skip]
+        impl SerialPort for Full {
+            fn name(&self) -> Option<String> { None }
+            fn baud_rate(&self) -> Result<u32> { Ok(115200) }
+            fn data_bits(&self) -> Result<DataBits> { Ok(DataBits::Eight) }
+            fn flow_control(&self) -> Result<FlowControl> { Ok(FlowControl::None) }
+            fn parity(&self) -> Result<Parity> { Ok(Parity::None) }
+            fn stop_bits(&self) -> Result<StopBits> { Ok(StopBits::One) }
+            fn timeout(&self) -> std::time::Duration { std::time::Duration::from_millis(50) }
+            fn set_baud_rate(&mut self, _: u32) -> Result<()> { Ok(()) }
+            fn set_data_bits(&mut self, _: DataBits) -> Result<()> { Ok(()) }
+            fn set_flow_control(&mut self, _: FlowControl) -> Result<()> { Ok(()) }
+            fn set_parity(&mut self, _: Parity) -> Result<()> { Ok(()) }
+            fn set_stop_bits(&mut self, _: StopBits) -> Result<()> { Ok(()) }
+            fn set_timeout(&mut self, _: std::time::Duration) -> Result<()> { Ok(()) }
+            fn write_request_to_send(&mut self, _: bool) -> Result<()> { Ok(()) }
+            fn write_data_terminal_ready(&mut self, _: bool) -> Result<()> { Ok(()) }
+            fn read_clear_to_send(&mut self) -> Result<bool> { Ok(true) }
+            fn read_data_set_ready(&mut self) -> Result<bool> { Ok(true) }
+            fn read_ring_indicator(&mut self) -> Result<bool> { Ok(false) }
+            fn read_carrier_detect(&mut self) -> Result<bool> { Ok(true) }
+            fn bytes_to_read(&self) -> Result<u32> { Ok(0) }
+            fn bytes_to_write(&self) -> Result<u32> { Ok(self.0.lock().unwrap().1.len() as u32) }
+            fn clear(&self, _: ClearBuffer) -> Result<()> { *self.0.lock().unwrap() = (1000, Vec::new()); Ok(()) }
+            fn try_clone(&self) -> Result<Box<dyn SerialPort>> { unreachable!() }
+            fn set_break(&self) -> Result<()> { Ok(()) }
+            fn clear_break(&self) -> Result<()> { Ok(()) }
+        }
+    }
+    #[cfg(feature = "serial")]
+    #[test]
+    fn stop_on_a_full_port_whose_writes_wait() {
+        let wire = std::sync::Arc::new(std::sync::Mutex::new((0, Vec::new())));
+        let mut l = Link { transport: Some(Transport::Serial { port: Box::new(Full(wire.clone())), name: "full".into(), outbox: Vec::new() }), streaming: true, ..Link::default() };
+        l.st.state = "Run".into();
+        l.streamer.load(&["G1 X1 F10", "G1 X2", "G1 X3"]);
+        l.streamer.start();
+        l.update(0.02);
+        assert!(l.stuck());
+        let t = std::time::Instant::now();
+        l.stop();
+        println!("Windows-like full port: Stop left GCarve in {:?}", t.elapsed());
+        assert!(t.elapsed().as_millis() < 100);
+        for k in 0..30 {
+            l.update(0.1 * f64::from(k));
+        }
+        let out = wire.lock().unwrap().1.clone();
+        assert!(out.contains(&grbl::RESET) && !out.contains(&b'G'), "{:?}", String::from_utf8_lossy(&out));
+        assert!(l.stop_alert);
+    }
+
+    /// Lines that waited for the next round when the computer went to sleep (over the network that is every round) stay
+    /// here on waking, behind the hold, until Resume
+    #[test]
+    fn lines_queued_before_a_sleep_wait_for_resume() {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut l = Link::default();
+        l.connect_tcp("127.0.0.1", server.local_addr().unwrap().port());
+        let (mut machine, _) = server.accept().unwrap();
+        machine.set_read_timeout(Some(std::time::Duration::from_millis(60))).unwrap();
+        let mut t = 0.0;
+        let mut round = |l: &mut Link, n: usize| {
+            for _ in 0..n {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                t += 0.02;
+                l.update(t);
+            }
+        };
+        while !l.log.iter().any(|s| s.starts_with("Connected")) {
+            round(&mut l, 1);
+        }
+        round(&mut l, 5);
+        let mut read = || {
+            let (mut all, mut b) = (Vec::new(), [0; 512]);
+            while let Ok(n @ 1..) = machine.read(&mut b) {
+                all.extend_from_slice(&b[..n]);
+            }
+            all
+        };
+        read();
+        l.streamer.load(&["G1 X1 F10", "G1 X2", "G1 X3"]);
+        l.streamer.start();
+        (l.streaming, l.st.state) = (true, "Run".into());
+        l.pump(); // booked, and waiting in the outbox
+        l.c.wall -= 3600.0;
+        round(&mut l, 20);
+        let got = read();
+        assert!(l.held() && got.contains(&grbl::HOLD) && got.contains(&grbl::STATUS) && !got.contains(&b'G'), "{:?}", String::from_utf8_lossy(&got));
+        l.resume();
+        round(&mut l, 5);
+        let got = String::from_utf8_lossy(&read()).replace('?', "");
+        assert_eq!(got, "~G1X1F10\nG1X2\nG1X3\n");
     }
 }

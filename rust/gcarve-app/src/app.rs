@@ -263,7 +263,10 @@ impl App {
         let prefs = if shot { dialogs::prefs::Prefs { canvas_color: if theme::is_light() { 0xc8c8c8 } else { 0x262626 }, ..Default::default() } } else { dialogs::prefs::Prefs::load() }; // screenshots: stock settings (Qt: temp settings)
         gcarve_ui::help::init("gworkshopapps/gcarve", env!("CARGO_PKG_VERSION"));
         gcarve_ui::help::offer_crash_reports(); // "it stopped last time: tell us?" (crash.txt from the panic hooks)
-        gcarve_ui::cloud::set_reports(crate::store::load("reports-off").as_deref() != Some("1")); // Preferences › Send problem reports
+        if !cfg!(test) {
+            // (tests: one switch for the whole program, and every app a parallel test starts would flip it back)
+            gcarve_ui::cloud::set_reports(crate::store::load("reports-off").as_deref() != Some("1")); // Preferences › Send problem reports
+        }
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
         let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
@@ -2493,6 +2496,10 @@ impl App {
                     self.message = i18n::t("This drawing is too big to keep a safety copy of: save it yourself now and then").into();
                 }
                 self.recover_at = None;
+            } else {
+                // woken a hair early: without this nothing woke it again until the mouse moved, and a crash before that
+                // lost the last change
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.02)));
             }
         }
     }

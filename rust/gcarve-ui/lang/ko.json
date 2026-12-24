@@ -3160,5 +3160,9 @@
 "Laps following the model": "모델을 따라 돌기",
 "Laps go round the model's shape at each depth, from the inside out, at most half the bit apart.": "각 깊이에서 모델 모양을 따라 안쪽에서 바깥쪽으로 돌며, 간격은 최대 비트 지름의 절반입니다.",
 "Choose how 3D roughing clears the board": "3D 황삭 방식 선택하기",
-"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "3D 툴패스에서 먼저 층별로 황삭을 선택한 다음 황삭 경로를 고르세요: 줄(왕복) 또는 모델을 따라 돌기(각 깊이에서 모양을 따라 안쪽에서 바깥쪽으로). 둘 다 길이 비어 있으면 절삭 사이에 비트를 내린 채로 두고, 모델을 넘어갈 때만 올립니다."
+"In the 3D toolpath, tick Rough out in layers first, then Roughing path: Rows (back and forth) or Laps following the model (round its shape at each depth, from the inside out). Both stay down between cuts where the way is clear and lift only to cross the model.": "3D 툴패스에서 먼저 층별로 황삭을 선택한 다음 황삭 경로를 고르세요: 줄(왕복) 또는 모델을 따라 돌기(각 깊이에서 모양을 따라 안쪽에서 바깥쪽으로). 둘 다 길이 비어 있으면 절삭 사이에 비트를 내린 채로 두고, 모델을 넘어갈 때만 올립니다.",
+"Stop is not confirmed: the machine may still be moving and its spindle turning. Use the stop button on the machine itself NOW, or switch it off.": "정지가 확인되지 않았습니다: 기계가 아직 움직이고 스핀들이 돌고 있을 수 있습니다. 지금 바로 기계 자체의 정지 버튼을 누르거나 전원을 끄세요.",
+"It stands still": "기계가 멈춰 있음",
+"No answer to Stop: use the machine's own stop button": "정지에 응답이 없습니다: 기계 자체의 정지 버튼을 사용하세요",
+"Paused: the computer was asleep while the job ran. The machine may have run on for a moment and then stopped in the cut. Check it first: is the bit where it should be, does the spindle turn? Then press Resume, or Stop.": "일시 정지: 작업 중 컴퓨터가 절전 상태였습니다. 기계가 잠시 더 움직이다가 절삭 중에 멈췄을 수 있습니다. 먼저 기계를 확인하세요: 비트가 제자리에 있고 스핀들이 돌고 있나요? 그런 다음 재개를 누르거나 작업을 정지하세요."
 }

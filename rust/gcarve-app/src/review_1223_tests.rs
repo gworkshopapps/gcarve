@@ -337,6 +337,27 @@ fn esc_never_throws_the_restored_work_away() {
     assert!(h.state().recover.is_none() && h.state().name == "Door");
 }
 
+/// egui wakes a hair before the time asked for: the copy due then has to ask again, or it waits for the next mouse move.
+#[test]
+fn the_safety_copy_is_written_without_another_mouse_move() {
+    let mut h = app();
+    let s = h.state_mut();
+    rect(&mut s.canvas, 1.0);
+    s.canvas.dirty = true;
+    (s.recover_at, s.recover_rev) = (Some(3.0), s.canvas.rev);
+    let ctx = egui::Context::default();
+    let mut wait = |t: f64| {
+        let mut out = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |ui| s.recover_tick(&ui.ctx().clone()));
+        out.textures_delta.clear();
+        (s.recover_at.is_some(), out.viewport_output[&egui::ViewportId::ROOT].repaint_delay)
+    };
+    wait(0.5);
+    wait(0.6); // (the first frames ask for repaints of their own)
+    let (waiting, again) = wait(2.98);
+    assert!(waiting && again < std::time::Duration::from_secs(1), "nobody wakes it: {again:?}");
+    assert!(!wait(3.01).0, "written");
+}
+
 #[test]
 fn a_quit_right_after_a_change_loses_nothing() {
     let mut h = app();

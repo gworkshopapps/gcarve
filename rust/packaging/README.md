@@ -59,6 +59,11 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.82 (2026-12-24): 556 tests, three UI sweeps (typing, buttons, keyboard) at desktop and phone size, export audit over every style, damaged
+  files. Mac (Apple + Intel, notarized, project opened from Finder), Windows 11 (setup, installed program, x64 zip and both win7 zips signed
+  Valid; job running = close refused), four Linux packages in containers + the Linux desktop: the same G-code from every package tried.
+  0.1.81 updated itself in 4 s (Windows) and 6 s (Mac); seconds after publishing GitHub still named 0.1.81 as the newest. Killing the app on
+  Linux showed that the safety copy waited for the next mouse move: fixed after 0.1.82.
 - 0.1.81 (2026-12-23): as 0.1.80, first signed Windows files: Valid on the Windows 11 laptop for the setup, the installed program, win7-x64
   and win7-x86 (the x64 zip not checked by itself), which start there; 0.1.80 updated itself to the signed 0.1.81 on Windows and the Mac.
   The first Windows try fell back to the download page while GitHub downloads were stalling here. A project with sheets on G55 and G56

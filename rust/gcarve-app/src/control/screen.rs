@@ -157,6 +157,8 @@ pub struct ControlApp {
     level_n: [i32; 2],
     /// where the arrow and Page keys never jog: the console and the file list, as drawn last frame
     key_lists: [egui::Rect; 2],
+    /// where the header's STOP stands: an open window covers it, so it is drawn again on top there
+    stop_rect: egui::Rect,
     /// the last click was in one of them: the keys are theirs until a click elsewhere
     list_clicked: Option<usize>,
     /// the console scrolls by this much on its next draw (arrow / Page keys)
@@ -268,7 +270,7 @@ impl ControlApp {
             queue_scan: 0.0,
             start: None,
             settings: None,
-            surfacing: None, level_n: [3, 3], key_lists: [egui::Rect::NOTHING; 2], list_clicked: None, console_scroll: 0.0,
+            surfacing: None, level_n: [3, 3], key_lists: [egui::Rect::NOTHING; 2], stop_rect: egui::Rect::NOTHING, list_clicked: None, console_scroll: 0.0,
             started_at: None,
             demo: None,
             shot_frame: 0,
@@ -395,8 +397,8 @@ impl ControlApp {
             self.link.stop();
             return;
         }
-        if pressed[1] && (self.link.streaming || self.link.hold()) {
-            if self.link.hold() { self.link.resume() } else { self.link.pause() }
+        if pressed[1] && (self.link.streaming || self.link.held()) {
+            if self.link.held() { self.link.resume() } else { self.link.pause() }
             return;
         }
         if !self.cfg.key_jog || self.keys_taken(ctx) {
@@ -447,7 +449,7 @@ impl ControlApp {
             if self.cfg.transport == 2 && cfg!(target_arch = "wasm32") && !connected {
                 dim(ui, i18n::t("Connect, then pick the machine in the browser's list"));
             }
-            if button(ui, !self.link.streaming, if connected { i18n::t("Disconnect") } else { i18n::t("Connect") }).clicked() {
+            if button(ui, !self.link.streaming && !self.link.stopping(), if connected { i18n::t("Disconnect") } else { i18n::t("Connect") }).clicked() {
                 if connected { self.link.disconnect() } else { self.connect() }
             }
             if IconButton::new("board").tip(i18n::t("Machine settings (travel, touch plate, warm-up)")).show(ui).clicked() {
@@ -468,7 +470,9 @@ impl ControlApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // always reachable; the machine's own E-stop is still the real one
-                if filled(ui, connected, "STOP", STOP_RED, 110.0).tip(i18n::t("Feed hold + reset: motion and spindle stop. Use the machine's E-stop for emergencies.")).clicked() {
+                let stop = filled(ui, connected, "STOP", STOP_RED, 110.0).tip(i18n::t("Feed hold + reset: motion and spindle stop. Use the machine's E-stop for emergencies."));
+                self.stop_rect = stop.rect;
+                if stop.clicked() {
                     self.link.stop();
                 }
                 if !self.link.last_error.is_empty() {
@@ -728,7 +732,7 @@ impl ControlApp {
             });
         }
         // one run spot: Start turns into Stop while a job runs, Hold / Resume beside it
-        let hold = self.link.hold();
+        let hold = self.link.held();
         ui.horizontal(|ui| {
             if self.link.streaming || hold {
                 if filled(ui, self.link.connected(), i18n::t("Stop"), STOP_RED, 90.0).tip(i18n::t("Feed hold + reset: motion and spindle stop. Use the machine's E-stop for emergencies.")).clicked() {
@@ -979,6 +983,9 @@ impl eframe::App for ControlApp {
             self.keeper.take(&mut self.link);
             let t0 = self.keeper.t0;
             self.link.shut_down(|| t0.elapsed().as_secs_f64());
+            self.link.disconnect(); // or the system waits for a port that takes nothing
+            super::keep_awake(false);
+            self.link.disconnect(); // or the system waits for a port that takes nothing
         }
         crate::app::end_process_on_mac();
     }
@@ -997,9 +1004,11 @@ impl ControlApp {
         self.link.update(self.keeper.now());
         self.demo_step(now);
         // the close button is easily hit: like Disconnect, it doesn't work while a job runs
-        if self.link.streaming && ctx.input(|i| i.viewport().close_requested()) {
+        if (self.link.streaming || self.link.stopping()) && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.link.last_error = i18n::t("A job is running: press Stop first, then close the window").into();
+            if self.link.streaming {
+                self.link.last_error = i18n::t("A job is running: press Stop first, then close the window").into();
+            }
         }
         if self.link.connected() || self.demo.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(20));
@@ -1037,6 +1046,23 @@ impl ControlApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
         egui::Panel::top("control-header").exact_size(34.0).frame(egui::Frame::new().fill(theme::bg()).inner_margin(egui::Margin::symmetric(10, 0))).show(ui, |ui| self.header(ui));
+        if self.link.stop_alert {
+            egui::Panel::top("control-stop-alert").frame(egui::Frame::new().fill(STOP_RED).inner_margin(egui::Margin::symmetric(12, 10))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let text = i18n::t("Stop is not confirmed: the machine may still be moving and its spindle turning. Use the stop button on the machine itself NOW, or switch it off.");
+                    let w = (ui.available_width() - 190.0).max(120.0);
+                    ui.allocate_ui(egui::vec2(w, 0.0), |ui| ui.add(egui::Label::new(RichText::new(text).size(18.0).family(crate::widgets::bold_family()).color(Color32::WHITE)).wrap()));
+                    if ui.add(crate::widgets::Button::new(i18n::t("It stands still")).min_width(130.0)).clicked() {
+                        self.link.stop_alert = false;
+                    }
+                });
+            });
+        }
+        if self.link.asleep && !self.link.stop_alert {
+            egui::Panel::top("control-asleep").frame(egui::Frame::new().fill(Color32::from_rgb(0xf2, 0xb1, 0x34)).inner_margin(egui::Margin::symmetric(12, 10))).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(i18n::t(super::link::SLEPT)).size(16.0).family(crate::widgets::bold_family()).color(Color32::BLACK)).wrap());
+            });
+        }
         egui::Panel::left("control-left").resizable(false).exact_size(300.0).frame(egui::Frame::new().fill(theme::panel()).inner_margin(12)).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("left").show(ui, |ui| self.left(ui));
         });
@@ -1056,6 +1082,18 @@ impl ControlApp {
         self.settings_ui(&ctx);
         self.surfacing_ui(&ctx);
         self.start_ui(&ctx);
+        let window = self.settings.is_some() || self.surfacing.is_some() || self.start.is_some();
+        if self.link.stop_alert {
+            (self.settings, self.surfacing, self.start) = (None, None, None); // nothing in front of the red bar
+        } else if window && self.link.connected() && !self.link.idle() {
+            egui::Area::new("stop-on-top".into()).order(egui::Order::Debug).fixed_pos(self.stop_rect.min).constrain(false).show(&ctx, |ui| {
+                if filled(ui, true, "STOP", STOP_RED, 110.0).clicked() {
+                    self.link.stop();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        super::keep_awake(self.link.streaming); // from this thread only: Windows keeps the request per thread
         crate::widgets::focus_ring(&ctx);
     }
 }
@@ -1331,5 +1369,47 @@ mod tests {
         assert_eq!(fmt(1.0, false), " 1.0000");
         assert_eq!(fmt(1.0, true), " 25.400");
         assert_eq!(fmt(-0.5, true), "-12.700");
+    }
+
+    /// Machine settings open during a job: the window lies over the header, and STOP still works with the mouse
+    #[test]
+    fn stop_works_with_a_window_open() {
+        crate::ui_e2e::sandbox();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_max_steps(400).build_eframe(|cc| ControlApp::new(cc, None));
+        let link = |h: &mut egui_kittest::Harness<'static, ControlApp>, f: &mut dyn FnMut(&mut Link)| {
+            let a = h.state_mut();
+            a.keeper.take(&mut a.link);
+            f(&mut a.link);
+            a.keeper.give(&mut a.link);
+        };
+        link(&mut h, &mut |l| l.connect_sim());
+        for _ in 0..12 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        link(&mut h, &mut |l| l.unlock());
+        for _ in 0..12 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        link(&mut h, &mut |l| l.jog(40.0, 0.0, 0.0, 20.0));
+        h.state_mut().settings = Some(std::array::from_fn(|_| "1".into()));
+        for _ in 0..12 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let mut st = String::new();
+        link(&mut h, &mut |l| st = l.state().into());
+        assert!(st == "Jog" || st == "Run", "{st}");
+        let pos = h.state().stop_rect.center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        let mut stopping = false;
+        link(&mut h, &mut |l| stopping = l.stopping() || l.hold());
+        assert!(stopping && h.state().settings.is_some());
     }
 }
