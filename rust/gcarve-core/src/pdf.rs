@@ -641,11 +641,9 @@ pub fn import_pdf(bytes: &[u8]) -> ImportResult {
         let names = xobjects(&objs, &page.dict);
         let before = rd.out.len() + rd.texts.len();
         rd.fonts = resources(&objs, &page.dict, "/Font");
-        for c in value_after(&page.dict, "/Contents").map(refs).unwrap_or_default() {
-            if let Some(data) = objs.get(&c).and_then(|o| o.stream.as_deref()) {
-                rd.content(data, Affine { e: x, ..identity }, &names, 0);
-            }
-        }
+        // several streams are one content: a scale set in the first holds in the next, a path may go on across the break
+        let streams: Vec<&[u8]> = value_after(&page.dict, "/Contents").map(refs).unwrap_or_default().iter().filter_map(|c| objs.get(c)?.stream.as_deref()).collect();
+        rd.content(&streams.join(&b'\n'), Affine { e: x, ..identity }, &names, 0);
         if rd.out.len() + rd.texts.len() > before {
             let w = value_after(&page.dict, "/MediaBox").map(numbers).filter(|m| m.len() == 4).map_or(612.0, |m| (m[2] - m[0]).abs());
             x += w + 72.0;

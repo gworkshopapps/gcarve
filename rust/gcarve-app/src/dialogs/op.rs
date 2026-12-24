@@ -70,6 +70,7 @@ pub fn new_op(doc: &Document, kind: OpType, selected: &[i32]) -> Op {
             op.relief = if doc.reliefs.len() > 1 { gcarve_core::relief::ALL_MODELS } else { doc.reliefs.last().map(|r| r.id).unwrap_or(-1) };
             op.tool = find(ToolType::BallNose).unwrap_or(0);
             op.clear_tool = find(ToolType::EndMill).unwrap_or(0);
+            op.sheet_scope = doc.active_sheet; // it has no vectors to say which sheet it is for
         }
         OpType::Flute => {
             op.ramp_in = 1.0;
@@ -201,6 +202,12 @@ impl OpDialog {
             op,
             index,
         }
+    }
+
+    /// Bit `i` was deleted from the project: the form's bits keep pointing at the ones they did.
+    pub fn bit_removed(&mut self, i: i32) {
+        self.op.tool = if self.op.tool == i { 0 } else { self.op.tool - i32::from(self.op.tool > i) };
+        self.op.map_clear_tools(|t| if t == i { -1 } else { t - i32::from(t > i) });
     }
 
     /// The dialog's result applied to `op` (Qt opFromMap).

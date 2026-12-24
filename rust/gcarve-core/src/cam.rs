@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use boostvoronoi::prelude::{Builder as VBuilder, SourceCategory};
-use clipper2_rust::{difference_d, inflate_paths_d, intersect_d, is_positive, simplify_paths, union_subjects_d, EndType, FillRule, JoinType, PathD, PathsD, PointD};
+use clipper2_rust::{area, difference_d, inflate_paths_d, intersect_d, is_positive, simplify_paths, union_subjects_d, EndType, FillRule, JoinType, PathD, PathsD, PointD};
 
 use crate::arcfit::{fit_arcs, DEFAULT_MAX_SWEEP, DEFAULT_TOL};
 use crate::geom::{bounds, dist, dist_to_segment, flatten, lerp, make_polyline, make_rect, nearest, pt, transformed, Affine, Contour, Pt, Rect};
@@ -147,6 +147,38 @@ fn contour_of(p: &PathD) -> Contour {
 /// Even-odd ray cast with half-open edges, so a point level with a vertex is counted once.
 fn inside(p: Pt, poly: &PathD) -> bool {
     crate::geom::point_in_poly(p, poly.len(), |i| (poly[i].x, poly[i].y))
+}
+
+/// Does the straight way from `a` to `b` stay inside `region` (even-odd)? Looked at between every two outlines it
+/// crosses: a few points along it, as before 2026-12-23, stepped over a thin wall and the bit went through it at depth.
+fn link_inside(region: &PathsD, a: Pt, b: Pt) -> bool {
+    let d = b - a;
+    let l2 = d.x * d.x + d.y * d.y;
+    if l2 < 1e-18 {
+        return true;
+    }
+    let side = |p: &PointD| d.x * (p.y - a.y) - d.y * (p.x - a.x);
+    let mut at = vec![0.0, 1.0];
+    for poly in region {
+        for i in 0..poly.len() {
+            let (p, q) = (&poly[i], &poly[(i + 1) % poly.len()]);
+            let (s, e) = (side(p), side(q));
+            // a corner on the line counts too: a way along two pockets' edges crosses neither
+            let on_line = s * s < 1e-12 * l2;
+            if on_line || (s <= 0.0) != (e <= 0.0) {
+                let k = if on_line { 0.0 } else { s / (s - e) };
+                let (x, y) = (p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k);
+                let t = ((x - a.x) * d.x + (y - a.y) * d.y) / l2;
+                if t > 0.0 && t < 1.0 {
+                    at.push(t);
+                }
+            }
+        }
+    }
+    at.sort_by(f64::total_cmp);
+    let whole = at.len() == 2;
+    // a crossing right at an end is the ring the bit stands on
+    at.windows(2).all(|w| (!whole && (w[1] - w[0]) * l2.sqrt() < 1e-3) || region.iter().filter(|p| inside(lerp(a, b, (w[0] + w[1]) / 2.0), p)).count() % 2 == 1)
 }
 
 /// Offset rings (levels[0] = outermost) in cut order. Parent = nearest ring one level out, so rings along one wall or
@@ -399,7 +431,9 @@ pub fn auto_tab_points(outline: &Contour, op: &Op, tool: &Tool) -> Vec<Pt> {
 
 /// Builds the moves for one cutter path. closed: pts[0] == pts.last(). `hole`: the ring cuts a hole out of a part,
 /// so a scrap too small for tabs is let go without a warning.
-fn cut_path(path: &[Pt], closed: bool, hole: bool, op: &Op, tool: &Tool, m: &Material, warn: &mut Vec<String>) -> Toolpath {
+/// `part`: the stretch of `path` that is the part's edge, when a lead-in and lead-out are at its ends (tabs hold there only).
+#[allow(clippy::too_many_arguments)]
+fn cut_path(path: &[Pt], closed: bool, hole: bool, part: Option<(f64, f64)>, op: &Op, tool: &Tool, m: &Material, warn: &mut Vec<String>) -> Toolpath {
     let stepdown = step_down(op.stepdown, tool);
     let passes = passes_for(op.depth, stepdown);
     let lens = lengths(path);
@@ -426,14 +460,40 @@ fn cut_path(path: &[Pt], closed: bool, hole: bool, op: &Op, tool: &Tool, m: &Mat
         if at.is_empty() && !hole {
             warn.push(format!("{}: tabs don't fit, skipped", op.name));
         }
-        spans = at.iter().map(|&c| (c - w / 2.0, c + w / 2.0)).collect();
+        // one on a lead arc would hold nothing
+        let on = |c: f64| match part.map(|(a, b)| (a + w / 2.0, b - w / 2.0)) {
+            Some((a, b)) if a < b => c.clamp(a, b),
+            _ => c,
+        };
+        spans = at.iter().map(|&c| on(c)).map(|c| (c - w / 2.0, c + w / 2.0)).collect();
+    }
+    let ramp = if op.tab_ramped { op.tab_height.max(0.05) } else { 0.0 }; // 3D tabs: ~45 degree ramps, never shorter than 0.05"
+    if closed && l > 0.0 {
+        // a tab that reaches over the start of the lap goes on at its end, and the other way round
+        for (a, b) in spans.clone() {
+            if a - ramp < 0.0 {
+                spans.push((a + l, b + l));
+            }
+            if b + ramp > l {
+                spans.push((a - l, b - l));
+            }
+        }
+    }
+    // a tab's edge exactly on a point of the path: a hair inside the tab, or the step up there would be left out and the
+    // bit climb slowly along the whole tab
+    let on_point = |s: f64| { let k = lens.partition_point(|v| *v < s - 1e-7); lens.get(k).is_some_and(|v| (v - s).abs() < 1e-7) };
+    for (a, b) in &mut spans {
+        if on_point(*a) {
+            *a += 1e-6;
+        }
+        if on_point(*b) {
+            *b -= 1e-6;
+        }
     }
     let local = |s: f64| if closed && l > 0.0 { s - (s / l).floor() * l } else { s };
     let in_tab = |s: f64| {
         let s = local(s);
-        // a tab moved next to the start of a closed path reaches over it
-        let wraps = |a: f64, b: f64| closed && ((s + l > a && s + l < b) || (s - l > a && s - l < b));
-        spans.iter().any(|&(a, b)| (s > a && s < b) || wraps(a, b))
+        spans.iter().any(|&(a, b)| s > a && s < b)
     };
 
     // laps: nominal Z per point
@@ -515,7 +575,6 @@ fn cut_path(path: &[Pt], closed: bool, hole: bool, op: &Op, tool: &Tool, m: &Mat
     }
 
     // tabs: split at span edges (and ramp edges for 3D tabs), then raise Z over the tab
-    let ramp = if op.tab_ramped { op.tab_height.max(0.05) } else { 0.0 }; // 3D tabs: ~45 degree ramps, never shorter than 0.05"
     let tab_lift = |s: f64| {
         // how far above the floor (-depth) the tab profile is at s, 0 outside
         let s = local(s);
@@ -525,10 +584,7 @@ fn cut_path(path: &[Pt], closed: bool, hole: bool, op: &Op, tool: &Tool, m: &Mat
                 return op.tab_height;
             }
             if ramp > 0.0 {
-                let mut d_out = if s < a { a - s } else { s - b }; // distance outside the span (consider wrap for closed paths)
-                if closed && l > 0.0 {
-                    d_out = d_out.min((s + l - a).abs().min((s - l - b).abs()));
-                }
+                let d_out = if s < a { a - s } else { s - b }; // distance outside the span
                 if d_out < ramp {
                     lift = lift.max(op.tab_height * (1.0 - d_out / ramp));
                 }
@@ -617,11 +673,15 @@ fn indexed_name(name: &str, i: usize) -> String {
 
 // ---- generators -----------------------------------------------------------------------------------------------------
 
+/// straight pieces of a lead's quarter arc
+const LEAD_STEPS: usize = 8;
+
 /// Lead-in / lead-out for a closed cut ring (`ring[0] == ring[last]`): the loop becomes
 /// A → quarter arc → start → around the ring → start → quarter arc → B → A, so every pass plunges at A in the waste
 /// and meets the line tangentially (no plunge mark on the part edge). `right` = the waste is on the right of the
-/// travel direction. `keep_inside`: for inside cuts the leads must stay within the ring (None = no check).
-fn with_leads(ring: &[Pt], radius: f64, right: bool, keep_inside: Option<&PathD>, keep_start: bool) -> Option<Vec<Pt>> {
+/// travel direction. `keep_inside`: for inside cuts the leads must stay within the ring (None = no check). Also gives where along the result the
+/// ring itself begins and ends.
+fn with_leads(ring: &[Pt], radius: f64, right: bool, keep_inside: Option<&PathD>, keep_start: bool) -> Option<(Vec<Pt>, (f64, f64))> {
     let n = ring.len();
     if n < 3 || radius <= 0.0 {
         return None;
@@ -642,7 +702,7 @@ fn with_leads(ring: &[Pt], radius: f64, right: bool, keep_inside: Option<&PathD>
     let (t_in, t_out) = (unit(ring[0], ring[1])?, unit(ring[n - 2], ring[n - 1])?);
     let waste = |t: Pt| if right { pt(t.y, -t.x) } else { pt(-t.y, t.x) };
     let s = ring[0];
-    const STEPS: usize = 8;
+    const STEPS: usize = LEAD_STEPS;
     let arc = |t: Pt, lead_in: bool| -> Vec<Pt> {
         let w = waste(t);
         let c = pt(s.x + w.x * radius, s.y + w.y * radius);
@@ -659,11 +719,13 @@ fn with_leads(ring: &[Pt], radius: f64, right: bool, keep_inside: Option<&PathD>
             return None;
         }
     }
+    let len = |p: &[Pt]| p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
+    let on = (len(&lead_in), len(&lead_in) + len(ring));
     let mut out = lead_in; // ends at the start point
     out.extend_from_slice(&ring[1..]);
     out.extend_from_slice(&lead_out[1..]);
     out.push(out[0]); // back to A through the waste: the next pass plunges there
-    Some(out)
+    Some((out, on))
 }
 
 /// contours: the op's shapes (nesting among them decides holes). Each resulting path starts with a rapid to retract
@@ -684,7 +746,7 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
     let held = Op { depth: op.depth - op.skin, tabs: false, ..op.clone() };
     let whole = op; // open lines: there is no part for a skin to hold, they are cut to full depth
     let op = if skin { &held } else { op };
-    let mut skin_path: Option<Toolpath> = None;
+    let mut skins: Vec<Toolpath> = Vec::new();
     let polys: Vec<PathD> = contours.iter().map(to_path).collect();
     // bounding boxes: the hole test below is shapes × shapes, and a box test first makes it cheap on big drawings
     let boxes: Vec<[f64; 4]> = polys
@@ -705,7 +767,7 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
             if op.side != Side::On {
                 res.warnings.push(format!("{}: open shape cut on-line", op.name));
             }
-            let tp = cut_path(&pts_of(&poly), false, false, whole, tool, m, &mut res.warnings);
+            let tp = cut_path(&pts_of(&poly), false, false, None, whole, tool, m, &mut res.warnings);
             res.paths.push(tp);
             continue;
         }
@@ -776,23 +838,36 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
             o.rotate_left(it);
             let mut pts = pts_of(&o);
             pts.push(pts[0]);
+            let mut part = None;
             if let (Some(out), true) = (waste_outside, op.ramp_in > 0.0) {
-                match with_leads(&pts, op.ramp_in, ccw == out, (!out).then_some(&o), op.start_first && !c.nodes.is_empty()) {
-                    Some(p) => pts = p,
+                // the arcs swing out into the waste: never into a part there (the other wall of a slot, the next part)
+                let need = r + op.offset.min(0.0) - 2e-3;
+                let free = |p: Pt| {
+                    let mut odd = false;
+                    for (poly, b) in polys.iter().zip(&boxes).zip(contours).filter(|(_, c)| c.closed).map(|(p, _)| p) {
+                        if p.x < b[0] - need || p.x > b[2] + need || p.y < b[1] - need || p.y > b[3] + need {
+                            continue;
+                        }
+                        odd ^= inside(p, poly);
+                        if (0..poly.len()).any(|k| { let (a, b) = (&poly[k], &poly[(k + 1) % poly.len()]); dist_to_segment(p, pt(a.x, a.y), pt(b.x, b.y)) < need }) {
+                            return false;
+                        }
+                    }
+                    odd == (op.side == Side::Inside)
+                };
+                match with_leads(&pts, op.ramp_in, ccw == out, (!out).then_some(&o), op.start_first && !c.nodes.is_empty()).filter(|(p, _)| p[..LEAD_STEPS].iter().chain(&p[p.len() - LEAD_STEPS - 1..]).all(|q| free(*q))) {
+                    Some((p, on)) => (pts, part) = (p, Some(on)),
                     None => res.warnings.push(format!("{}: no room for the lead-in in a small shape, plunging on the line there", op.name)),
                 }
             }
-            let mut tp = cut_path(&pts, true, hole, op, tool, m, &mut res.warnings);
+            let mut tp = cut_path(&pts, true, hole, part, op, tool, m, &mut res.warnings);
             if op.cutter_comp && waste_outside.is_some() {
                 tp.comp = if op.climb { 41 } else { 42 };
             }
             if skin && n >= split {
-                let mut s = cut_path(&pts, true, hole, &skin_op, tool, m, &mut res.warnings);
+                let mut s = cut_path(&pts, true, hole, part, &skin_op, tool, m, &mut res.warnings);
                 s.comp = tp.comp;
-                match &mut skin_path {
-                    Some(all) => all.moves.extend(s.moves),
-                    None => skin_path = Some(Toolpath { name: format!("{} (skin)", skin_op.name), ..s }),
-                }
+                skins.push(s);
             }
             if split == 0 {
                 res.paths.push(tp);
@@ -811,7 +886,16 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
     for (i, p) in res.paths.iter_mut().enumerate().skip(1) {
         p.name = indexed_name(&op.name, i);
     }
-    res.paths.extend(skin_path); // last: `generate` keeps it there
+    // these laps free the parts: the holes in a part before its outline, as `generate` orders the rest
+    if !op.keep_order {
+        order_toolpaths(&mut skins, Pt::default(), true);
+    }
+    let mut skins = skins.into_iter();
+    if let Some(mut all) = skins.next() {
+        all.name = format!("{} (skin)", op.name);
+        all.moves.extend(skins.flat_map(|s| s.moves));
+        res.paths.push(all); // last: `generate` keeps it there
+    }
     res
 }
 
@@ -838,6 +922,18 @@ fn ring_levels(boundary: &PathsD, step: f64) -> Vec<PathsD> {
         }
     }
     levels
+}
+
+/// Laps for what rings more than half the bit apart leave standing: a post in the middle, spikes at the corners.
+/// Each is at most a bit wide, so one lap along its edge takes it away.
+fn left_standing(levels: &[PathsD], r: f64, climb: bool) -> Vec<Vec<Pt>> {
+    let mut bands = PathsD::new();
+    for l in levels {
+        bands.extend(difference_d(&offset_region(l, r), &offset_region(l, -r), FillRule::NonZero, PREC));
+    }
+    let rest = difference_d(&offset_region(&levels[0], -r), &bands, FillRule::NonZero, PREC);
+    let rest = offset_region(&offset_region(&rest, -0.001), 0.001); // no slivers
+    if rest.is_empty() { Vec::new() } else { cut_rings(&[rest], climb) }
 }
 
 /// The rings in cutting order (each wall's chain from the inside out), closed, turned for climb or conventional cutting.
@@ -925,9 +1021,10 @@ pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material)
     if prof {
         eprintln!("pocket: {} levels, {} rings, {} points, boundary {} points", levels.len(), levels.iter().map(Vec::len).sum::<usize>(), levels.iter().flatten().map(Vec::len).sum::<usize>(), boundary.iter().map(Vec::len).sum::<usize>());
     }
-    let inside_boundary = |q: Pt| boundary.iter().filter(|p| inside(q, p)).count() % 2 == 1;
-
-    let rings = cut_rings(&levels, op.climb);
+    let mut rings = cut_rings(&levels, op.climb);
+    if step > r + 1e-9 {
+        rings.extend(left_standing(&levels, r, op.climb));
+    }
     if rings.is_empty() {
         return res;
     }
@@ -958,12 +1055,7 @@ pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material)
             lp.push(lp[0]);
 
             // link: stay down if the straight move stays inside the pocket (already-cleared or to-be-cleared stock), else retract
-            let mut safe = !first;
-            let mut t = 1;
-            while t < 8 && safe {
-                safe = inside_boundary(lerp(cur, lp[0], t as f64 / 8.0)); // endpoints lie on rings, so test the interior only
-                t += 1;
-            }
+            let safe = !first && link_inside(&boundary, cur, lp[0]);
             if !safe && !first {
                 rapid_to(&mut tp, cur, Some(m.retract_z));
                 rapid_to(&mut tp, lp[0], Some(m.retract_z));
@@ -1064,7 +1156,8 @@ fn split_islands(region: &PathsD) -> Vec<PathsD> {
     let mut groups: Vec<PathsD> = region.iter().filter(|p| is_positive(p)).map(|p| vec![p.clone()]).collect();
     for hole in region.iter().filter(|p| !is_positive(p)) {
         let at = pt(hole[0].x, hole[0].y);
-        if let Some(g) = groups.iter_mut().find(|g| inside(at, &g[0])) {
+        // the smallest outline round it: rings within rings have several
+        if let Some(g) = groups.iter_mut().filter(|g| inside(at, &g[0])).min_by(|a, b| area(&a[0]).abs().total_cmp(&area(&b[0]).abs())) {
             g.push(hole.clone());
         }
     }
@@ -1094,6 +1187,9 @@ fn pocket_adaptive(op: &Op, tool: &Tool, boundary: &PathsD, m: &Material) -> Res
     for g in split_islands(boundary) {
         let material = offset_region(&g, r); // what the bit can reach from this part
         let mut p = plan(&polys(&g), &polys(&material), &params)?;
+        if p.comps.is_empty() {
+            return Err("a part of it is too narrow".into());
+        }
         // the path as long straight pieces and arcs of few points: the posts turn them into G2 / G3
         for c in &mut p.comps {
             for run in &mut c.runs {
@@ -1111,6 +1207,29 @@ fn pocket_adaptive(op: &Op, tool: &Tool, boundary: &PathsD, m: &Material) -> Res
     let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: if op.feed_boost { chip_thinning(params.engage, tool.diameter, tool.feed_xy, m) } else { tool.feed_xy }, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
     let mut cur: Option<Pt> = None;
     for (g, p) in &parts {
+        // the walls: one lap round every edge of this part (outer rings CCW, island rings CW = climb)
+        let walls = |tp: &mut Toolpath, cur: &mut Option<Pt>, z: f64| {
+            for ring in g {
+                let mut ring = ring.clone();
+                if !op.climb {
+                    ring.reverse();
+                }
+                let mut pts = pts_of(&ring);
+                let from = cur.unwrap();
+                let bi = (0..pts.len()).min_by(|&a, &b| dist(from, pts[a]).total_cmp(&dist(from, pts[b]))).unwrap_or(0);
+                pts.rotate_left(bi);
+                pts.push(pts[0]);
+                rapid_to(tp, from, Some(m.retract_z));
+                rapid_to(tp, pts[0], Some(m.retract_z));
+                cut_to(tp, pts[0], Some(z));
+                for &q in &pts[1..] {
+                    cut_to(tp, q, Some(z));
+                }
+                *cur = Some(pts[0]);
+            }
+        };
+        // cleared from several entries: the laps come when all of it is clear, or they slot what isn't yet
+        let once = p.comps.len() > 1;
         for comp in &p.comps {
             let start = pt(comp.entry.x + comp.helix, comp.entry.y);
             for k in 0..passes {
@@ -1149,26 +1268,13 @@ fn pocket_adaptive(op: &Op, tool: &Tool, boundary: &PathsD, m: &Material) -> Res
                     }
                     cur = run.pts.last().copied();
                 }
-                // the walls: one lap round every edge of this part (outer rings CCW, island rings CW = climb)
-                for ring in g {
-                    let mut ring = ring.clone();
-                    if !op.climb {
-                        ring.reverse();
-                    }
-                    let mut pts = pts_of(&ring);
-                    let from = cur.unwrap();
-                    let bi = (0..pts.len()).min_by(|&a, &b| dist(from, pts[a]).total_cmp(&dist(from, pts[b]))).unwrap_or(0);
-                    pts.rotate_left(bi);
-                    pts.push(pts[0]);
-                    rapid_to(&mut tp, from, Some(m.retract_z));
-                    rapid_to(&mut tp, pts[0], Some(m.retract_z));
-                    cut_to(&mut tp, pts[0], Some(z));
-                    for &q in &pts[1..] {
-                        cut_to(&mut tp, q, Some(z));
-                    }
-                    cur = Some(pts[0]);
+                if !once {
+                    walls(&mut tp, &mut cur, z);
                 }
             }
+        }
+        for k in (0..passes).filter(|_| once) {
+            walls(&mut tp, &mut cur, -op.depth * (k + 1) as f64 / passes as f64);
         }
     }
     if let Some(c) = cur {
@@ -1206,7 +1312,6 @@ fn pocket_raster(op: &Op, tool: &Tool, boundary: &PathsD, step: f64, m: &Materia
             rows.push((y, pieces));
         }
     }
-    let inside_boundary = |q: Pt| boundary.iter().filter(|p| inside(q, p)).count() % 2 == 1;
     let stepdown = step_down(op.stepdown, tool);
     let passes = passes_for(op.depth, stepdown);
     let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
@@ -1225,7 +1330,7 @@ fn pocket_raster(op: &Op, tool: &Tool, boundary: &PathsD, step: f64, m: &Materia
             flip = !flip;
             for (a, b) in segs {
                 // stay down when the straight link to the next row piece lies inside the pocket
-                let down = cur.is_some_and(|c| (1..8).all(|t| inside_boundary(lerp(c, a, t as f64 / 8.0))));
+                let down = cur.is_some_and(|c| link_inside(boundary, c, a));
                 if down {
                     cut_to(&mut tp, a, Some(z));
                 } else {
@@ -1254,7 +1359,7 @@ fn pocket_raster(op: &Op, tool: &Tool, boundary: &PathsD, step: f64, m: &Materia
             }
             let mut pts = pts_of(&ring);
             pts.push(pts[0]);
-            let down = cur.is_some_and(|c| (1..8).all(|t| inside_boundary(lerp(c, pts[0], t as f64 / 8.0))));
+            let down = cur.is_some_and(|c| link_inside(boundary, c, pts[0]));
             if !down {
                 if let Some(c) = cur {
                     rapid_to(&mut tp, c, Some(m.retract_z));
@@ -1377,7 +1482,10 @@ fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m
     let deepest = offsets.iter().map(|s| -tip_at(*s)).fold(0.0, f64::max);
     let levels = if one_pass { 1 } else { passes_for(deepest, stepdown) };
     for rail in rails {
-        let p = flatten(rail, TOL);
+        let mut p = flatten(rail, TOL);
+        if rail.closed && p.len() > 2 && dist(p[0], p[p.len() - 1]) < 1e-9 {
+            p.pop(); // `offset_line` closes it; the point twice made a corner with no direction there
+        }
         if p.len() < 2 {
             continue;
         }
@@ -2277,7 +2385,7 @@ pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Mate
                     down = false;
                 }
             }
-            if down {
+            if down && link_inside(&region, cur, st) {
                 if z_link > last_z(&tp).unwrap_or(0.0) {
                     cut_to(&mut tp, cur, Some(z_link));
                 }
@@ -2334,13 +2442,7 @@ pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Mate
             rapid_to(&mut tp, s, Some(m.retract_z));
         } else {
             // stay down if the link stays inside the region we're leaving (its final floor is at least this deep)
-            let mut safe = prev_region.is_some();
-            let mut t = 1;
-            while t < 8 && safe {
-                let q = lerp(cur, s, t as f64 / 8.0);
-                safe = prev_region.unwrap().iter().filter(|pp| inside(q, pp)).count() % 2 == 1;
-                t += 1;
-            }
+            let safe = prev_region.is_some_and(|r| link_inside(r, cur, s));
             if safe {
                 let lz = last_z(&tp).unwrap_or(0.0);
                 let link_z = lz.max(lv.z); // shallower of the two depths
@@ -2758,6 +2860,12 @@ pub fn generate_bore(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) -
             res.paths.push(tp);
             continue;
         }
+        // a hole wider than two bits: the middle first, or a post stands in it (a loose slug in a through hole)
+        let mut radii = vec![r];
+        while *radii.last().unwrap() > tool.diameter / 2.0 {
+            radii.push((radii.last().unwrap() - 0.8 * tool.diameter).max(0.1 * tool.diameter));
+        }
+        for r in radii.into_iter().rev() {
         // helix: segments every 10 degrees, climb (CCW) for an inside cut with a CW spindle
         const SEGS: i32 = 36;
         let turns = op.depth / pitch;
@@ -2777,6 +2885,7 @@ pub fn generate_bore(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) -
             cut_to(&mut tp, at(a0 + 2.0 * PI * k as f64 / SEGS as f64), Some(-op.depth));
         }
         rapid_to(&mut tp, at(a0), Some(m.retract_z));
+        }
         res.paths.push(tp);
     }
     res
@@ -3089,6 +3198,7 @@ pub fn array_copies(op: &Op, paths: &mut Vec<Toolpath>) {
         }
         tp
     }).collect();
+    let skin = format!("{} (skin)", op.name);
     for r in 0..rows {
         for k in 0..cols {
             let c = if r % 2 == 0 { k } else { cols - 1 - k };
@@ -3106,6 +3216,7 @@ pub fn array_copies(op: &Op, paths: &mut Vec<Toolpath>) {
             }
         }
     }
+    paths.sort_by_key(|tp| tp.name == skin); // no copy comes free before the last one is cut to its skin
 }
 
 /// Document → file coordinates: add to every move so the file is relative to the board's origin corner and Z zero.
@@ -3162,6 +3273,7 @@ pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &M
                         slot: t.slot,
                         plasma: (t.kind == ToolType::Plasma).then_some([t.pierce_height, t.pierce_delay, t.cut_height]),
                         kerf: t.diameter,
+                        board_id: [0, 0, i32::from(tp.plug)],
                         ..Default::default()
                     });
                     job_tool.push(tool_idx);
@@ -3250,6 +3362,10 @@ pub fn safety_issues(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m:
             }
             let margin = t.diameter / 2.0 + 0.01;
             let (mut x, mut y, mut z, mut zmin) = (0.0, 0.0, m.safe_z, 0.0_f64);
+            // a piece of an imported program goes on in the wood where the piece before it ended
+            if let Some((mx, my, mz)) = tp.moves.first().filter(|_| op.kind == OpType::Imported).and_then(|m| Some((m.x?, m.y?, m.z?))).filter(|p| p.2 < 0.0) {
+                (x, y, z) = (mx, my, mz);
+            }
             let (mut rapid_in, mut off) = (false, false);
             for mv in &tp.moves {
                 let (nx, ny, nz) = (mv.x.unwrap_or(x), mv.y.unwrap_or(y), mv.z.unwrap_or(z));
@@ -3288,7 +3404,7 @@ pub fn safety_issues(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m:
 
 /// Default air-cut raise: deepest possible cut + 1/4 in clearance, at least 1 in.
 pub fn air_cut_raise(m: &Material) -> f64 {
-    1.0_f64.max(m.t + 0.0625 + 0.25)
+    1.0_f64.max(m.t + m.spoil.max(0.0625) + 0.25)
 }
 
 /// Ghost run (owner 2026-10-22): the air cut with the spindle kept off, so the machine traces every move of the
@@ -3308,25 +3424,34 @@ pub fn make_ghost(jobs: &mut [Job], dz: f64) {
 /// Files get an _AIRCUT suffix and a header warning.
 /// Merged toolpaths: each job's (one bit's) toolpaths, whatever operation made them, go in one shortest tour; the
 /// ones that cut down to the board's bottom (cut-outs: parts come loose) follow all the others, in their own tour.
-/// Each toolpath keeps its feeds. `t` = board thickness; Z zero on the table puts the bottom at 0, else at -t.
-/// ponytail: one thickness for all jobs (the active sheet's): sheets of other thicknesses only decide "cut-out" by it
-pub fn merge_jobs(jobs: &mut [Job], t: f64) {
+/// Each toolpath keeps its feeds. Z zero on the table puts the board's bottom at 0, else at -thickness (its own sheet's).
+pub fn merge_jobs(jobs: &mut [Job]) {
     for j in jobs {
-        let bottom = if j.z_zero == "Table" { 0.0 } else { -t };
+        let bottom = if j.z_zero == "Table" { 0.0 } else { -j.board[2] };
         let through = |tp: &Toolpath| tp.moves.iter().filter_map(|m| m.z).fold(f64::MAX, f64::min) <= bottom + 0.002;
-        let (cutouts, inner): (Vec<Toolpath>, Vec<Toolpath>) = std::mem::take(&mut j.toolpaths).into_iter().partition(|tp| through(tp));
+        // an imported program is split where its feed changes, in the middle of a cut: such a piece stays behind the
+        // one it goes on from
+        let surface = if j.z_zero == "Table" { j.board[2] } else { 0.0 };
+        let mut units: Vec<Vec<Toolpath>> = Vec::new();
+        for tp in std::mem::take(&mut j.toolpaths) {
+            match units.last_mut().filter(|_| tp.moves.first().and_then(|m| m.z).is_some_and(|z| z < surface - 1e-6)) {
+                Some(u) => u.push(tp),
+                None => units.push(vec![tp]),
+            }
+        }
+        let (cutouts, inner): (Vec<_>, Vec<_>) = units.into_iter().partition(|u| u.iter().any(through));
         let mut at = Pt::default();
         for group in [inner, cutouts] {
-            let ends = |tp: &Toolpath, first: bool| {
-                let ms: Vec<_> = tp.moves.iter().filter(|m| m.x.is_some() && m.y.is_some()).collect();
+            let ends = |u: &Vec<Toolpath>, first: bool| {
+                let ms: Vec<_> = u.iter().flat_map(|tp| &tp.moves).filter(|m| m.x.is_some() && m.y.is_some()).collect();
                 ms.get(if first { 0 } else { ms.len().saturating_sub(1) }).map_or(at, |m| pt(m.x.unwrap(), m.y.unwrap()))
             };
             let (starts, stops): (Vec<Pt>, Vec<Pt>) = group.iter().map(|tp| (ends(tp, true), ends(tp, false))).unzip();
             let order = crate::order::order_blocks(&starts, &stops, at);
-            let mut group: Vec<Option<Toolpath>> = group.into_iter().map(Some).collect();
+            let mut group: Vec<Option<Vec<Toolpath>>> = group.into_iter().map(Some).collect();
             for k in order {
                 at = stops[k];
-                j.toolpaths.push(group[k].take().unwrap());
+                j.toolpaths.extend(group[k].take().unwrap());
             }
         }
     }
@@ -3437,6 +3562,8 @@ pub fn tile_jobs(jobs: &[Job], along_x: bool, tile_len: f64, overlap: f64, board
                     (cur, have) = (to, true);
                     let (u0, u1) = if along_x { (from.0, to.0) } else { (from.1, to.1) };
                     // the part of this move inside the tile, as t in 0..1
+                    // (the cut round the board's own end is a bit's radius off it: the first and last tile take that along)
+                    let (a, b) = (if k == 0 { f64::MIN } else { a }, if k + 1 == n { f64::MAX } else { b });
                     let (t0, t1) = if (u1 - u0).abs() < 1e-12 {
                         if u0 < a - 1e-9 || u0 > b + 1e-9 { continue } else { (0.0, 1.0) }
                     } else {
@@ -3480,6 +3607,7 @@ pub fn tile_jobs(jobs: &[Job], along_x: bool, tile_len: f64, overlap: f64, board
             }
             if !tj.toolpaths.is_empty() {
                 tj.filename = format!("{}_Tile{}of{n}", j.filename, k + 1);
+                tj.board_id[1] = k as i32 + 1;
                 tj.notes.push(format!("TILE {} of {n}: {} {:.3} to {:.3} in of the board, shifted to start at zero", k + 1, if along_x { "X" } else { "Y" }, a, b.min(board_len)));
                 out.push(tj);
             }
@@ -4163,10 +4291,14 @@ mod tab_tests {
     fn merged_toolpaths_take_the_short_way_and_cut_parts_out_last() {
         use crate::job::{Job, Move, Toolpath};
         let cut = |name: &str, x: f64, z: f64| Toolpath { name: name.into(), moves: vec![Move::rapid(Some(x), Some(1.0), Some(0.5)), Move::linear(None, None, Some(z)), Move::linear(Some(x + 1.0), None, None), Move::rapid(None, None, Some(0.5))], ..Default::default() };
-        let mut jobs = vec![Job { toolpaths: vec![cut("cut-out", 0.0, -0.75), cut("far pocket", 40.0, -0.2), cut("near pocket", 2.0, -0.2)], ..Default::default() }];
-        merge_jobs(&mut jobs, 0.75);
-        let names: Vec<&str> = jobs[0].toolpaths.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["near pocket", "far pocket", "cut-out"]);
+        // two sheets of different thickness: each one's cut-out is told by its own board
+        let sheet = |t: f64| Job { toolpaths: vec![cut("cut-out", 0.0, -t), cut("far pocket", 40.0, -0.2), cut("near pocket", 2.0, -0.2)], board: [48.0, 24.0, t], ..Default::default() };
+        let mut jobs = vec![sheet(0.75), sheet(0.25)];
+        merge_jobs(&mut jobs);
+        for j in &jobs {
+            let names: Vec<&str> = j.toolpaths.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["near pocket", "far pocket", "cut-out"], "{}", j.board[2]);
+        }
     }
 
     #[test]

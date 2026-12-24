@@ -79,7 +79,8 @@ impl Account {
                     if (u.role == "admin" || u.role == "superadmin") && ui.button(crate::i18n::t("User management")).clicked() {
                         cloud.open_web(ui.ctx(), "/admin/");
                     }
-                    if ui.button(crate::i18n::t("♥ Donate")).clicked() {
+                    // never shown to paying people (app standard §4)
+                    if !cloud.paying() && ui.button(crate::i18n::t("♥ Donate")).clicked() {
                         cloud.open_web(ui.ctx(), "/donate/");
                     }
                     if ui.button(crate::i18n::t("Sign out")).clicked() {

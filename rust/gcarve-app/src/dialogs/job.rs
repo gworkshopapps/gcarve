@@ -25,7 +25,7 @@ pub struct JobDialog {
     z_bottom: bool,
     auto_feeds: bool,
     machine: Option<MachineLimits>,
-    post: Option<String>, // set when a machine is picked
+    pub(crate) post: Option<String>, // set when a machine is picked
     pub browser: crate::machinebrowser::MachineBrowser,
     /// opened for the machine only (Machine tile / menu): a pick applies at once, closing the browser closes all
     pub machine_only: bool,
@@ -230,6 +230,12 @@ impl JobDialog {
         if let Some(p) = &self.post {
             m.post = p.clone();
         }
+    }
+
+    /// tests: type a thickness
+    #[cfg(test)]
+    pub(crate) fn test_thickness(&mut self, t: f64) {
+        self.f.set("t", t);
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, host: &mut Host) -> Next {
@@ -566,7 +572,7 @@ pub fn origin_picker(ui: &mut egui::Ui, value: &mut i32, aspect: f64) -> bool {
 
 pub fn sheet_add(doc: &mut Document) {
     doc.sync_sheet();
-    let m = gcarve_core::document::Material { name: String::new(), ..doc.material.clone() }; // a new sheet starts unnamed
+    let m = gcarve_core::document::Material { name: String::new(), back_of: None, ..doc.material.clone() }; // a new sheet starts unnamed, and is no back side
     doc.sheets.push(m);
     doc.set_active_sheet(doc.sheets.len() as i32 - 1);
 }

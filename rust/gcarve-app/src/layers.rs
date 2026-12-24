@@ -34,11 +34,11 @@ impl Canvas {
         doc.active_layer = map(doc.active_layer).unwrap_or(0).clamp(0, doc.layers.len() as i32 - 1);
     }
 
-    fn drop_layer(&mut self, i: i32) {
+    fn drop_layer(&mut self, i: i32, bare: &[bool]) {
         self.doc.layers.remove(i as usize);
         self.renumber_layers(|l| if l == i { None } else { Some(l - (l > i) as i32) });
         // a toolpath that covered the whole layer and is left with nothing to cut goes with it
-        self.doc.ops.retain(|op| !(op.shape_ids.is_empty() && op.layer_scope < 0 && op.group_scope == 0 && !op.all_vectors));
+        self.doc.drop_emptied_ops(bare);
     }
 
     fn has_layer(&self, i: i32) -> bool {
@@ -51,7 +51,8 @@ impl Canvas {
             return;
         }
         self.doc.checkpoint();
-        self.drop_layer(i);
+        let bare = self.doc.bare_ops();
+        self.drop_layer(i, &bare);
         self.mutated();
     }
 
@@ -61,13 +62,14 @@ impl Canvas {
             return;
         }
         self.doc.checkpoint();
+        let bare = self.doc.bare_ops();
         let gone: std::collections::HashSet<i32> = self.doc.shapes.iter().filter(|s| s.layer == i).map(|s| s.id).collect();
         self.doc.shapes.retain(|s| s.layer != i);
         self.sel.retain(|id| !gone.contains(id));
         for op in &mut self.doc.ops {
             op.shape_ids.retain(|id| !gone.contains(id));
         }
-        self.drop_layer(i);
+        self.drop_layer(i, &bare);
         self.mutated();
     }
 

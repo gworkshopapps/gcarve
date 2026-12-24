@@ -135,6 +135,7 @@ impl Canvas {
         for op in self.doc.ops.iter_mut().skip(ops_before) {
             op.sheet_scope = j as i32 + 1;
         }
+        self.doc.drop_covered_ops(ops_before);
         self.doc.active_layer = keep;
         self.sel.clear();
         self.mutated();

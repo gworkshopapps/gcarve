@@ -16,11 +16,35 @@ document.addEventListener("visibilitychange", () => {
 // One open port. Runs in the page, or (open_paced) from its own source text in a worker, so it uses nothing outside itself.
 // With `pace` it keeps GRBL's buffer full answer by answer, like GBurn's desktop thread (laser.rs `Paced`): a page only
 // looks once a frame, and a picture's short lines run faster than that (GBurn ticket #469). Realtime bytes go out at
-// once; ! holds the queue until ~, a reset drops it, a refused line stops it until the app has seen it (drop / pace).
+// once; ! holds the queue until ~, a reset drops it, a refused line, an alarm or a board that restarted by itself stops
+// it until the app has seen it (drop / pace).
 function engine(emit) {
   let port = null, writer = null, reader = null, closed = false;
   let q = [], fly = [], used = 0, cap = 0, pend = [], part = "", halt = false, held = false;
-  const put = b => { if (writer) writer.write(Uint8Array.from(b)).catch(e => emit({ lost: e.message })); };
+  // bytes handed to the port that it hasn't taken yet, and what is written while `clear` throws those away
+  let waiting = 0, hold = null, clearing = null;
+  const put = b => {
+    if (hold) { hold.push(b); return; }
+    const w = writer;
+    if (!w) return;
+    waiting += b.length;
+    w.write(Uint8Array.from(b)).then(() => { if (w === writer) waiting -= b.length; }, e => { if (w === writer) emit({ lost: e.message }); });
+  };
+  // forget what isn't out yet, the port's own buffer included, so a Stop doesn't wait behind a job
+  const clear = () => {
+    if (hold) { hold = []; return; }
+    const w = writer;
+    if (!w) return;
+    hold = []; waiting = 0; writer = null;
+    clearing = (async () => {
+      try { await w.abort(); } catch (_) {}
+      try { w.releaseLock(); } catch (_) {}
+      try { if (port && port.writable) writer = port.writable.getWriter(); } catch (e) { emit({ lost: e.message }); }
+      const h = hold;
+      hold = clearing = null;
+      h.forEach(put);
+    })();
+  };
   const feed = () => {
     let out = [], n = 0;
     while (!held && n < q.length && (!fly.length || used + q[n].length <= cap)) {
@@ -35,7 +59,8 @@ function engine(emit) {
       if (l === "ok" || l.startsWith("error")) {
         used = Math.max(0, used - (fly.shift() || 0));
         if (l !== "ok") { halt = true; q = []; }
-      } else if (l.startsWith("Grbl")) { used = 0; fly = []; halt = held = false; } // a restart answers nothing that waited
+      } else if (l.startsWith("Grbl")) { used = 0; fly = []; q = []; halt = true; held = false; } // a restart answers nothing that waited, and the rest of a job must not follow
+      else if (l.startsWith("ALARM")) { q = []; halt = true; }
     }
     feed();
   };
@@ -62,6 +87,7 @@ function engine(emit) {
   }
   async function close() {
     closed = true; q = [];
+    if (clearing) await clearing; // a stop written just before still goes out
     const p = port, r = reader, w = writer;
     port = reader = writer = null;
     try { if (r) await r.cancel(); } catch (_) {}
@@ -74,6 +100,8 @@ function engine(emit) {
   return m => {
     if (m.open) return open(m.open, m.baud, m.hardware);
     if (m.close) return close();
+    if (m.waiting) return waiting;
+    if (m.clear) return clear();
     if (m.pace !== undefined) {
       if (!m.pace) q.forEach(put);
       if (!m.pace) q = [];
@@ -177,6 +205,8 @@ export function gc_serial_write(bytes) {
   live({ bytes: Uint8Array.from(bytes) });
   return true;
 }
+export function gc_serial_waiting() { return (live && live({ waiting: true })) | 0; }
+export function gc_serial_clear() { if (live) live({ clear: true }); }
 export function gc_serial_pace(cap) { if (live) live({ pace: cap }); }
 export function gc_serial_drop(answers) { if (live) live({ drop: answers }); }
 export function gc_serial_on_hide(bytes) { onHide = bytes.length ? Uint8Array.from(bytes) : null; }
@@ -193,6 +223,8 @@ extern "C" {
     fn gc_serial_state() -> String;
     fn gc_serial_open(baud: u32, hardware: bool, worker: bool);
     fn gc_serial_pace(cap: u32);
+    fn gc_serial_waiting() -> u32;
+    fn gc_serial_clear();
     fn gc_serial_drop(answers: bool);
     fn gc_serial_reopen() -> bool;
     fn gc_serial_take() -> Vec<u8>;
@@ -227,6 +259,16 @@ pub fn pace(cap: usize) {
 /// line nothing goes out until this.
 pub fn drop_queued(answers: bool) {
     gc_serial_drop(answers);
+}
+
+/// Bytes written that the port hasn't taken yet (a port opened in the page; 0 for `open_paced`): a long job is handed over
+/// bit by bit, so a Stop doesn't wait behind it.
+pub fn waiting() -> usize {
+    gc_serial_waiting() as usize
+}
+/// Throw away what is written but not sent; what is written next goes out right after.
+pub fn clear() {
+    gc_serial_clear();
 }
 
 /// The last opened port again, without the chooser, once it is back (a board that restarts when opened shows up as a

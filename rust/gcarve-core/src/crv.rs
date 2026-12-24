@@ -761,7 +761,7 @@ fn toolpaths(d: &[u8], objs: &HashMap<&[u8], Vec<i32>>, tabs: &HashMap<i32, Vec<
         match kind {
             OpType::Profile => {
                 op.side = [Side::Outside, Side::Inside, Side::On][(num("_ppdProfileType") as usize).min(2)];
-                op.depth = len("CutDepth");
+                op.depth = len("StartDepth") + len("CutDepth"); // VCarve counts the cut from the start depth
                 op.climb = num("_ppdCutDirection") == 1.0;
                 op.allowance = len("Allowance");
                 op.tabs = num("_ppdUseTabs") == 1.0;
@@ -783,7 +783,7 @@ fn toolpaths(d: &[u8], objs: &HashMap<&[u8], Vec<i32>>, tabs: &HashMap<i32, Vec<
                 }
             }
             OpType::Pocket => {
-                op.depth = len("CutDepth");
+                op.depth = len("StartDepth") + len("CutDepth");
                 op.allowance = len("Allowance");
                 op.raster = num(&format!("{pre}DoRaster")) == 1.0;
                 op.raster_angle = num(&format!("{pre}RasterAngle")).round() as i32;
@@ -808,7 +808,7 @@ fn toolpaths(d: &[u8], objs: &HashMap<&[u8], Vec<i32>>, tabs: &HashMap<i32, Vec<
                 }
             }
             OpType::Drill => {
-                op.depth = len("CutDepth");
+                op.depth = len("StartDepth") + len("CutDepth");
                 if num("_dpdPeckDrill") == 1.0 {
                     op.peck = bit.stepdown;
                 }

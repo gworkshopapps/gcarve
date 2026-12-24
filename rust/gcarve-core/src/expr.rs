@@ -165,6 +165,56 @@ impl Parser<'_> {
         }
         self.primary()
     }
+    /// The unit written at `at` (spaces before it are fine): inches per unit, and where it ends.
+    fn suffix(&self, mut at: usize) -> Option<(f64, usize)> {
+        while at < self.s.len() && c_space(self.s[at]) {
+            at += 1;
+        }
+        match self.s.get(at) {
+            Some(b'"') => return Some((1.0, at + 1)),
+            Some(b'\'') => return Some((12.0, at + 1)),
+            _ => {}
+        }
+        let end = at + self.s[at..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        unit_scale(&self.src[at..end]).map(|k| (k, end))
+    }
+    /// A number as people write one: 4, 4.5, 4 1/2, and 1/2 when a unit follows ("1/2mm" is half a millimeter; it was
+    /// 1 divided by 2 mm, 12.7 in). "1/2" alone stays a division, which is the same.
+    fn number(&mut self) -> f64 {
+        let (v, len) = strtod(&self.s[self.i..]);
+        let whole = self.s[self.i..self.i + len].iter().all(u8::is_ascii_digit);
+        self.i += len;
+        let skip = |mut k: usize| {
+            while k < self.s.len() && c_space(self.s[k]) {
+                k += 1;
+            }
+            k
+        };
+        // "/ 8" at k: the number under the line and where it ends
+        let under = |k: usize| {
+            let k = skip(k);
+            if self.s.get(k) != Some(&b'/') {
+                return None;
+            }
+            let k = skip(k + 1);
+            let (d, n) = self.s.get(k).filter(|c| c.is_ascii_digit()).map(|_| strtod(&self.s[k..]))?;
+            (d > 0.0).then_some((d, k + n))
+        };
+        let next = skip(self.i);
+        if whole && next > self.i && self.s.get(next).is_some_and(u8::is_ascii_digit) {
+            let (n, len) = strtod(&self.s[next..]);
+            if let Some((d, end)) = under(next + len) {
+                self.i = end;
+                return v + n / d;
+            }
+        } else if let Some((d, end)) = under(self.i) {
+            if self.suffix(end).is_some() {
+                self.i = end;
+                return v / d;
+            }
+        }
+        v
+    }
     fn primary(&mut self) -> Option<(f64, bool)> {
         self.ws();
         let Some(c) = self.peek() else { return self.fail("unexpected end".into()) };
@@ -179,26 +229,22 @@ impl Parser<'_> {
             return Some(v);
         }
         if c.is_ascii_digit() || (c == b'.' && self.s.get(self.i + 1).is_some_and(u8::is_ascii_digit)) {
-            let (mut v, len) = strtod(&self.s[self.i..]);
-            self.i += len;
-            // unit suffix
+            let mut v = self.number();
+            let Some((k, end)) = self.suffix(self.i) else { return Some((v, false)) }; // plain number
+            v *= k;
+            self.i = end;
+            // feet and inches are one length: 4'6", 4' 6 1/2", 4ft 6in
             let save = self.i;
             self.ws();
-            let mut j = self.i;
-            while j < self.s.len() && self.s[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            if let Some(k) = unit_scale(&self.src[self.i..j]) {
-                v *= k;
-                self.i = j;
-            } else if self.peek() == Some(b'"') {
-                self.i += 1;
-            } else if self.peek() == Some(b'\'') {
-                v *= 12.0;
-                self.i += 1;
+            if k == 12.0 && self.peek().is_some_and(|c| c.is_ascii_digit() || c == b'.') {
+                let inches = self.number();
+                match self.suffix(self.i) {
+                    Some((1.0, end)) => (v, self.i) = (v + inches, end),
+                    None => v += inches,
+                    Some(_) => self.i = save, // 4' 6mm: not one length
+                }
             } else {
                 self.i = save;
-                return Some((v, false)); // plain number
             }
             return Some((v, true));
         }
@@ -311,7 +357,26 @@ pub fn rename_ident(text: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::strtod;
+    use super::{eval_expr, strtod};
+
+    /// Lengths as people type them (GSketch's review, 2026-12-23).
+    #[test]
+    fn fractions_take_their_unit_and_feet_and_inches_are_one_length() {
+        let ev = |t: &str, bare: f64| eval_expr(t, bare, &|n| (n == "w").then_some(10.0)).unwrap_or_else(|e| panic!("{t}: {e}"));
+        for (t, want) in [
+            ("1/2mm", 0.5 / 25.4), ("1/2 cm", 0.5 / 2.54), ("1/2'", 6.0), ("3/4\"", 0.75), ("3/4in * 2", 1.5), ("1/2", 0.5), ("4 1/2'", 54.0), ("4 1/2", 4.5), ("4 1/2\"", 4.5), ("2 3/8in", 2.375),
+            ("4'6\"", 54.0), ("4' 6 1/2\"", 54.5), ("4ft 6in", 54.0), ("4'6", 54.0), ("-4'6\"", -54.0), ("10' - 2'6\"", 90.0), ("4' - 6\"", 42.0), ("4' + 10mm", 48.0 + 10.0 / 25.4),
+            ("6in / 2in", 3.0), ("6in / 2", 3.0), ("w / 2", 5.0), ("w/2 + 1/8in", 5.125), ("(4 + 1)/2", 2.5), ("2 x 4", 8.0), ("1in + 5mm", 1.0 + 5.0 / 25.4),
+        ] {
+            assert!((ev(t, 1.0) - want).abs() < 1e-9, "{t}: {} not {want}", ev(t, 1.0));
+        }
+        let mm = 1.0 / 25.4;
+        assert!((ev("4 1/2", mm) - 4.5 * mm).abs() < 1e-9 && (ev("1/2in", mm) - 0.5).abs() < 1e-9 && (ev("10/4", mm) - 2.5 * mm).abs() < 1e-9);
+        for bad in ["4 1", "4' 6mm", "1/0mm", "4 1/0"] {
+            assert!(eval_expr(bad, 1.0, &|_| None).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn strtod_like_c() {
         assert_eq!(strtod(b"1.5e2x"), (150.0, 5));

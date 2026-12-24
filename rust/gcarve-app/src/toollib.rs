@@ -19,6 +19,30 @@ pub fn save(tools: &[Tool]) {
     crate::library::touched(); // goes up to the account (App::sync_library)
 }
 
+/// The Tool Library edits the open project's bits: only what changed there goes into the saved library. (The project's
+/// whole list used to replace it: one edit in somebody else's project, and every bit of one's own was gone.)
+pub fn save_changes(before: &[Tool], after: &[Tool]) {
+    let mut lib = load();
+    apply_changes(&mut lib, before, after);
+    save(&lib);
+}
+
+fn apply_changes(lib: &mut Vec<Tool>, before: &[Tool], after: &[Tool]) {
+    let mut put = |name: &str, t: &Tool| match lib.iter_mut().find(|x| x.name == name) {
+        Some(x) => *x = t.clone(),
+        None => lib.push(t.clone()),
+    };
+    if before.len() == after.len() {
+        // edited, perhaps renamed: found by the name it had
+        before.iter().zip(after).filter(|(b, a)| b != a).for_each(|(b, a)| put(&b.name, a));
+        return;
+    }
+    after.iter().filter(|t| !before.contains(t)).for_each(|t| put(&t.name, t));
+    for b in before.iter().filter(|b| !after.iter().any(|a| a.name == b.name)) {
+        lib.retain(|x| x.name != b.name);
+    }
+}
+
 /// Merge `incoming` into `tools` by name (same name = replaced, keeping its tool-changer slot when the import has
 /// none). Returns (added, updated); the added ones are the last `added` tools.
 pub fn merge(tools: &mut Vec<Tool>, incoming: Vec<Tool>) -> (usize, usize) {
@@ -73,8 +97,9 @@ pub fn fusion_tools_from_json(text: &str) -> Result<Vec<Tool>, String> {
         let geo = o.get("geometry").cloned().unwrap_or(Value::Null);
         let k = if o.get("unit").and_then(Value::as_str) == Some("millimeters") { 1.0 / 25.4 } else { 1.0 };
         let ta = geo.get("TA").and_then(Value::as_f64).unwrap_or(0.0);
-        let vbit = kind.contains("chamfer") || kind.contains("engrav") || ta > 0.0;
-        let mut t = Tool { name: o.get("description").and_then(Value::as_str).unwrap_or(i18n::t("Fusion tool")).to_string(), kind: if vbit { ToolType::VBit } else { ToolType::EndMill }, ..Default::default() };
+        let ball = kind.contains("ball");
+        let vbit = kind.contains("chamfer") || kind.contains("engrav") || (ta > 0.0 && !kind.contains("ball"));
+        let mut t = Tool { name: o.get("description").and_then(Value::as_str).unwrap_or(i18n::t("Fusion tool")).to_string(), kind: if vbit { ToolType::VBit } else if ball { ToolType::BallNose } else { ToolType::EndMill }, ..Default::default() };
         t.diameter = geo.get("DC").and_then(Value::as_f64).unwrap_or(0.25) * k;
         if vbit {
             t.angle = if ta > 0.0 { 2.0 * ta } else { 90.0 };
@@ -115,14 +140,34 @@ mod tests {
         let json = r#"{"data":[{"type":"flat end mill","unit":"millimeters","description":"6mm flat","geometry":{"DC":6.35,"NOF":3},
             "start-values":{"presets":[{"v_f":2540,"v_f_plunge":508,"n":16000}]}},
             {"type":"chamfer mill","unit":"inches","description":"V 60","geometry":{"DC":0.5,"TA":30}},
+            {"type":"ball end mill","unit":"inches","description":"ball","geometry":{"DC":0.25,"NOF":2}},
             {"type":"holder","description":"skip"}]}"#;
         let t = fusion_tools_from_json(json).unwrap();
-        assert_eq!(t.len(), 2);
+        assert_eq!((t.len(), t[2].kind), (3, ToolType::BallNose));
         assert!((t[0].diameter - 0.25).abs() < 1e-9 && t[0].flutes == 3 && (t[0].feed_xy - 100.0).abs() < 1e-9 && t[0].rpm == 16000);
         assert_eq!(t[1].kind, ToolType::VBit);
         assert_eq!(t[1].angle, 60.0);
         let mut lib = vec![Tool { name: "V 60".into(), ..Default::default() }];
-        assert_eq!(merge(&mut lib, t), (1, 1));
+        assert_eq!(merge(&mut lib, t), (2, 1));
+    }
+
+    /// The project open in the Tool Library holds other bits than the library: an edit there touches that bit only.
+    #[test]
+    fn an_edit_in_a_project_keeps_the_rest_of_the_library() {
+        let t = |n: &str, f: i32| Tool { name: n.into(), flutes: f, ..Default::default() };
+        let names = |l: &[Tool]| l.iter().map(|t| format!("{}{}", t.name, t.flutes)).collect::<Vec<_>>().join(" ");
+        let lib = vec![t("A", 2), t("B", 2), t("C", 2)];
+        let run = |before: &[Tool], after: &[Tool]| {
+            let mut l = lib.clone();
+            apply_changes(&mut l, before, after);
+            names(&l)
+        };
+        assert_eq!(run(&[t("X", 2)], &[t("X", 3)]), "A2 B2 C2 X3", "a new bit's edit");
+        assert_eq!(run(&[t("X", 2), t("B", 2)], &[t("X", 2), t("B", 4)]), "A2 B4 C2", "one of the library's");
+        assert_eq!(run(&[t("B", 2)], &[t("Bee", 2)]), "A2 Bee2 C2", "renamed");
+        assert_eq!(run(&[t("X", 2), t("B", 2)], &[t("X", 2)]), "A2 C2", "deleted");
+        assert_eq!(run(&[t("X", 2)], &[t("X", 2), t("X copy", 2)]), "A2 B2 C2 X copy2", "duplicated");
+        assert_eq!(run(&lib, &[t("A", 2), t("C", 2)]), "A2 C2");
     }
 
     #[test]

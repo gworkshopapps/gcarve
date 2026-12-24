@@ -163,7 +163,7 @@ impl Canvas {
                 }
                 ui.label(RichText::new(i18n::t("Math, units (1in + 5mm) and variables work here.")).size(11.0).color(crate::theme::text().gamma_multiply(0.5)));
                 let hit = W::button_row(ui, &[(i18n::t("Cancel"), false), (i18n::t("Add"), true)], 0.0);
-                ok = hit == Some(1) || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ok = hit == Some(1) || (hit.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 done = hit == Some(0) || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
             // a click anywhere else, or another tool, puts the box away
@@ -206,7 +206,7 @@ impl Canvas {
                 });
                 ui.label(RichText::new(i18n::t("Type a variable to keep it linked.")).size(11.0).color(crate::theme::text().gamma_multiply(0.5)));
                 let hit = W::button_row(ui, &[(i18n::t("Cancel"), false), (i18n::t("Apply"), true)], 0.0);
-                ok = hit == Some(1) || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ok = hit == Some(1) || (hit.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 done = hit == Some(0) || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
             if ok {
@@ -287,7 +287,7 @@ impl Canvas {
                         done = true;
                     }
                     let hit = W::button_row(ui, &[(i18n::t("Cancel"), false), (i18n::t("Apply"), true)], 0.0);
-                    ok = hit == Some(1) || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ok = hit == Some(1) || (hit.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     done |= hit == Some(0) || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });

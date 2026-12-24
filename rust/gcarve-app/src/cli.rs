@@ -141,7 +141,7 @@ fn export(a: &Args) -> Answer {
         Some(id) => user.all().into_iter().map(|(p, _)| p).find(|p| p.id == id).ok_or((USAGE, format!("no post \"{id}\" (gcarve posts lists them)")))?,
         None => pipeline::active_post(&doc, &|id| user.find(id)),
     };
-    let raise = if a.flag("air-cut") { gcarve_core::cam::air_cut_raise(&doc.material) } else { 0.0 };
+    let raise = if a.flag("air-cut") { pipeline::air_cut_raise(&doc) } else { 0.0 };
     let gen = pipeline::regenerate(&doc);
     let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
     let r = pipeline::export_tiled_with(&doc, &gen, &name, &ts, raise, &post, None, false);

@@ -1039,6 +1039,15 @@ pub fn load_clip(text: &str, d: &mut Document, offset: Pt) -> BTreeSet<i32> {
             continue;
         }
         op.shape_ids = ids;
+        // the copy is for the copied shapes: its old layer, group or sheet is the original's
+        (op.layer_scope, op.group_scope, op.all_vectors) = (-1, 0, false);
+        if op.sheet_scope >= 0 {
+            op.sheet_scope = d.active_sheet;
+        }
+        for p in &mut op.tab_points {
+            *p = [p[0] + offset.x, p[1] + offset.y];
+        }
+        op.section = id_map.get(&op.section).copied().unwrap_or(op.section);
         d.ops.push(op);
     }
     for o in arr(get(&root, "constraints")) {

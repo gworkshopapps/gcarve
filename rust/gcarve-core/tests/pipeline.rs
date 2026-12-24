@@ -376,3 +376,28 @@ fn every_sheet_exports_with_its_own_work_offset_home_and_safety_check() {
     let r = pipeline::export(&doc, &pipeline::regenerate(&doc), "p", "t", 0.0, gcarve_core::find_post("grbl-in").unwrap());
     assert!(r.safety.iter().any(|s| s.starts_with("Sheet 2: ") && s.contains("Tiny")), "{:?}", r.safety);
 }
+
+/// Sheets of different thickness in one export: the raised runs clear the thickest, and merged cut-outs are told by
+/// each sheet's own thickness (the open sheet's was used for all).
+#[test]
+fn raised_runs_and_merged_files_go_by_each_sheets_own_thickness() {
+    let mut doc = load_project(&std::fs::read_to_string(root().join("samples/showcase.tlp")).unwrap()).unwrap();
+    doc.set_active_sheet(1);
+    doc.material.t = 2.5;
+    doc.sync_sheet();
+    for o in doc.ops.iter_mut().filter(|o| o.name.contains("Spare parts")) {
+        o.bind.clear();
+        o.depth = 2.5;
+    }
+    doc.set_active_sheet(0);
+    let gen = pipeline::regenerate(&doc);
+    let post = gcarve_core::find_post("grbl-in").unwrap();
+    let deepest = |t: &str| t.split_whitespace().filter_map(|w| w.strip_prefix('Z')?.parse::<f64>().ok()).fold(f64::MAX, f64::min);
+    let real = pipeline::export(&doc, &gen, "p", "t", 0.0, post);
+    assert!(real.files.iter().any(|f| deepest(&f.text) < -2.4), "the thick sheet is cut through");
+    let ghost = pipeline::export_tiled_with(&doc, &gen, "p", "t", 0.0, post, None, true);
+    let air = pipeline::export(&doc, &gen, "p", "t", pipeline::air_cut_raise(&doc), post);
+    for f in ghost.files.iter().chain(&air.files) {
+        assert!(deepest(&f.text) > 0.0, "{}: down to {}", f.filename, deepest(&f.text));
+    }
+}

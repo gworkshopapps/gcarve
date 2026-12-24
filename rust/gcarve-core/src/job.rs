@@ -84,6 +84,8 @@ pub struct Job {
     pub kerf: f64,
     /// plasma air-cut / ghost run: the file traces the cuts with the torch never switched on
     pub torch_off: bool,
+    /// the board on the machine: sheet, tile, an inlay's plug (1). A tool-change file holds one board's jobs only
+    pub board_id: [i32; 3],
     /// work offset 54..=59 (Material::fixture), 0 = as the post writes it
     pub fixture: u8,
 }
@@ -109,6 +111,7 @@ impl Default for Job {
             kerf: 0.0,
             torch_off: false,
             fixture: 0,
+            board_id: [0; 3],
         }
     }
 }

@@ -222,6 +222,8 @@ struct Ctx<'a> {
     y: Option<f64>,
     z: Option<f64>,
     f: Option<f64>,
+    /// the job's lift height: where the bit is taken to be until the file has named a Z
+    lift: f64,
     after_rapid: bool,
     /// rotary job: Y carries A-axis degrees, never scaled to mm
     a_axis: bool,
@@ -247,7 +249,8 @@ impl Ctx<'_> {
         }
         let s = self.expand(tpl);
         for l in getlines(&s) {
-            out.push_str(l);
+            // a move's feed has no meaning in a header or tool change (some makers' posts put one there)
+            out.push_str(&l.replace("{F}", "").replace("{f}", ""));
             out.push_str(self.nl());
         }
     }
@@ -322,6 +325,35 @@ pub(crate) fn linearize_step(m: &Move, from: Pt, max_sweep_deg: f64, allow_arcs:
     out
 }
 
+/// Does this move template write a feed?
+fn has_feed(tpl: &str) -> bool {
+    ["{F}", "{f}", "{FEEDXY}", "{FEEDZ}"].iter().any(|p| tpl.contains(p))
+}
+
+/// A move template cut down to its Z, for the lift at the start of a file: a post that always writes every axis would
+/// go to X0 Y0 with it. None when the words can't be taken apart (Roland's "Z x,y,z": its header has gone home already).
+fn z_words(tpl: &str) -> Option<String> {
+    if tpl.starts_with("J3,") {
+        return Some("JZ,{z}".into()); // ShopBot
+    }
+    let mut out = Vec::new();
+    for l in tpl.lines() {
+        let mut l = l.to_string();
+        for p in ["{x}", "{y}"] {
+            while let Some(at) = l.find(p) {
+                if !l[..at].ends_with(|c: char| c.is_ascii_alphabetic()) {
+                    return None;
+                }
+                l.replace_range(at - 1..at + p.len(), "");
+            }
+        }
+        if l.contains("{z}") || l.contains("{Z}") {
+            out.push(trim_spaces(&l));
+        }
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
 fn emit_move(out: &mut String, c: &mut Ctx, m: &Move, feed_xy: f64, feed_z: f64) {
     let d = c.def;
     let arc = matches!(m.kind, MoveType::ArcCw | MoveType::ArcCcw);
@@ -344,14 +376,28 @@ fn emit_move(out: &mut String, c: &mut Ctx, m: &Move, feed_xy: f64, feed_z: f64)
     if m.kind == MoveType::Linear && c.after_rapid && !d.first_linear.is_empty() {
         tpl = &d.first_linear;
     }
+    // the lift before anything else (`lift_first`), nobody knows yet where the bit stands
+    let lift_only;
+    if z_only && m.kind == MoveType::Rapid && c.x.is_none() && c.y.is_none() && (tpl.contains("{x}") || tpl.contains("{y}")) {
+        if let Some(t) = z_words(tpl) {
+            lift_only = t;
+            tpl = &lift_only;
+        }
+    }
     let feed_changed = m.kind != MoveType::Rapid && c.f.is_none_or(|f| (f - feed).abs() > 1e-9);
+    // Many Vectric posts name the feed in their FIRST_ blocks only. Those are used up by the plunge, and the whole
+    // cut then ran at the plunge feed: a move with a new feed takes the block that writes one.
+    let mut feed_after = "";
+    if feed_changed && d.feed_change.is_empty() && !has_feed(tpl) && has_feed(&d.first_linear) {
+        if arc { feed_after = " {F}" } else { tpl = &d.first_linear }
+    }
     if feed_changed && !d.feed_change.is_empty() {
         c.set("f", fmt(feed * c.scale * d.feed_scale, d.feed_decimals));
         c.set("F", format!("F{}", fmt(feed * c.scale * d.feed_scale, d.feed_decimals)));
         c.emit_lines(out, &d.feed_change);
     }
     let sc = c.scale;
-    let mut s = c.expand(tpl);
+    let mut s = c.expand(tpl) + feed_after;
     s = s.replace("{X}", &c.axis_tok("X", m.x, c.x, arc));
     s = s.replace("{Y}", &c.axis_tok("Y", m.y, c.y, arc));
     s = s.replace("{Z}", &c.axis_tok("Z", m.z, c.z, false));
@@ -362,7 +408,7 @@ fn emit_move(out: &mut String, c: &mut Ctx, m: &Move, feed_xy: f64, feed_z: f64)
     s = s.replace("{F}", &fword);
     s = s.replace("{x}", &fmt(m.x.or(c.x).unwrap_or(0.0) * sc * ax, d.decimals));
     s = s.replace("{y}", &fmt(m.y.or(c.y).unwrap_or(0.0) * if c.a_axis { 1.0 } else { sc * ay }, d.decimals));
-    s = s.replace("{z}", &fmt(m.z.or(c.z).unwrap_or(0.0) * sc * az, d.decimals));
+    s = s.replace("{z}", &fmt(m.z.or(c.z).unwrap_or(c.lift) * sc * az, d.decimals));
     s = s.replace("{i}", &fmt(m.i * sc * ax, d.decimals));
     s = s.replace("{j}", &fmt(m.j * sc * ay, d.decimals));
     s = s.replace("{f}", &fmt(feed * sc * d.feed_scale, d.feed_decimals));
@@ -491,6 +537,25 @@ fn has_word(l: &str, words: &[&str], anywhere: bool, semi: bool) -> bool {
     })
 }
 
+/// Does `l` hold one of these M codes outside its comments, however tightly it is written ("N120S0M03", "M3S0", "M 5")?
+fn m_code(l: &str, codes: &[u32]) -> bool {
+    let b = l.as_bytes();
+    let mut comment = false;
+    (0..b.len()).any(|i| {
+        match b[i] {
+            b';' => comment = true,
+            b'(' | b'[' => comment = true,
+            b')' | b']' => comment = false,
+            _ => {}
+        }
+        if comment || !b[i].eq_ignore_ascii_case(&b'M') || (i > 0 && b[i - 1].is_ascii_alphabetic()) {
+            return false;
+        }
+        let n: String = l[i + 1..].trim_start_matches(' ').chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        n.parse::<u32>().is_ok_and(|n| codes.contains(&n))
+    })
+}
+
 /// `SO,\s*\d+,\s*0` at p (ShopBot output off): returns the end
 fn shopbot_off(b: &[u8], p: usize) -> Option<usize> {
     let mut k = p;
@@ -517,7 +582,7 @@ fn shopbot_off(b: &[u8], p: usize) -> Option<usize> {
 
 /// spindle off: M5 / M05 (any G-code), C7 (ShopBot), SO,n,0 (ShopBot output off), !MC0 (Roland)
 fn spindle_off(l: &str) -> bool {
-    has_word(l, &["M5", "M05", "C7", "!MC0"], true, true) || kosy_spindle(l) == Some(false)
+    m_code(l, &[5]) || has_word(l, &["C7", "!MC0"], true, true) || kosy_spindle(l) == Some(false)
 }
 
 /// KOSY / nccad switch the spindle with an output: "M10 O6.1" on, "M10 O6.0" off.
@@ -546,7 +611,7 @@ fn safe_footer(footer: &str, mc: bool) -> String {
     let mut out = String::new();
     let mut added = false;
     for l in getlines(footer) {
-        if !added && has_word(l, &["M30", "M030", "M2", "M02", "%", "END"], false, false) {
+        if !added && (m_code(l, &[2, 30]) || has_word(l, &["%", "END"], false, false)) {
             out += if mc { "M22\n" } else { "M5\n" };
             added = true;
         }
@@ -654,7 +719,6 @@ fn with_fixture(text: &str, f: u8) -> String {
             if !has_word(l, &words, true, true) {
                 return l.to_string();
             }
-            found = true;
             // replace whole words only, outside comments
             let b = l.as_bytes();
             let mut s: Vec<u8> = Vec::with_capacity(l.len());
@@ -668,6 +732,7 @@ fn with_fixture(text: &str, f: u8) -> String {
                 let start = i == 0 || !b[i - 1].is_ascii_alphanumeric();
                 if !comment && start && i + 3 <= b.len() && words.iter().any(|w| b[i..i + 3].eq_ignore_ascii_case(w.as_bytes())) && b.get(i + 3).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'.') {
                     s.extend_from_slice(want.as_bytes());
+                    found = true;
                     i += 3;
                     continue;
                 }
@@ -717,9 +782,38 @@ fn y_to_a(line: &str, along_y: bool) -> String {
     out
 }
 
+/// Does a file in this style ever switch the spindle on?
+pub fn starts_spindle(d: &PostDef) -> bool {
+    getlines(&[d.header.as_str(), &d.tool_change, &d.path_start].concat()).any(|l| spindle_on(l) || has_word(l, &["M12"], true, true))
+}
+
 /// spindle on: M3 / M03 / M4 / M04 (any G-code), C6 (ShopBot), !MC1 (Roland)
 fn spindle_on(l: &str) -> bool {
-    (has_word(l, &["M3", "M03", "M4", "M04", "C6", "!MC1"], true, true) || kosy_spindle(l) == Some(true)) && !spindle_off(l)
+    (m_code(l, &[3, 4]) || has_word(l, &["C6", "!MC1"], true, true) || kosy_spindle(l) == Some(true)) && !spindle_off(l)
+}
+
+/// The T number of each job: the bit's slot, else a number of its own that no slot uses; the same bit has the same
+/// number in every job. (It was the job's place in the list: a bit without a slot could get another bit's number.)
+pub(crate) fn tool_numbers(jobs: &[Job]) -> Vec<i32> {
+    let used: Vec<i32> = jobs.iter().map(|j| j.slot).filter(|s| *s > 0).collect();
+    let mut given: Vec<(&str, f64, i32)> = Vec::new();
+    let mut next = 1;
+    jobs.iter()
+        .map(|j| {
+            if j.slot > 0 {
+                return j.slot;
+            }
+            if let Some(g) = given.iter().find(|g| g.0 == j.tool && g.1 == j.kerf) {
+                return g.2;
+            }
+            while used.contains(&next) {
+                next += 1;
+            }
+            given.push((&j.tool, j.kerf, next));
+            next += 1;
+            next - 1
+        })
+        .collect()
 }
 
 fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
@@ -732,6 +826,7 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         return jobs.iter().map(|j| PostOutput { filename: format!("{}.{}", j.filename, def.extension), text: post_wincnc(j) }).collect();
     }
     let scale = if def.inches { 1.0 } else { 25.4 };
+    let numbers = tool_numbers(jobs);
     let [ax, ay, az] = def.axis_scale;
     let make_ctx = |j: &Job| {
         let safe = def.safe_z.unwrap_or(j.safe_z * scale);
@@ -757,15 +852,15 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             ("FEEDXY", "0".into()),
             ("FEEDZ", "0".into()),
         ];
-        Ctx { def, scale, vars: vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), x: None, y: None, z: None, f: None, after_rapid: true, a_axis: j.a_axis }
+        Ctx { def, scale, vars: vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), x: None, y: None, z: None, f: None, lift: j.safe_z, after_rapid: true, a_axis: j.a_axis }
     };
     if def.tool_change.is_empty() {
-        for (n, j) in (1..).zip(jobs) {
+        for (&num, j) in numbers.iter().zip(jobs) {
             let mut c = make_ctx(j);
             let mut out = String::new();
             c.emit_lines(&mut out, &def.header);
             emit_notes(&mut out, def, &j.notes);
-            emit_job(&mut out, &mut c, &lift_first(j, &def.header), if j.slot > 0 { j.slot } else { n });
+            emit_job(&mut out, &mut c, &lift_first(j, &def.header), num);
             c.emit_lines(&mut out, &safe_footer(&def.footer, multicam(def)));
             outs.push(PostOutput { filename: format!("{}.{}", j.filename, def.extension), text: number_lines(&out, def) });
         }
@@ -780,15 +875,21 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         c.emit_lines(&mut out, &def.header);
         emit_notes(&mut out, def, &jobs[0].notes);
         let change = safe_tool_change(&def.tool_change, multicam(def));
-        for (n, j) in (1..).zip(jobs) {
+        // what comes after the change itself: a lift before it says nothing about the new bit, which may just have been
+        // touched off on the board
+        let lines: Vec<&str> = getlines(&change).collect();
+        let after = match lines.iter().rposition(|l| m_code(l, &[6])) {
+            Some(k) => lines[k..].join("\n"),
+            None => format!("{}\n{change}", def.header),
+        };
+        for (&num, j) in numbers.iter().zip(jobs) {
             c.set("TOOLNAME", substituted(def, &j.tool));
-            let num = if j.slot > 0 { j.slot } else { n };
             c.set("TOOLNUM", num.to_string());
             c.set("TOOLNUM3", format!("{num:03}"));
             c.set("RPM", j.rpm.to_string());
             c.emit_lines(&mut out, &change);
-            (c.x, c.y, c.z, c.f, c.after_rapid) = (None, None, None, None, true);
-            emit_job(&mut out, &mut c, &lift_first(j, &format!("{}\n{change}", def.header)), num);
+            (c.x, c.y, c.z, c.f, c.after_rapid, c.lift) = (None, None, None, None, true, j.safe_z);
+            emit_job(&mut out, &mut c, &lift_first(j, &after), num);
         }
         c.emit_lines(&mut out, &safe_footer(&def.footer, multicam(def)));
         outs.push(PostOutput { filename: format!("{base}.{}", def.extension), text: number_lines(&out, def) });
@@ -1506,6 +1607,11 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
     d.footer = join("FOOTER");
     d.path_start = join("NEW_SEGMENT");
     d.tool_change = join("TOOLCHANGE");
+    // the newer posts start the spindle in a block of its own
+    if !starts_spindle(&d) {
+        let on = join("SPINDLE_ON");
+        if d.tool_change.is_empty() { d.header += &on } else { d.tool_change += &on }
+    }
     d.feed_change = join("FEED_RATE_CHANGE").trim_end_matches('\n').to_string();
     // multi-line blocks keep their lines; trailing newline dropped
     let move_tpl = |key: &str, def: &str| -> String {
@@ -1521,7 +1627,9 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
     d.first_linear = move_tpl("FIRST_FEED_MOVE", "");
     d.arc_cw = move_tpl("CW_ARC_MOVE", "");
     d.arc_ccw = move_tpl("CCW_ARC_MOVE", "");
-    if d.arc_cw.is_empty() || d.arc_ccw.is_empty() || !d.arcs {
+    // centres we can't write (absolute, a radius) were dropped above: such an arc is no arc
+    let centred = |t: &str| (t.contains("{I}") || t.contains("{i}")) && (t.contains("{J}") || t.contains("{j}"));
+    if !centred(&d.arc_cw) || !centred(&d.arc_ccw) || !d.arcs {
         d.arcs = false;
         d.arc_cw = d.linear.clone();
         d.arc_ccw = d.linear.clone();

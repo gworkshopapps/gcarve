@@ -165,6 +165,12 @@ impl Canvas {
             return;
         }
         self.doc.checkpoint();
+        // a toolpath for the group keeps its vectors (the number may go to another group later)
+        let gone: std::collections::HashSet<i32> = self.sel.iter().filter_map(|id| self.doc.find(*id)).map(|s| s.group).filter(|g| *g != 0).collect();
+        for op in self.doc.ops.iter_mut().filter(|o| gone.contains(&o.group_scope)) {
+            op.shape_ids = self.doc.shapes.iter().filter(|s| s.group == op.group_scope).map(|s| s.id).collect();
+            op.group_scope = 0;
+        }
         for id in self.sel.clone() {
             if let Some(s) = self.doc.find_mut(id) {
                 s.group = 0;
@@ -255,7 +261,22 @@ impl Canvas {
             }
         }
         self.texts_follow(m);
+        self.tabs_follow(m);
         self.mutated();
+    }
+
+    /// Tabs placed by hand on the selected shapes, which were just moved, turned or scaled by `m`, go along.
+    pub(crate) fn tabs_follow(&mut self, m: &Affine) {
+        let doc = &mut self.doc;
+        for op in doc.ops.iter_mut().filter(|o| !o.tab_points.is_empty()) {
+            for p in &mut op.tab_points {
+                let q = m.apply(pt(p[0], p[1]));
+                let on = |p: Pt| doc.shapes.iter().filter(|s| self.sel.contains(&s.id)).any(|s| gcarve_core::geom::nearest(&s.c, p).d < 0.01);
+                if on(q) && !on(pt(p[0], p[1])) {
+                    *p = [q.x, q.y];
+                }
+            }
+        }
     }
 
     pub fn delete_selected(&mut self) {
@@ -278,12 +299,13 @@ impl Canvas {
         }
         self.doc.checkpoint();
         let sel = std::mem::take(&mut self.sel);
+        let bare = self.doc.bare_ops();
         self.doc.shapes.retain(|s| !sel.contains(&s.id));
         // toolpaths follow their shapes: drop the deleted ids, and drop toolpaths left with no shapes
         for op in &mut self.doc.ops {
             op.shape_ids.retain(|id| !sel.contains(id));
         }
-        self.doc.ops.retain(|op| !(op.shape_ids.is_empty() && op.layer_scope < 0 && op.group_scope == 0 && !op.all_vectors));
+        self.doc.drop_emptied_ops(&bare);
         self.mutated();
     }
 
@@ -381,7 +403,9 @@ impl Canvas {
         let keep = self.doc.active_layer;
         self.doc.active_layer = layer;
         let off = 12.0 / self.zoom();
+        let before = self.doc.ops.len();
         self.sel = load_clip(&clip, &mut self.doc, pt(off, -off));
+        self.doc.drop_covered_ops(before);
         self.doc.active_layer = keep;
         self.mutated();
     }
@@ -413,7 +437,9 @@ impl Canvas {
         }
         self.doc.checkpoint();
         let ops_before = self.doc.ops.len();
+        let before = self.doc.ops.len();
         let ids = load_clip(&clip, &mut self.doc, Pt::default());
+        self.doc.drop_covered_ops(before);
         if ids.is_empty() {
             self.doc.undo();
             self.status = i18n::t("Nothing to paste.").into();
@@ -1722,8 +1748,11 @@ impl Canvas {
                 return total;
             }
             last_unplaced = rest.len();
-            let next = self.doc.active_sheet + 1;
-            if next >= self.doc.sheets.len() as i32 {
+            // the next sheet with nothing on it: parts were nested on top of what another sheet held
+            let free = |j: usize| self.doc.sheets[j].back_of.is_none() && !self.doc.shapes.iter().any(|s| s.sheet == j as i32);
+            let n = self.doc.sheets.len();
+            let next = (self.doc.active_sheet as usize + 1..n).find(|&j| free(j)).unwrap_or(n) as i32;
+            if next >= n as i32 {
                 self.doc.sync_sheet();
                 let m = gcarve_core::document::Material { name: String::new(), back_of: None, ..self.doc.material.clone() };
                 self.doc.sheets.push(m);

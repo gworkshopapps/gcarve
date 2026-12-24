@@ -168,9 +168,21 @@ impl Files {
         std::thread::spawn(move || pollster_block_on(task));
     }
 
+    /// tests: a file as the picker hands it over
+    #[cfg(test)]
+    pub(crate) fn test_picked(&self, f: Picked) {
+        self.tx.send(f).unwrap();
+    }
+
     /// Files picked or dropped since the last frame (a drop opens, like the Qt app).
     pub fn poll(&self, ctx: &eframe::egui::Context) -> Vec<Picked> {
-        let mut out: Vec<_> = self.rx.try_iter().collect();
+        let next = || {
+            self.rx.try_iter().map(|mut f| {
+                f.bytes = without_bom(f.bytes);
+                f
+            })
+        };
+        let mut out: Vec<_> = next().collect();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() && self.refuse() {
             return out;
@@ -191,10 +203,7 @@ impl Files {
                 });
             }
         }
-        out.extend(self.rx.try_iter().map(|mut f| {
-            f.bytes = without_bom(f.bytes);
-            f
-        }));
+        out.extend(next());
         out
     }
 
@@ -755,7 +764,7 @@ pub fn picture_error(name: &str, bytes: &[u8], e: &image::ImageError) -> String 
         return format!("{name} is empty (0 bytes): the download or copy did not finish. Get the file again.");
     } else if head.get(4..8) == Some(b"ftyp") {
         match head.get(8..12) {
-            Some(b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" | b"avif" | b"avis") => "a HEIC / AVIF photo (the format phones save)",
+            Some(b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"hevm" | b"hevs" | b"mif1" | b"msf1" | b"avif" | b"avis") => "a HEIC / AVIF photo (the format phones save)",
             _ => "a video",
         }
     } else if head.starts_with(b"GIF8") {
@@ -769,7 +778,9 @@ pub fn picture_error(name: &str, bytes: &[u8], e: &image::ImageError) -> String 
     } else if text.starts_with('<') {
         "a web page, not the picture itself"
     } else {
-        return format!("{name}: {e}");
+        // no picture at all: a drawing or archive picked where a picture was asked for, or a damaged file
+        let what = if e.to_string().contains("could not be determined") { gcarve_core::c2d::looks_like(bytes) } else { e.to_string() };
+        return format!("{name} is not a picture GCarve can read (PNG, JPEG, WebP or TIFF). {what}");
     };
     format!("{name} is {kind}, whatever its name says. Save it as a PNG or JPEG and pick that.")
 }
@@ -1386,6 +1397,6 @@ mod picture_error_tests {
         assert!(say(b"<!DOCTYPE html><html>").contains("web page"));
         assert!(say(b"<?xml version=\"1.0\"?>\n<svg>").contains("SVG"));
         assert!(say(b"").contains("empty"));
-        assert!(say(b"\x01\x02\x03\x04 nothing known").starts_with("a.jpg: "));
+        assert!(say(b"\x01\x02\x03\x04 nothing known").starts_with("a.jpg is not a picture"));
     }
 }

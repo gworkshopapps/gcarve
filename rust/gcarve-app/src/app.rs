@@ -195,6 +195,8 @@ pub struct App {
     counted_toolpath: bool,
     /// Quit was asked for (⌘Q, app menu): on macOS the window's close button only hides the app
     quitting: bool,
+    /// drawings (as they were) Discard was pressed for in this quit
+    quit_discard: Vec<(u64, u64)>,
     quit_frame: u64,
     /// a quit asked for while something was still being saved: when it began (egui time); it goes on once the save lands
     quit_wait: Option<f64>,
@@ -264,7 +266,7 @@ impl App {
         gcarve_ui::cloud::set_reports(crate::store::load("reports-off").as_deref() != Some("1")); // Preferences › Send problem reports
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
-        let mut app = App { mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
+        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
             cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
@@ -451,6 +453,7 @@ impl App {
 // ---- documents in tabs ----
 impl App {
     fn take_doc(&mut self) -> DocState {
+        self.close_windows();
         DocState {
             id: self.doc_id,
             canvas: std::mem::take(&mut self.canvas),
@@ -463,6 +466,18 @@ impl App {
         }
     }
 
+    /// The windows about the open drawing go with it (⌘W with Export or Job Setup up wrote one drawing's board or
+    /// files over another's).
+    fn close_windows(&mut self) {
+        if self.cam.close_for(&mut self.canvas.doc) {
+            self.canvas.touch();
+        }
+        self.export = None;
+        self.send_ask = None;
+        self.share_project = None;
+        self.dialogs.text.open = false;
+    }
+
     fn put_doc(&mut self, mut d: DocState) {
         d.canvas.hit_scale = self.cam.prefs.hit_scale();
         self.doc_id = d.id;
@@ -473,6 +488,7 @@ impl App {
         self.gen = d.gen;
         self.gen_rev = d.gen_rev;
         self.gen_job = None; // the other drawing's answer is not this one's
+        self.gen_step = None;
         self.gen_cov = d.gen_cov;
         // per-document chrome
         self.shell.op_sel = None;
@@ -537,8 +553,11 @@ impl App {
     }
 
     fn drop_current_tab(&mut self) {
+        self.close_windows();
         if self.tabs.len() == 1 {
-            let id = self.doc_id;
+            // a number of its own: the answer to a save still on its way is for the drawing that was here
+            let id = self.next_doc_id;
+            self.next_doc_id += 1;
             self.put_doc(DocState::new(id, new_canvas(&self.cam.prefs))); // the last tab becomes a fresh document
             self.gen_rev = self.canvas.rev.wrapping_sub(1);
             return;
@@ -551,6 +570,11 @@ impl App {
 
     /// The answer to "Save changes?" for the current document: `save` = save first (Save As when it has no path).
     fn resolve(&mut self, p: Pending, ctx: &egui::Context, save: bool) {
+        if let Pending::CloseTab(id) = p {
+            // the question was about this one, whatever opened since
+            let Some(i) = self.tab_index(id) else { return };
+            self.switch_tab(i);
+        }
         if save && !self.save(ctx) {
             self.after_save = Some((self.doc_id, p)); // continues when the Save As lands
             return;
@@ -564,7 +588,8 @@ impl App {
             }
             Pending::Quit => {
                 self.quit_frame = self.frame; // still quitting: the Close below lands next frame
-                self.canvas.dirty = false;
+                // still unsaved, only not asked about again: the quit may yet be cancelled at another drawing
+                self.quit_discard.push((self.doc_id, self.canvas.rev));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); // asks again for the next dirty tab
             }
         }
@@ -717,7 +742,7 @@ impl App {
                 self.message = i18n::tf("{name}: {n} shapes. {note}", &[("name", &name), ("n", &n), ("note", &note)]);
                 if note.starts_with("cut list") {
                     // the new parts and their labels: nested onto this board and as many more sheets as they need
-                    let cut = self.canvas.doc.layers.iter().position(|l| l.name == "Cut list" || l.name == "Part labels");
+                    let cut = self.canvas.doc.layers.iter().position(|l| l.name == i18n::t("Cut list") || l.name == i18n::t("Part labels"));
                     let off_board = self.canvas.doc.material.h + 1.0;
                     self.canvas.sel = self.canvas.doc.shapes.iter().filter(|s| cut.is_some() && gcarve_core::geom::bounds(&s.c).y0 > off_board && s.sheet == self.canvas.doc.active_sheet).map(|s| s.id).collect();
                     let placed = self.canvas.nest_selection_sheets(0.25, 0.5, 90, 0);
@@ -850,6 +875,7 @@ impl App {
 
     fn full_gen(&mut self) {
         let n = self.canvas.doc.ops.len();
+        self.gen_step = None; // its card would stay up: nothing is left to work out
         if self.gen_rev == self.canvas.rev && self.gen_draft.is_none() && self.gen.is_some() && self.gen_cov.len() == n && self.gen_cov.iter().all(|c| *c) {
             return;
         }
@@ -1103,8 +1129,14 @@ impl App {
                     self.account.open = true;
                 }
             }
-            ("undo", _) => self.canvas.undo(),
-            ("redo", _) => self.canvas.redo(),
+            ("undo" | "redo", _) => {
+                let was = self.cam.op.as_ref().and_then(|d| d.index).map(|i| (i, self.canvas.doc.ops.get(i).cloned(), self.canvas.doc.ops.len()));
+                if head == "undo" { self.canvas.undo() } else { self.canvas.redo() }
+                // the open form edits a toolpath by its number: gone or another one now, and OK would write over it
+                if was.is_some_and(|(i, op, n)| n != self.canvas.doc.ops.len() || op.as_ref() != self.canvas.doc.ops.get(i)) {
+                    self.cam.op = None;
+                }
+            }
             ("export", _) => {
                 self.full_gen();
                 self.export_group = None;
@@ -1119,6 +1151,7 @@ impl App {
             // ---- CAM dialogs / simulation ----
             ("aircut", _) => {
                 self.full_gen();
+                self.export_group = None;
                 self.start_export(true);
             }
             ("previewimage", _) => {
@@ -2057,8 +2090,12 @@ impl eframe::App for App {
         let closing = ctx.input(|i| i.viewport().close_requested());
         if self.quitting && !closing && self.confirm.is_none() && self.after_save.is_none() && self.quit_wait.is_none() && self.frame > self.quit_frame + 2 {
             self.quitting = false; // the unsaved-work question was cancelled: the close button hides again
+            self.quit_discard.clear();
         }
         let now = ctx.input(|i| i.time);
+        if closing {
+            self.finish_before_quit(&ctx);
+        }
         // never quit under a save: the quit waits for the upload's answer, then carries on (owner 2026-12-02)
         // ponytail: after QUIT_WAIT s the save is taken for dead and the quit goes on; an unsaved drawing is still asked about below
         let busy = self.cloud.saving() || self.updating();
@@ -2077,7 +2114,7 @@ impl eframe::App for App {
             if hold {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.quit_wait.get_or_insert(now);
-            } else if let Some(i) = (0..self.tabs.len()).find(|&i| if i == self.cur { self.canvas.dirty } else { self.tabs[i].as_ref().is_some_and(|d| d.canvas.dirty) }) {
+            } else if let Some(i) = self.next_unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.switch_tab(i);
                 self.confirm = Some(Pending::Quit);
@@ -2424,8 +2461,8 @@ impl App {
 
     /// Web: tell the page about unsaved work, and keep a recovery copy 3 s after the last change (Qt Main.qml recoverTimer).
     fn recover_tick(&mut self, ctx: &egui::Context) {
-        if self.shot {
-            return;
+        if self.shot || self.recover.is_some() {
+            return; // the last run's copy waits for its answer: nothing is written over it
         }
         let open = !self.canvas.doc.shapes.is_empty() || !self.canvas.doc.ops.is_empty();
         if open != self.last_open {
@@ -2471,8 +2508,7 @@ impl App {
                 Some(0) => answer = Some(true),
                 Some(_) => answer = Some(false),
                 None if ui.input(|i| i.key_pressed(egui::Key::Enter)) => answer = Some(true),
-                None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => answer = Some(false),
-                None => {}
+                None => {} // Esc is no answer: it threw the work away
             }
         });
         let Some(restore) = answer else { return };
@@ -2495,6 +2531,25 @@ impl App {
     }
 
     /// "Save changes to …?" (Qt discardDialog): Save / Discard / Cancel.
+    /// the first tab with unsaved work this quit has not asked about
+    fn next_unsaved(&self) -> Option<usize> {
+        let asked = |id: u64, rev: u64| self.quit_discard.contains(&(id, rev));
+        (0..self.tabs.len()).find(|&i| if i == self.cur { self.canvas.dirty && !asked(self.doc_id, self.canvas.rev) } else { self.tabs[i].as_ref().is_some_and(|d| d.canvas.dirty && !asked(d.id, d.canvas.rev)) })
+    }
+
+    /// What waits for a pause in the typing goes out now: a bit edited, or a setting changed, less than two seconds
+    /// before the quit was lost (the account's older copy came back at the next start). `Cloud::saving` then holds the
+    /// quit until it has arrived.
+    fn finish_before_quit(&mut self, ctx: &egui::Context) {
+        if self.cam.tools.as_mut().is_some_and(|t| t.flush(&mut self.canvas.doc)) {
+            self.canvas.touch();
+        }
+        self.sync_library(ctx);
+        if self.prefs_push_at.take().is_some() {
+            self.cloud.push_prefs(ctx, serde_json::to_value(&self.cam.prefs.synced).unwrap_or_default());
+        }
+    }
+
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(p) = self.confirm else { return };
         let mut answer: Option<Option<bool>> = None; // Some(Some(save)) / Some(None) = cancel
@@ -2514,7 +2569,10 @@ impl App {
                 self.confirm = None;
                 self.resolve(p, ctx, save);
             }
-            Some(None) => self.confirm = None,
+            Some(None) => {
+                self.confirm = None;
+                self.quit_discard.clear(); // nothing was thrown away
+            }
             None => {}
         }
     }
@@ -2811,7 +2869,7 @@ impl App {
 
     /// Every export opens the Export dialog (Qt ExportGuard.qml): file names, folder, air-cut height, safety check.
     fn start_export(&mut self, air_cut: bool) {
-        let raise = if air_cut { gcarve_core::cam::air_cut_raise(&self.canvas.doc.material) } else { 0.0 };
+        let raise = if air_cut { pipeline::air_cut_raise(&self.canvas.doc) } else { 0.0 };
         let Some(r) = self.export_files(raise, None) else { return };
         if let Some(g) = self.gen.as_ref().filter(|g| !g.warnings.is_empty()) {
             self.message = format!("⚠ {}", g.warnings.iter().map(|w| i18n::msg(w)).collect::<Vec<_>>().join(" · "));
@@ -2921,7 +2979,7 @@ impl App {
             if crate::widgets::checkbox(ui, &mut d.sheet, i18n::t("Setup sheet for the operator")).tip(i18n::tf("{name}_setup.html: a printable page per sheet with the bits, depths and zero", &[("name", &self.name)])).changed() {
                 crate::store::save("export-sheet", if d.sheet { "1" } else { "0" });
             }
-            if !d.air && crate::widgets::checkbox(ui, &mut d.ghost, i18n::t("Ghost run of each file too")).tip(i18n::tf("A _GHOST copy of each file: spindle off, bit {material} above the board, to watch the moves first", &[("material", &(units::text(&self.canvas.doc, gcarve_core::cam::air_cut_raise(&self.canvas.doc.material))))])).changed() {
+            if !d.air && crate::widgets::checkbox(ui, &mut d.ghost, i18n::t("Ghost run of each file too")).tip(i18n::tf("A _GHOST copy of each file: spindle off, bit {material} above the board, to watch the moves first", &[("material", &(units::text(&self.canvas.doc, pipeline::air_cut_raise(&self.canvas.doc))))])).changed() {
                 crate::store::save("export-ghost", if d.ghost { "1" } else { "0" });
             }
             ui.horizontal_wrapped(|ui| {
@@ -3007,7 +3065,7 @@ impl App {
 
     fn export_raise(&self, d: &ExportDlg) -> f64 {
         // an unreadable or empty box = the usual air-cut height, never "next to nothing"
-        if d.air { units::get(&self.canvas.doc, &d.raise, true).ok().filter(|v| *v > 0.0).unwrap_or_else(|| gcarve_core::cam::air_cut_raise(&self.canvas.doc.material)) } else { 0.0 }
+        if d.air { units::get(&self.canvas.doc, &d.raise, true).ok().filter(|v| *v > 0.0).unwrap_or_else(|| pipeline::air_cut_raise(&self.canvas.doc)) } else { 0.0 }
     }
 
     /// Writes the files into `dir`; earlier versions move to `history/` (Qt archiveRevision on every export).
@@ -3414,6 +3472,12 @@ pub(crate) fn end_process_on_mac() {
 
 #[cfg(test)]
 impl App {
+    /// the account window, signed in with a made-up account on `plan`
+    pub(crate) fn test_account(&mut self, plan: &str) {
+        self.cloud.user = Some(gcarve_ui::cloud::User { email: "maker@example.com".into(), role: "user".into() });
+        self.cloud.ent.plan = plan.into();
+        self.account.open = true;
+    }
     /// ui_e2e.rs: run a menu command as its menu row does
     pub(crate) fn test_push(&mut self, id: &str) {
         self.shell.push(id.to_string());
@@ -3518,6 +3582,10 @@ impl App {
         self.open_picked(files::Picked { name: name.into(), bytes: bytes.to_vec(), path: None, import: false });
     }
 }
+
+#[cfg(test)]
+#[path = "review_1223_tests.rs"]
+mod review_1223_tests;
 
 #[cfg(test)]
 mod demo_tests {

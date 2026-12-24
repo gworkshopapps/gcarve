@@ -975,6 +975,10 @@ impl Default for Layer {
 }
 
 impl Op {
+    /// names no vectors: not by number, layer or group, nor all of them
+    fn bare(&self) -> bool {
+        self.shape_ids.is_empty() && self.layer_scope < 0 && self.group_scope == 0 && !self.all_vectors
+    }
     /// The clearing bits' library indexes (`clear_tool`, then `clear_more`), the ones that are set.
     pub fn clear_tools(&self) -> impl Iterator<Item = i32> + '_ {
         std::iter::once(self.clear_tool).chain(self.clear_more.iter().copied()).filter(|&t| t >= 0)
@@ -1040,6 +1044,8 @@ struct Snap {
     active_sheet: i32,
     reliefs: Vec<Relief>,
     texts: Vec<TextItem>,
+    /// pictures are not part of undo, except where sheets went or moved: theirs from before (`keep_pictures`)
+    pictures: Option<Vec<Picture>>,
     /// `bytes()` when taken
     size: usize,
 }
@@ -1152,6 +1158,13 @@ impl Document {
         }
     }
 
+    /// Before pictures go or change sheets with an edit: the undo step taken for it gives them back.
+    fn keep_pictures(&mut self) {
+        if let Some(s) = self.undo.last_mut().filter(|_| !self.pictures.is_empty()) {
+            s.pictures.get_or_insert_with(|| self.pictures.clone());
+        }
+    }
+
     /// Removes sheet `i` (one always stays): its shapes go to the sheet before it, toolpaths kept to it follow them,
     /// later sheets shift down, back sides of it become plain sheets, its pictures go
     pub fn remove_sheet(&mut self, i: i32) {
@@ -1159,6 +1172,7 @@ impl Document {
             return;
         }
         self.sync_sheet();
+        self.keep_pictures();
         let to = (i - 1).max(0);
         let shift = |j: &mut i32| {
             if *j == i {
@@ -1192,6 +1206,7 @@ impl Document {
             return;
         }
         self.sync_sheet();
+        self.keep_pictures();
         // where each old sheet number ends up
         let mut order: Vec<usize> = (0..n).collect();
         let moved = order.remove(from);
@@ -1586,7 +1601,38 @@ impl Document {
         self.next_id = n;
     }
     pub fn new_group_id(&self) -> i32 {
-        self.shapes.iter().map(|s| s.group + 1).fold(1, i32::max)
+        // (a toolpath may still name a group whose shapes are gone)
+        self.shapes.iter().map(|s| s.group + 1).chain(self.ops.iter().map(|o| o.group_scope + 1)).fold(1, i32::max)
+    }
+    /// Which toolpaths name no vectors at all (a 3D model's, imported G-code): an edit that takes shapes away leaves
+    /// those alone, see `drop_emptied_ops`.
+    pub fn bare_ops(&self) -> Vec<bool> {
+        self.ops.iter().map(Op::bare).collect()
+    }
+    /// Toolpaths the last edit left without any vector go; `bare` = `bare_ops()` from before it.
+    pub fn drop_emptied_ops(&mut self, bare: &[bool]) {
+        let mut was = bare.iter();
+        self.ops.retain(|op| was.next().copied().unwrap_or(false) || !op.bare());
+    }
+    /// Pasted or duplicated toolpaths (from number `from` on) that an older one covers already go: "everything on this
+    /// layer" takes the new shapes in by itself, and they would be cut twice.
+    pub fn drop_covered_ops(&mut self, from: usize) {
+        let covered: Vec<bool> = (from..self.ops.len())
+            .map(|k| {
+                let op = &self.ops[k];
+                self.ops[..from].iter().any(|o| {
+                    (o.layer_scope >= 0 || o.group_scope != 0 || o.all_vectors) && o.kind == op.kind && o.name == op.name && o.tool == op.tool && {
+                        let ids = self.op_shape_ids(o);
+                        op.shape_ids.iter().all(|id| ids.contains(id))
+                    }
+                })
+            })
+            .collect();
+        let mut k = 0;
+        self.ops.retain(|_| {
+            k += 1;
+            k <= from || !covered[k - 1 - from]
+        });
     }
     pub fn clear_history(&mut self) {
         self.undo.clear();
@@ -1667,6 +1713,7 @@ impl Document {
             active_sheet: self.active_sheet,
             reliefs: self.reliefs.clone(),
             texts: self.texts.clone(),
+            pictures: None,
             size: 0,
         };
         s.size = s.bytes();
@@ -1698,14 +1745,18 @@ impl Document {
         }
     }
     pub fn undo(&mut self) -> bool {
-        let Some(s) = self.undo.pop() else { return false };
-        self.redo.push(self.snap());
+        let Some(mut s) = self.undo.pop() else { return false };
+        let mut now = self.snap();
+        now.pictures = s.pictures.take().map(|p| std::mem::replace(&mut self.pictures, p));
+        self.redo.push(now);
         self.restore(s);
         true
     }
     pub fn redo(&mut self) -> bool {
-        let Some(s) = self.redo.pop() else { return false };
-        self.undo.push(self.snap());
+        let Some(mut s) = self.redo.pop() else { return false };
+        let mut now = self.snap();
+        now.pictures = s.pictures.take().map(|p| std::mem::replace(&mut self.pictures, p));
+        self.undo.push(now);
         self.restore(s);
         true
     }

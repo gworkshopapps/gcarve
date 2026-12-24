@@ -26,10 +26,9 @@ Caches (mine, safe to delete): `rust/target/docker/`, Docker volume `gcarve-rust
   or `GCARVE_CODESIGN_IDENTITY="GCarve Dev"`; release: `GCARVE_RELEASE=1` signs with the Developer ID, then `macos/notarize.sh`; `.dmg` via hdiutil (with an /Applications link).
   Install window picture = `macos/dmg/background.tiff`, from the hub's kit (`gworkshop/apps-standard/dmg/backgrounds/gcarve.tiff`, new arrow
   2026-12-22, first used in 0.1.80). Open the finished DMG once and look at it before it goes out.
-- **Windows signing** (from the first release after 0.1.80; rules: `gworkshop/apps-standard/STANDARD.md` §8): test on the PC with
+- **Windows signing** (since 0.1.81; rules: `gworkshop/apps-standard/STANDARD.md` §8): test on the PC with
   the signed files, `Get-AuthenticodeSignature` must say Valid for the setup and all three programs; no unsigned release.
   NSIS's own `uninstall.exe` is not signed. Not tried: signed programs on a real Windows 7 / 8 or 32-bit PC (none here).
-  With the first signed release: change "not code-signed yet" in the public README (`release-repo/README.md`) and tell the hub the version.
 - **Windows**: icon (`app/branding/appicon.ico`) + VERSIONINFO from `windows/gcarve.rc.in` (windres object
   passed as a link arg, no build.rs change); GUI subsystem via `-Wl,--subsystem,windows`. Zip = gcarve.exe,
   README.txt, run-tests.cmd, samples\ (libgcc linked statically). The x64 zip also has software\ = Mesa's software OpenGL,
@@ -60,6 +59,10 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.81 (2026-12-23): as 0.1.80, first signed Windows files: Valid on the Windows 11 laptop for the setup, the installed program, win7-x64
+  and win7-x86 (the x64 zip not checked by itself), which start there; 0.1.80 updated itself to the signed 0.1.81 on Windows and the Mac.
+  The first Windows try fell back to the download page while GitHub downloads were stalling here. A project with sheets on G55 and G56
+  exported through `grbl-m6-in`: the same G-code from every package tried, each file its own offset.
 - 0.1.80 (2026-12-23): as 0.1.79 (Windows 11 laptop, Mac arm64 + Rosetta, Linux desktop, containers; 0.1.79 updating itself on Windows
   and the Mac), plus Chinese / Japanese / Korean on Windows, and `gcarve export` of a 3D job: the same G-code from every package tried.
   apt in debian:bookworm-slim hung on the arm64 package list twice; ubuntu:24.04 worked for that .deb.

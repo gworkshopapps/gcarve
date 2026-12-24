@@ -414,10 +414,8 @@ pub fn plan(centre: &[Vec<Pt>], material: &[Vec<Pt>], p: &Params) -> Result<Plan
     if let Some((_, done)) = open.take() {
         plan.comps.push(done);
     }
-    for c in &mut plan.comps {
-        c.runs.retain(|r| r.pts.len() > 1);
-    }
-    plan.comps.retain(|c| !c.runs.is_empty());
+    // a run of one point is a plunge that cleared all there was (a hole hardly wider than the bit, a last crumb): it is
+    // cut like the others, and the first run is always where the entry is
     Ok(plan)
 }
 

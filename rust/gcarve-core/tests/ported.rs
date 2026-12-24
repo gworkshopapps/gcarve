@@ -316,7 +316,7 @@ fn expressions() {
     assert!(ok("4ft", 1.0, 48.0));
     assert!(ok("1200mm", 1.0, 1200.0 / 25.4));
     assert!(ok("3' + 6\"", 1.0, 42.0));
-    assert!(ev("3' 6\"", 1.0).is_err()); // no implicit addition
+    assert!(ev("3' 6\"", 1.0) == Ok(42.0)); // no implicit addition
     assert!(ok("48", 12.0, 48.0 * 12.0)); // bare numbers in feet
     assert!(ok("48in", 12.0, 48.0)); // suffix wins
     assert!(ok("2 x 4", 1.0, 8.0));

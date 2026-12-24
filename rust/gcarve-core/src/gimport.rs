@@ -301,6 +301,24 @@ fn normalize_dialect(code: &str) -> String {
     out
 }
 
+/// The numbers behind `letter` in a line of code, however tightly it is written ("N50M6T2", "T1 M06").
+fn code_numbers(code: &str, letter: u8) -> impl Iterator<Item = i32> + '_ {
+    let b = code.as_bytes();
+    (0..b.len()).filter(move |&i| b[i] == letter && (i == 0 || !b[i - 1].is_ascii_alphabetic())).filter_map(move |i| {
+        let n: String = code.get(i + 1..)?.trim_start_matches(' ').chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        n.parse().ok()
+    })
+}
+fn code_number(code: &str, letter: u8) -> Option<i32> {
+    code_numbers(code, letter).next()
+}
+fn has_code(code: &str, letter: u8, n: i32) -> bool {
+    code_numbers(code, letter).any(|v| v == n)
+}
+fn has_letter(code: &str, letter: u8) -> bool {
+    code.as_bytes().windows(2).any(|w| w[0] == letter && (w[1] == b' ' || w[1] == b'-' || w[1] == b'+' || w[1] == b'.' || w[1].is_ascii_digit()))
+}
+
 /// Reads a whole program. `stem` names sections without a toolpath name; `m` = the document's board (the file's
 /// coordinates are relative to its origin corner and Z zero, the document's are not).
 pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
@@ -313,6 +331,9 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
     let mut b = Builder::default();
     let mut sections: Vec<Builder> = Vec::new();
     let mut lift_z: f64 = 0.0;
+    let any_m6 = text.lines().any(|l| has_code(&split_comments(l).0.to_uppercase(), b'M', 6));
+    let mut next_t: Option<i32> = None;
+    let mut z_known = false; // the file has named a height in work coordinates
     for (ln, raw) in text.lines().enumerate() {
         let line_no = ln as i32 + 1;
         let (code, comments) = split_comments(raw);
@@ -353,14 +374,16 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
             }
         }
         // tool change: M6, or a new T number
-        let words: Vec<&str> = codeu.split_whitespace().collect();
-        let t_here = words.iter().find_map(|w| w.strip_prefix('T').and_then(|r| r.parse::<i32>().ok()));
-        let m6 = codeu.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "M6" || w == "M06");
-        if (m6 || t_here.is_some_and(|t| t != tnum)) && b.started {
+        let t_here = code_number(&codeu, b'T');
+        next_t = t_here.or(next_t);
+        let m6 = has_code(&codeu, b'M', 6);
+        // in a file with M6 a T on its own only gets the next bit ready
+        let change = m6 || (!any_m6 && t_here.is_some_and(|t| t != tnum));
+        if change && b.started {
             sections.push(std::mem::take(&mut b));
         }
-        if let Some(t) = t_here {
-            tnum = t;
+        if change || !any_m6 {
+            tnum = next_t.unwrap_or(tnum);
         }
         // G28 (Fusion's "G28 G91 Z0") = go home: treat like a lift to the top
         if codeu.contains("G28") {
@@ -382,6 +405,7 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
             continue;
         }
         let plain_feed = st.feed != before_feed;
+        z_known |= mv.iter().any(|g| !g.machine_coords) && has_letter(&code, b'Z');
         for g in mv {
             if g.machine_coords {
                 // G53 Z0 and the like: lift to the highest Z the program uses (decided per section at the end)
@@ -408,6 +432,11 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
                 pending_name.clear();
             }
             let (x, y, z) = (g.to.x - dx, g.to.y - dy, g.to.z - dz);
+            if !z_known && g.kind == MoveType::Rapid {
+                // "G0 X Y" before any Z: at whatever height the bit is; written as the lift, never as Z 0 (the table?)
+                b.out.push_str(&format!("G0 X{} Y{} ZLIFT\n", fmt(x), fmt(y)));
+                continue;
+            }
             b.sec.min_z = b.sec.min_z.min(g.to.z);
             b.sec.max_z = b.sec.max_z.max(g.to.z);
             lift_z = lift_z.max(z);
@@ -469,7 +498,7 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
     }
     let lift = lift_z.max(0.2);
     for (k, mut b) in sections.into_iter().enumerate() {
-        b.sec.gcode = b.out.replace("LIFT\n", &format!("G0 Z{}\n", fmt(lift)));
+        b.sec.gcode = b.out.replace("ZLIFT\n", &format!("Z{}\n", fmt(lift))).replace("LIFT\n", &format!("G0 Z{}\n", fmt(lift)));
         if b.sec.name.is_empty() {
             b.sec.name = if b.sec.tnum > 0 { format!("{stem} T{}", b.sec.tnum) } else if k == 0 { stem.to_string() } else { format!("{stem} {}", k + 1) };
         }
@@ -648,7 +677,7 @@ pub fn apply_import(doc: &mut Document, text: &str, stem: &str, bits: &[Option<u
                 doc.tools.len() - 1
             }
         };
-        doc.ops.push(Op { kind: OpType::Imported, name: s.name.clone(), tool: tool as i32, gcode: s.gcode.clone(), ..Default::default() });
+        doc.ops.push(Op { kind: OpType::Imported, name: s.name.clone(), tool: tool as i32, gcode: s.gcode.clone(), sheet_scope: doc.active_sheet, ..Default::default() });
         paths += 1;
         if vectors {
             let layer = doc.layer_named(&format!("G-code {}", s.name));

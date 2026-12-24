@@ -256,7 +256,7 @@ pub fn ok_cancel_text(ui: &mut Ui, ok_text: &str) -> (bool, bool) {
     let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter) && !i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
     let multiline = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| r.rect.height() > 40.0);
     let popup = egui::Popup::is_any_open(ui.ctx()) || multiline;
-    (hit == Some(0) || (enter && !popup && bad_field(ui).is_none()), hit == Some(1) || (esc && !popup))
+    (hit == Some(0) || (enter && hit.is_none() && !popup && bad_field(ui).is_none()), hit == Some(1) || (esc && !popup))
 }
 /// single Close button (Esc)
 pub fn close_button(ui: &mut Ui) -> bool {

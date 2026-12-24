@@ -187,6 +187,7 @@ fn generators_match_cpp() {
         // 2026-12-17 / 12-20: sharp corners are cut to their full depth, and a V-bit clears a flat floor in fine passes
         // (C++ left ridges 40 % of the depth high). So the moves differ: nothing may be cut shallower than C++ did, and
         // nothing below the flat depth; cam_test checks the floor and the walls against the ideal shape.
+        let cored = matches!(name, "bore_hole" | "bore_two_odd_pitch");
         let finer = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
         let no_shallower = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
             if strs(warn) != res.warnings {
@@ -232,6 +233,17 @@ fn generators_match_cpp() {
                 res
             };
             (cut(raw), cut(r.clone()))
+        } else if cored {
+            // 2026-12-23: a hole wider than two bits is cleared from the middle first (C++ left a post in it); the last
+            // lap down the wall is the C++ one
+            let cpp_len: Vec<usize> = paths(&c["paths"]).iter().map(|p| p.moves.len()).collect();
+            let last = |mut res: cam::CamResult| {
+                for (p, n) in res.paths.iter_mut().zip(&cpp_len) {
+                    p.moves.drain(..p.moves.len() - n);
+                }
+                res
+            };
+            (last(raw), last(r.clone()))
         } else {
             (raw, r.clone())
         };
@@ -266,7 +278,7 @@ fn generators_match_cpp() {
             if strs(&c["safety"]) != cam::safety_issues(&ops, &tools, &gen, &m) {
                 return Err("safety lines differ".to_string());
             }
-            if !holes_first && !passes_in_order && !full_depth_run && !finer && !trimmed && !pruned && strs(&c["taps"]) != taps {
+            if !holes_first && !passes_in_order && !full_depth_run && !cored && !finer && !trimmed && !pruned && strs(&c["taps"]) != taps {
                 return Err("WinCNC output differs".to_string());
             }
             Ok((d_raw, d))

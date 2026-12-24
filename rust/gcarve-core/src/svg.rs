@@ -210,7 +210,7 @@ fn num_attr(a: &Attrs, k: &str, def: f64) -> f64 {
     }
 }
 
-/// "12mm" -> px (1/96 in). Unitless, em and % are treated as px.
+/// "12mm" -> px (1/96 in). Unitless and em are treated as px; a percentage is of the page it is shown on: no size.
 fn length_px(v: &str) -> Option<f64> {
     if v.is_empty() {
         return None;
@@ -225,6 +225,7 @@ fn length_px(v: &str) -> Option<f64> {
         "mm" => 96.0 / 25.4,
         "pt" => 96.0 / 72.0,
         "pc" => 16.0,
+        u if u.trim_start().starts_with('%') => return None,
         _ => 1.0,
     };
     Some(n * k)

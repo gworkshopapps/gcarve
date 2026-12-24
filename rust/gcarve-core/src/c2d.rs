@@ -69,7 +69,7 @@ fn not_c2d(found: &str) -> String {
 }
 
 /// What a file is instead of the project it was opened as (shared with the .crv reader)
-pub(crate) fn looks_like(bytes: &[u8]) -> String {
+pub fn looks_like(bytes: &[u8]) -> String {
     match bytes {
         [] => "The file is empty.".into(),
         [b'P', b'K', ..] => "It is a zip archive.".into(),
@@ -185,7 +185,8 @@ impl Out {
                 }
             }
             OpType::Drill => op.peck = num(&tp["peck_distance"]) * MM,
-            OpType::VCarve => op.flat_depth = 0.0,
+            // its maximum depth: a wide stroke went down to the full board without it
+            OpType::VCarve => op.flat_depth = if depth > 0.0 && depth < self.doc.sheets[0].t - 1e-6 { depth } else { 0.0 },
             _ => {}
         }
         if kind == OpType::Profile && !tabs.is_empty() && tp["ignore_tabs"] != Value::Bool(true) {
@@ -637,6 +638,7 @@ mod tests {
         assert_eq!(doc.ops.len(), 3, "{note}");
         assert!(note.contains("1 switched off"), "{note}");
         let (holes, words, cut) = (&doc.ops[0], &doc.ops[1], &doc.ops[2]);
+        assert!((words.flat_depth - 0.25).abs() < 1e-9, "a V-carve keeps its deepest cut: {}", words.flat_depth);
         assert_eq!((holes.kind, holes.side, holes.shape_ids.clone()), (OpType::Profile, Side::Inside, vec![doc.shapes[1].id]));
         assert!((holes.depth - 0.75).abs() < 1e-9 && (doc.tools[holes.tool as usize].feed_xy - 50.0).abs() < 1e-9);
         assert_eq!((words.kind, words.shape_ids.clone()), (OpType::VCarve, vec![-1]), "text placeholder");

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 /// The three queries (column order matters: the web side returns the same arrays)
 const Q_MATERIALS: &str = "select id, name from material";
-const Q_GEOMETRY: &str = "select g.id, g.name_format, g.units, g.diameter, g.included_angle, t.name, g.num_flutes from tool_geometry g left join tool_tree_entry t on t.tool_geometry_id = g.id";
+const Q_GEOMETRY: &str = "select g.id, g.name_format, g.units, g.diameter, g.included_angle, t.name, g.num_flutes, g.tool_type from tool_geometry g left join tool_tree_entry t on t.tool_geometry_id = g.id";
 const Q_CUTTING: &str = "select e.tool_geometry_id, e.material_id, d.rate_units, d.feed_rate, d.plunge_rate, d.spindle_speed, d.stepdown, d.length_units from tool_entity e join tool_cutting_data d on d.id = e.tool_cutting_data_id";
 
 /// One cell as read: ids are TEXT (uuids) in current files, INTEGER in older ones; numbers may be TEXT
@@ -62,17 +62,18 @@ pub fn tools_from(rows: &Rows) -> (Vec<Tool>, usize) {
     let (mut tools, mut presets) = (Vec::new(), 0);
     for g in &rows.geometry {
         let (gid, fmt, units, dia, angle, tree, flutes) = (at(g, 0).id(), at(g, 1).text(), at(g, 2).num(), at(g, 3).num(), at(g, 4).num(), at(g, 5).text(), at(g, 6).num());
+        let ball = matches!(at(g, 7), Cell::Num(v) if v == 0.0); // Vectric's tool type 0
         let k = if units == 1.0 { 1.0 } else { 1.0 / 25.4 }; // 1 = inches, else mm
         let dia = dia * k;
         let mut name = if tree.is_empty() { fmt.clone() } else { tree };
         if name.contains('{') {
             // "{Diameter|F} Down {Tool Type} ({Diameter})" -> readable name
-            let kind = if angle > 0.0 { i18n::t("V-Bit") } else { i18n::t("End Mill") };
+            let kind = if ball { i18n::t("Ball Nose") } else if angle > 0.0 { i18n::t("V-Bit") } else { i18n::t("End Mill") };
             let d = format!("{}", (dia * 1e4).round() / 1e4); // Qt QString::number(dia, 'g', 4)
             name = format!("{d} {} ({d} inch)", if fmt.to_lowercase().contains("down") { format!("Down {kind}") } else { kind.to_string() });
         }
-        let mut t = Tool { name, kind: if angle > 0.0 { ToolType::VBit } else { ToolType::EndMill }, diameter: if dia > 0.0 { dia } else { 0.25 }, ..Default::default() };
-        if angle > 0.0 {
+        let mut t = Tool { name, kind: if ball { ToolType::BallNose } else if angle > 0.0 { ToolType::VBit } else { ToolType::EndMill }, diameter: if dia > 0.0 { dia } else { 0.25 }, ..Default::default() };
+        if angle > 0.0 && !ball {
             t.angle = angle;
         }
         if flutes >= 1.0 {
@@ -212,6 +213,8 @@ mod tests {
         let q = tools.iter().find(|t| t.name == "1/4 Down End Mill (0.25 inch)").expect("1/4 down end mill");
         assert!((q.diameter - 0.25).abs() < 1e-9 && (q.feed_xy - 432.0).abs() < 1e-6 && (q.feed_z - 216.0).abs() < 1e-6 && q.rpm == 18000);
         assert!(tools.iter().any(|t| t.kind == gcarve_core::document::ToolType::VBit && t.angle > 0.0));
+        let ball = tools.iter().find(|t| t.name.contains("Straight Ball Nose")).expect("ball nose");
+        assert_eq!(ball.kind, gcarve_core::document::ToolType::BallNose);
         assert!(tools.iter().any(|t| t.presets.iter().any(|p| p.material == "Plywood")));
         assert!(super::import(b"not a database").is_err());
     }

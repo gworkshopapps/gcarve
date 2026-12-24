@@ -527,13 +527,13 @@ fn a_v_bit_alone_leaves_a_flat_floor() {
 fn bore_and_flute() {
     let (m, em) = (mat(), default_tools()[0].clone());
     let bo = Op { kind: OpType::Bore, depth: 0.4, stepdown: 0.1, ..Default::default() };
-    let rb = generate_bore(&bo, &em, &[circ(2.0, 2.0, 0.5)], &m);
+    let rb = generate_bore(&bo, &em, &[circ(2.0, 2.0, 0.25)], &m); // no wider than two bits: one helix
     assert!(rb.paths.len() == 1 && rb.warnings.is_empty());
     let (mut zmin, mut zprev, mut monotone, mut lin) = (0.0_f64, 0.0, true, 0);
     for mv in linear(&rb.paths[0]) {
         let (x, y, z) = xyz(mv);
         lin += 1;
-        assert!(near(dist(pt(x, y), pt(2.0, 2.0)), 0.375)); // on the helix radius
+        assert!(near(dist(pt(x, y), pt(2.0, 2.0)), 0.125)); // on the helix radius
         if z > zprev + 1e-9 {
             monotone = false;
         }

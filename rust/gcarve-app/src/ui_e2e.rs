@@ -370,6 +370,63 @@ fn typing_in_the_properties_panel_can_be_undone() {
     assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// By keyboard (app standard §14): Esc puts away whatever a command opened and changes nothing in the drawing; Tab, Tab,
+/// Enter and Enter alone never stop the app. `cargo test --release -p gcarve-app ui_e2e -- --ignored`.
+#[test]
+#[ignore]
+fn every_window_answers_the_keyboard() {
+    let only = std::env::var("GCARVE_E2E_ONLY").ok();
+    let mut bad = Vec::new();
+    let mut windows = 0;
+    for id in menu_ids() {
+        if matches!(id.as_str(), "quit" | "closetab") || only.as_deref().is_some_and(|o| !o.split(',').any(|o| id == o)) {
+            continue;
+        }
+        for keys in [&[egui::Key::Escape][..], &[egui::Key::Enter], &[egui::Key::Tab, egui::Key::Tab, egui::Key::Enter]] {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut h = harness(true);
+                let leaves = |h: &H| nodes(h).into_iter().filter(|n| n.role == accesskit::Role::Button && ["Cancel", "Close"].contains(&n.label.as_str())).count();
+                let none = leaves(&h);
+                h.state_mut().test_push(&id);
+                h.run_steps(6);
+                if leaves(&h) == none {
+                    return None; // no window of the kind that is answered
+                }
+                let modal = h.ctx.memory(|m| m.top_modal_layer().is_some()); // (else a panel or a window one works beside)
+                let was = gcarve_core::project::save_project(&h.state_mut().test_doc());
+                for k in keys {
+                    h.key_press(*k);
+                    h.run_steps(3);
+                }
+                h.run_steps(4);
+                let now = gcarve_core::project::save_project(&h.state_mut().test_doc());
+                gcarve_core::project::load_project(&now).unwrap();
+                Some((!modal || leaves(&h) == none, was == now))
+            }));
+            let esc = keys[0] == egui::Key::Escape;
+            match r {
+                Ok(None) => break,
+                Ok(Some((closed, same))) => {
+                    windows += usize::from(esc);
+                    if esc && !closed {
+                        bad.push(format!("{id}: Esc does not close it"));
+                    }
+                    if esc && !same {
+                        bad.push(format!("{id}: Esc changed the drawing"));
+                    }
+                }
+                Err(e) => {
+                    let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    bad.push(format!("{id}, {keys:?}: the app stopped: {msg}"));
+                }
+            }
+        }
+    }
+    eprintln!("{windows} windows");
+    assert!(windows > 20 || only.is_some(), "only {windows} windows found");
+    assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// Every button in whatever each menu command opens is pressed, one per fresh app, and the app must keep going (and
 /// still save a project that loads). Slow in a debug build: `cargo test --release -p gcarve-app ui_e2e -- --ignored`.
 #[test]
@@ -1328,6 +1385,21 @@ fn the_mode_bar_has_the_account_button_and_the_update_button_when_one_is_out() {
     let there = id(&h, "Update GCarve").is_some();
     gcarve_ui::help::pretend_newest("0.0.0", "");
     assert!(there, "a newer release shows the update button");
+}
+
+/// App standard §4: Donate is never shown to paying people. Deleting the account is offered on the website only
+/// (owner 2026-12-23: "not in the software")
+#[test]
+fn the_account_window_offers_donate_to_free_accounts_only_and_no_deleting() {
+    for (plan, donate) in [("free", true), ("pro", false)] {
+        let mut h = harness(false);
+        h.state_mut().test_account(plan);
+        h.run_steps(4);
+        let has = |label: &str| nodes(&h).iter().any(|n| n.label.contains(label));
+        assert!(has("Sign out"), "signed in");
+        assert_eq!(has("♥ Donate"), donate, "{plan}");
+        assert!(!has("Delete my account"));
+    }
 }
 
 /// Edit › Change Keyboard Shortcuts…: a tool gets a new key (the old one stops working), a key in use is refused until

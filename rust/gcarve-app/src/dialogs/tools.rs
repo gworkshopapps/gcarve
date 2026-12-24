@@ -40,13 +40,40 @@ pub struct ToolsDialog {
     /// when the form first differed from the project: an edit goes in once typing pauses (inbox #236, typing 12000
     /// RPM reworked a 3D toolpath five times)
     typed_since: Option<(f64, String)>,
+    /// the project's bits as the library file last heard of them (`toollib::save_changes`)
+    base: Vec<Tool>,
+    /// bits deleted, by the number they had: an open toolpath form follows (`Dialogs::ui`)
+    pub removed: Vec<i32>,
 }
 
 impl ToolsDialog {
     pub fn new(doc: &Document, cur: usize) -> Self {
-        let mut d = ToolsDialog { cur: 0, name: String::new(), group: String::new(), kind: ToolType::EndMill, flutes: "2".into(), rpm: String::new(), slot: String::new(), f: Fields::new(doc), p_material: doc.material.kind.clone(), p_rpm: String::new(), browser: Default::default(), share_one: Default::default(), share_all: Default::default(), query: String::new(), loaded_key: String::new(), editing: false, dirty_since: None, typed_since: None };
+        let mut d = ToolsDialog { cur: 0, name: String::new(), group: String::new(), kind: ToolType::EndMill, flutes: "2".into(), rpm: String::new(), slot: String::new(), f: Fields::new(doc), p_material: doc.material.kind.clone(), p_rpm: String::new(), browser: Default::default(), share_one: Default::default(), share_all: Default::default(), query: String::new(), loaded_key: String::new(), editing: false, dirty_since: None, typed_since: None, base: doc.tools.clone(), removed: Vec::new() };
         d.load(doc, cur);
         d
+    }
+
+    /// The project's bits changed: the same change in the library file.
+    fn save_library(&mut self, doc: &Document) {
+        self.dirty_since = None;
+        toollib::save_changes(&self.base, &doc.tools);
+        self.base = doc.tools.clone();
+    }
+
+    /// The drawing or the app goes away with this window: an edit still waiting for the typing to pause goes into the
+    /// project and the library file now. Whether the project changed.
+    pub fn flush(&mut self, doc: &mut Document) -> bool {
+        let typed = self.edit_key() != self.loaded_key && self.apply_edit(doc);
+        self.loaded_key = self.edit_key();
+        if typed || self.dirty_since.is_some() {
+            self.save_library(doc);
+        }
+        typed
+    }
+    /// tests: type a flute count
+    #[cfg(test)]
+    pub(crate) fn test_flutes(&mut self, n: &str) {
+        self.flutes = n.into();
     }
 
     fn load(&mut self, doc: &Document, i: usize) {
@@ -519,6 +546,7 @@ impl ToolsDialog {
                 doc.checkpoint();
                 let i = self.cur;
                 doc.tools.remove(i);
+                self.removed.push(i as i32);
                 for op in &mut doc.ops {
                     // the Qt app: toolpaths on the deleted bit fall back to the first; later ones shift down
                     if op.tool as usize == i {
@@ -600,13 +628,11 @@ impl ToolsDialog {
         }
         // a field the person changed goes into the project when typing pauses (above); the library file a little later
         if saved {
-            self.dirty_since = None;
-            toollib::save(&host.canvas.doc.tools);
+            self.save_library(&host.canvas.doc);
             host.canvas.touch();
         } else if let Some(t0) = self.dirty_since {
             if now - t0 > 0.7 || !open {
-                self.dirty_since = None;
-                toollib::save(&host.canvas.doc.tools);
+                self.save_library(&host.canvas.doc);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(750));
             }
@@ -673,10 +699,12 @@ fn merge_into(host: &mut Host, tools: Vec<Tool>) -> (usize, usize) {
     let doc = &mut host.canvas.doc;
     doc.checkpoint();
     let n = doc.tools.len();
+    let mut lib = toollib::load();
+    toollib::merge(&mut lib, tools.clone());
     let r = toollib::merge(&mut doc.tools, tools);
     let slots = toollib::machine_slots(doc);
     toollib::assign_slots(&mut doc.tools, n, slots);
-    toollib::save(&doc.tools);
+    toollib::save(&lib);
     host.canvas.touch();
     r
 }

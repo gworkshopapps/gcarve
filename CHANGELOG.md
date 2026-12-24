@@ -2,6 +2,46 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.82 (2026-12-24)
+
+**Please update: this release fixes faults that could cut in the wrong place.** Another full review of GCarve, every fault proven with a test before it was fixed. If you have files from an older version for a job like the ones below, export them again before you cut.
+
+Cutting
+- Two pockets with a thin wall between them: the bit could go from one to the other straight through the wall.
+- Ghost runs and air cuts go above the thickest sheet. With sheets of different thickness, the bit could go down into the thicker one.
+- G-code styles with a tool changer write one file per sheet, per tile and for an inlay's plug. They were one program that went straight on to a board that wasn't there yet.
+- Tool changer: every bit has one number of its own. A bit without a slot could get another bit's number.
+- After a bit change, the file lifts before it goes sideways.
+- Uploaded Vectric posts (.pp): the spindle starts in styles that keep M3 in a block of its own (Shapeoko, X-Carve, OpenBuilds and others), cuts run at the cutting feed instead of the plunge feed, and arcs without a center are written as lines. **If you uploaded a .pp file, upload it again.** GCarve warns when a style never starts the spindle.
+- Lead-ins never swing into the part or the part beside it. Tabs that reach over the start of a cut are whole, and none sits on a lead-in.
+- Onion skin: holes are freed before the outline round them, and no copy of an array comes loose before the last one is cut.
+- Pockets with a stepover over 50 % and bored holes wider than two bits leave nothing standing in the middle.
+- Adaptive clearing keeps islands inside islands and cuts holes hardly wider than the bit.
+- Moldings round a closed frame: the first corner is right too.
+- Tiling keeps the cuts along the board's two ends.
+- Speeds follow each sheet's own material. 3D toolpaths and imported G-code keep to the sheet they are set to.
+- Imported G-code: "T1M6" without a space is a bit change, and a bit called up early is the next one. Merged files no longer cross the wood between two pieces of a cut.
+
+Your work
+- Editing a bit in a project from somebody else no longer replaces your whole bit library.
+- Deleting a vector or a layer keeps 3D toolpaths and imported G-code.
+- Export, Job Setup and other windows close with their drawing. They could write one drawing's settings or files over another's.
+- A copied toolpath cuts the copy, and only the copy. Tabs placed by hand move with their shape.
+- Nesting onto more sheets never puts parts on top of what is already there.
+- Undo brings back the pictures of a removed sheet.
+- Discard while quitting, then Cancel: nothing is lost.
+- Quitting right after changing a bit or a setting keeps the change.
+- Enter on a Cancel button cancels. Esc on "Restore unsaved work?" no longer throws that work away.
+- Sizes typed as fractions follow their unit: 1/2mm and 1/2' were read wrong. 4 1/2" and 4'6" work now.
+
+Opening files
+- PDF and Illustrator pages stored in several pieces come in whole and at the right size. SVG files sized "100%" come in at their real size.
+- DXF and DWG: mirrored parts are in the right place, and the paper layout (border, title block) is left out.
+- VCarve projects: the start depth of profiles, pockets and drills counts. Carbide Create projects: a V-carve keeps its maximum depth.
+- Ball nose bits from Vectric and Fusion libraries come in as ball nose bits.
+
+Not run on a real machine: the files were checked in the simulator and by reading them back.
+
 ## 0.1.81 (2026-12-23)
 
 **Several sheets with different work offsets: please update.** If one project has sheets set to different work offsets (Board / Job Setup › Work offset, G54 to G59), every exported file got the first sheet's offset. A sheet meant for the second station would have cut at the first one. Now every file uses its own sheet's offset. Projects with one sheet, or the same offset on all sheets, were right.

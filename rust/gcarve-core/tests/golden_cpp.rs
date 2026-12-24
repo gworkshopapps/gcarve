@@ -1,6 +1,8 @@
 //! Cross-check against the C++ engine: rust/testdata/posts/* were written by rust/testdata/posts/gen/gen_golden.cpp
 //! (rebuild with gen/build.sh). Posts must match byte for byte; arcfit and the G-code reader to 1e-9. Hand edits since the C++ retirement:
-//! syntec-mm, richauto-mm, nextwave-in, shopbot-in / -mm footers lift to {ZH} (was a fixed Z30 / Z50 / Z1 / JZ 1.0 / 25), 2026-11-04.
+//! syntec-mm, richauto-mm, nextwave-in, shopbot-in / -mm footers lift to {ZH} (was a fixed Z30 / Z50 / Z1 / JZ 1.0 / 25), 2026-11-04;
+//! shopbot-*_0 and pp-test-router_0 lift with a Z-only move instead of by way of X0 Y0, pp-mach3-like stops the spindle before its
+//! numbered M30 instead of after it, 2026-12-23.
 
 use gcarve_core::arcfit::{fit_arcs, DEFAULT_MAX_SWEEP, DEFAULT_TOL};
 use gcarve_core::gcode::{motion_points, parse_program};

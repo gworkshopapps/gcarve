@@ -108,6 +108,27 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    /// Another drawing comes up: every window about the one that goes closes (what it shows would be written into the
+    /// other: board sizes, files, bits). `doc` is the drawing that goes. Whether an edit still being typed went into it.
+    pub fn close_for(&mut self, doc: &mut Document) -> bool {
+        let changed = self.tools.take().is_some_and(|mut t| t.flush(doc));
+        self.op = None;
+        self.posts = None;
+        self.job = None;
+        self.relief = None;
+        self.vars = None;
+        self.constraint = None;
+        self.templates = None;
+        self.gimport = None;
+        self.trace = None;
+        self.board_photo = None;
+        self.picture = None;
+        self.make_it = None;
+        self.share = None;
+        self.shapes = None;
+        changed
+    }
+
     /// Dev hook: `GCARVE_DIALOG=<name>` opens a dialog for screenshots.
     pub fn open_named(&mut self, name: &str, canvas: &Canvas) {
         let sel: Vec<i32> = canvas.sel.iter().copied().collect();
@@ -265,7 +286,11 @@ impl Dialogs {
             }
         }
         if let Some(mut d) = self.tools.take() {
-            if d.ui(ctx, host) {
+            let open = d.ui(ctx, host);
+            if let Some(f) = &mut self.op {
+                d.removed.drain(..).for_each(|i| f.bit_removed(i));
+            }
+            if open {
                 self.tools = Some(d);
             }
         }
@@ -284,6 +309,13 @@ impl Dialogs {
                 job::Next::Keep => self.job = Some(d),
                 job::Next::Close => {}
                 job::Next::Posts => {
+                    // a machine picked here brings its style: the list starts from that, and what is picked there stays
+                    if let Some(p) = d.post.take().filter(|p| *p != host.canvas.doc.material.post) {
+                        host.canvas.doc.checkpoint();
+                        host.canvas.doc.material.post = p;
+                        host.canvas.doc.sync_sheet();
+                        host.canvas.touch();
+                    }
                     self.job = Some(d);
                     self.posts = Some(posts::PostsDialog::default());
                 }

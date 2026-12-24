@@ -204,6 +204,27 @@ fn import(text: &str, keep_text: bool) -> ImportResult {
         i += 1;
     }
 
+    // A layout (paper space, 67 = 1: sheet border, title block) is in paper inches or mm on its own page: it landed on
+    // top of the part. Left out when there is a drawing beside it. Vertices and attributes follow what they belong to.
+    let mut layout = 0;
+    let mut on_paper = false;
+    let paper: Vec<bool> = ents
+        .iter()
+        .map(|(kind, e)| {
+            if !matches!(kind.as_str(), "VERTEX" | "SEQEND" | "ATTRIB") {
+                on_paper = get(e, 67, 0.0) as i32 == 1;
+                layout += i32::from(on_paper && kind != "VIEWPORT");
+            }
+            on_paper
+        })
+        .collect();
+    if paper.contains(&true) && paper.contains(&false) {
+        let mut p = paper.iter();
+        ents.retain(|_| !p.next().unwrap());
+    } else {
+        layout = 0;
+    }
+
     // 3. units -> inches
     let mut assumed = false;
     let (k, unit_name) = match ins_units {
@@ -249,6 +270,9 @@ fn import(text: &str, keep_text: bool) -> ImportResult {
     let mut note = format!("DXF in {unit_name}{}", if assumed { format!(" (assumed - no units in file{why})") } else { String::new() });
     if used_hatch {
         note += "; the file has only filled areas (HATCH): their outlines were used";
+    }
+    if layout > 0 {
+        note += &format!("; {layout} of the paper layout (border, title block) left out");
     }
     if !skipped.is_empty() {
         note += "; skipped";
@@ -419,19 +443,23 @@ struct Rest {
 }
 
 fn convert(ents: &[(String, Entity)], blocks: &HashMap<String, Block>, xf: Affine, inherit: &str, depth: u32, out: &mut Vec<(Contour, String)>, rest: &mut Rest) {
-    let push = |out: &mut Vec<(Contour, String)>, mut c: Contour, e: &Entity| {
-        if get(e, 230, 1.0) < 0.0 {
-            c = transformed(&c, &Affine::scale(-1.0, 1.0)); // extrusion (0,0,-1): OCS x is mirrored
-        }
+    // extrusion (0,0,-1): an object drawn from behind has its own axes, x mirrored. Lines, ellipses and splines are
+    // written in the drawing's axes whatever their extrusion says (`place`)
+    let behind = |e: &Entity| get(e, 230, 1.0) < 0.0;
+    let place = |out: &mut Vec<(Contour, String)>, c: Contour, e: &Entity| {
         let own = e.iter().rev().find(|p| p.0 == 8).map_or("", |p| p.1.as_str());
         let layer = if own == "0" || own.is_empty() { inherit.to_string() } else { own.to_string() };
         out.push((transformed(&c, &xf), layer));
+    };
+    let push = |out: &mut Vec<(Contour, String)>, c: Contour, e: &Entity| {
+        let c = if behind(e) { transformed(&c, &Affine::scale(-1.0, 1.0)) } else { c };
+        place(out, c, e);
     };
     let mut i = 0;
     while i < ents.len() {
         let (kind, e) = (&ents[i].0, &ents[i].1);
         match kind.as_str() {
-            "LINE" => push(out, make_polyline(&[pt(get(e, 10, 0.0), get(e, 20, 0.0)), pt(get(e, 11, 0.0), get(e, 21, 0.0))], false), e),
+            "LINE" => place(out, make_polyline(&[pt(get(e, 10, 0.0), get(e, 20, 0.0)), pt(get(e, 11, 0.0), get(e, 21, 0.0))], false), e),
             "CIRCLE" => push(out, make_ellipse(get(e, 10, 0.0), get(e, 20, 0.0), get(e, 40, 0.0), get(e, 40, 0.0)), e),
             "ARC" => {
                 let (cx, cy, r) = (get(e, 10, 0.0), get(e, 20, 0.0), get(e, 40, 0.0));
@@ -459,19 +487,19 @@ fn convert(ents: &[(String, Entity)], blocks: &HashMap<String, Block>, xf: Affin
                         sweep = 2.0 * PI;
                     }
                     let phi = my.atan2(mx);
-                    let (sp, cp) = phi.sin_cos();
-                    let (x, y) = (rx * t0.cos(), ry * t0.sin());
                     let mut b = Builder::default();
-                    b.start(pt(cx + cp * x - sp * y, cy + sp * x + cp * y));
-                    b.arc(cx, cy, rx, ry, phi, t0, sweep);
+                    b.start(pt(rx * t0.cos(), ry * t0.sin()));
+                    b.arc(0.0, 0.0, rx, ry, 0.0, t0, sweep);
                     if sweep >= 2.0 * PI - 1e-6 {
                         b.close();
                     }
-                    push(out, b.c, e);
+                    // seen from behind it runs the other way round
+                    let at = Affine::translate(cx, cy) * Affine::rotate(phi) * Affine::scale(1.0, if behind(e) { -1.0 } else { 1.0 });
+                    place(out, transformed(&b.c, &at), e);
                 }
             }
             "SPLINE" => match spline_points(e) {
-                Some((pts, closed)) => push(out, make_polyline(&pts, closed), e),
+                Some((pts, closed)) => place(out, make_polyline(&pts, closed), e),
                 None => *rest.skipped.entry(kind.clone()).or_default() += 1,
             },
             "INSERT" => {
@@ -480,7 +508,7 @@ fn convert(ents: &[(String, Entity)], blocks: &HashMap<String, Block>, xf: Affin
                     Some(b) if depth < 6 && rest.inserts < 200_000 => {
                         rest.inserts += 1;
                         let (sx, sy) = (get(e, 41, 1.0), get(e, 42, 1.0));
-                        let m = xf * Affine::translate(get(e, 10, 0.0), get(e, 20, 0.0)) * Affine::rotate(get(e, 50, 0.0).to_radians()) * Affine::scale(sx, sy) * Affine::translate(-b.base.x, -b.base.y);
+                        let m = xf * Affine::scale(if behind(e) { -1.0 } else { 1.0 }, 1.0) * Affine::translate(get(e, 10, 0.0), get(e, 20, 0.0)) * Affine::rotate(get(e, 50, 0.0).to_radians()) * Affine::scale(sx, sy) * Affine::translate(-b.base.x, -b.base.y);
                         let own = e.iter().rev().find(|p| p.0 == 8).map_or("", |p| p.1.as_str());
                         let layer = if own == "0" || own.is_empty() { inherit.to_string() } else { own.to_string() };
                         convert(&b.ents, blocks, m, &layer, depth + 1, out, rest);

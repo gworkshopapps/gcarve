@@ -1258,6 +1258,13 @@ impl Canvas {
             if matches!(self.drag, Drag::Scale(_) | Drag::Rotate) {
                 let m = self.xf_last;
                 self.texts_follow(&m);
+                self.tabs_follow(&m);
+            }
+            if self.drag == Drag::Move {
+                let moved = self.orig.first().and_then(|o| self.doc.find(o.id).map(|s| (gcarve_core::geom::bounds(&o.c), gcarve_core::geom::bounds(&s.c))));
+                if let Some((a, b)) = moved {
+                    self.tabs_follow(&Affine::translate(b.x0 - a.x0, b.y0 - a.y0));
+                }
             }
             // all sheets shown: a selection dropped on another sheet's board moves to that sheet
             if self.drag == Drag::Move && self.drop_on_other_sheet().is_some() {
