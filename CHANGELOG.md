@@ -2,6 +2,40 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.85 (2026-12-25)
+
+A full check of the program before version 1.0 found faults nobody had reported yet. They are fixed here. Please update.
+
+G-code
+- **Air-cut test: the bit stays above the board whatever is typed in "Raise Z by".** A raise smaller than the board is thick used to go into the wood.
+- **Pocket with Ramp entry:** every shape is entered along a ramp. Only the first one was; the others were entered straight down.
+- **Tiled exports and merged files** lift the bit first, then travel. With GRBL, Mach and Estlcam styles the first move went up and sideways at once.
+- **ShopBot:** a drag knife or ghost run file keeps its cutting moves, and Vectric's own ShopBot posts set the cutting speed.
+- A drag knife beside a spinning bit in one tool-change file never gets a spindle-on line.
+- A bit without a slot is no longer announced as T1 when another bit is in slot 1.
+- A bit with no diameter, or a V-bit with no angle, is refused with a message. It used to hang the program or drill far too deep.
+- A work offset (G55 to G59) is no longer written into ShopBot, Roland and Heidenhain files.
+- Exported files are written whole or not at all (a full disk left a file cut short).
+
+Your work
+- **File › Import of a whole project no longer replaces the open drawing.** It says to use File › Open.
+- An empty drawing that is already a saved file is no longer reused for the next file you open (Save then wrote over it).
+- Two GCarve windows on one computer each keep their own safety copy.
+- Bits and machines changed without a connection are kept at the next sign-in. The account's older copy used to win.
+- A bit library file that can't be read is kept as tools.json.bad before a new one is written.
+
+GCarve Control
+- **Send to GCarve Control:** the spindle no longer starts and stops before the first "put in the bit" question.
+- **Resume from a line** after a lift in machine coordinates (G53) stays up until the file itself goes down.
+- After connecting, the machine counts as not homed until it is homed in this session.
+- After the computer slept and the controller restarted, buttons work again and nothing waits unseen for Resume.
+- Continue is off while the touch plate runs.
+- A command with accented letters is not sent (controllers read those bytes as commands of their own).
+
+Also
+- Help › How Do I…? "Do it" works for the work offset, rotary, park, merge, turning and rounding topics.
+- Windows: an update or a new setup leaves sample files you changed alone.
+
 ## 0.1.84 (2026-12-24)
 
 Your work in the account

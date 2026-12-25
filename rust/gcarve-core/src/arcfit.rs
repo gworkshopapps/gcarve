@@ -45,6 +45,10 @@ fn fits(pts: &[Pt], i: usize, j: usize, tol: f64, max_sweep: f64) -> Option<(Cir
     if j - i < 2 {
         return None;
     }
+    // ends that print as the same point would make the arc a full circle on the machine
+    if dist(pts[i], pts[j]) < 0.0005 {
+        return None;
+    }
     let c = through(pts[i], pts[(i + j) / 2], pts[j])?;
     if c.r < 0.01 || c.r > 1000.0 {
         return None; // Fusion post limits for WinCNC

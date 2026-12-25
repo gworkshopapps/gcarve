@@ -394,8 +394,11 @@ pub fn setup_sheet(
         counts.push(js.len());
     });
     if air_cut_raise > 0.0 {
-        cam::make_air_cut(&mut jobs, air_cut_raise);
+        // never less than what clears the thickest board: a smaller typed raise cut wood under a header that says
+        // the bit stays above it
+        cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     }
+    cam::start_sideways(&mut jobs);
     let files = post_files(&jobs, post);
     let numbers = crate::postdef::tool_numbers(&jobs);
     // the file each job is in (one tool-change file can hold them all)
@@ -594,7 +597,9 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
     if ghost {
         cam::make_ghost(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     } else if air_cut_raise > 0.0 {
-        cam::make_air_cut(&mut jobs, air_cut_raise);
+        // never less than what clears the thickest board: a smaller typed raise cut wood under a header that says
+        // the bit stays above it
+        cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     }
     if let Some(t) = tiling.filter(|_| doc.material.rotary.is_none()) {
         if doc.material.origin != 0 {
@@ -607,6 +612,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
     }
     cam::go_home(&mut jobs);
     let mo = motion(doc);
+    cam::start_sideways(&mut jobs);
     let (files, holds): (Vec<PostOutput>, Vec<_>) = post_files(&jobs, post).into_iter().unzip();
     let plan = holds
         .into_iter()

@@ -970,11 +970,24 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
     }
     let mut st = GState::default();
     let mut ms = Vec::new();
+    // a G53 move goes to a place in machine coordinates: where that is in the work's own, nobody here knows. The axes
+    // it named stay unknown until the program names them again.
+    let mut unknown = [false; 3];
     for (i, l) in program[..line - 1].iter().enumerate() {
         match interpret_line(l.as_ref(), &mut st, &mut ms, i as i32 + 1) {
             Ok(e) if e.set_work.is_none() => {}
             _ => return Vec::new(), // parse error, or the program re-zeroes itself before this line
         }
+        let w = crate::heightmap::words(l.as_ref());
+        let g53 = w.iter().any(|(c, v)| *c == 'G' && v.parse::<f64>() == Ok(53.0));
+        for (k, axis) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            if w.iter().any(|(c, _)| *c == axis) {
+                unknown[k] = g53;
+            }
+        }
+    }
+    if unknown[0] || unknown[1] {
+        return Vec::new(); // sent sideways in machine coordinates: no telling where the cut goes on from
     }
     if !st.absolute {
         return Vec::new(); // relative moves: where they land depends on every move before them
@@ -986,8 +999,12 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
         out.push("G4 P3".into()); // spin up before touching material
     }
     out.push(format!("G0 X{:.4} Y{:.4}", st.pos.x * u, st.pos.y * u));
-    out.push(format!("G0 Z{:.4}", st.pos.z.max(0.0) * u + 0.2 * u));
-    out.push(format!("G1 Z{:.4} F{:.1}", st.pos.z * u, plunge_ipm * u));
+    // after a lift in machine coordinates (G53 Z between toolpaths) the bit stays up: the height the file knew last
+    // is the depth of the cut before the lift, and going back down to it met uncut wood on the way to the next cut
+    if !unknown[2] {
+        out.push(format!("G0 Z{:.4}", st.pos.z.max(0.0) * u + 0.2 * u));
+        out.push(format!("G1 Z{:.4} F{:.1}", st.pos.z * u, plunge_ipm * u));
+    }
     if st.feed > 0.0 {
         out.push(format!("F{:.1}", st.feed * u));
     }
@@ -1018,6 +1035,21 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
 mod tests {
     use super::*;
     use crate::gcode::parse_program;
+
+    /// Hunt before 1.0 (2026-12-25): a file that lifts in machine coordinates between toolpaths (G53 G0 Z…). Resumed
+    /// just after the lift, the bit went back down to the last cut's depth and the file's next rapid ran at that depth.
+    #[test]
+    fn a_resume_after_a_lift_in_machine_coordinates_stays_up() {
+        let prog = ["G90 G20", "M3 S16000", "G0 X1 Y1", "G1 Z-0.5 F20", "G1 X3 F100", "G53 G0 Z0", "G0 X5 Y5", "G1 Z-0.25 F20", "G1 X6 F100", "M5"];
+        let pre = resume_preamble(&prog, 7, 20.0, "G53 G0 Z-0.1");
+        let own = &pre[..pre.iter().position(|l| l == "G0 X5 Y5").unwrap()];
+        assert!(own.contains(&"G0 X3.0000 Y1.0000".to_string()) && !own.iter().any(|l| l.contains('Z') && !l.contains("G53")), "{own:?}");
+        // once the file has named Z again, it is known: down to it as ever
+        let later = resume_preamble(&prog, 9, 20.0, "G53 G0 Z-0.1");
+        assert!(later.contains(&"G1 Z-0.2500 F20.0".to_string()), "{later:?}");
+        // sent sideways in machine coordinates: refused
+        assert!(resume_preamble(&["G90 G20", "G1 X1 F50", "G53 G0 X0 Y0", "G1 Z-0.1"], 4, 20.0, "").is_empty());
+    }
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3

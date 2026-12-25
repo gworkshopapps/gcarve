@@ -285,7 +285,7 @@ impl App {
         let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
-            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
+            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
             project_path: None,
             #[cfg(not(target_arch = "wasm32"))]
             jobs: crate::jobs::Jobs::load(),
@@ -545,7 +545,9 @@ impl App {
 
     /// Open-into: the current tab when it is empty and untouched, else a new one (Qt openInTab).
     fn open_target(&mut self) {
-        if !DocState::blank(&self.canvas) {
+        // an empty drawing that is a saved file or an account project is not free either: the next thing opened
+        // kept its path, and Save wrote the new drawing over that file
+        if !DocState::blank(&self.canvas) || self.project_path.is_some() || !self.cloud_id.is_empty() {
             self.new_tab();
         }
     }
@@ -707,6 +709,10 @@ impl App {
             self.open_target();
         }
         match files::load(&mut self.canvas.doc, &name, &bytes) {
+            Loaded::Project(..) if import => {
+                // Import adds to the open drawing; a whole project would take its place, unsaved work and all
+                self.message = i18n::tf("{name} is a whole project. Open it with File › Open.", &[("name", &name)]);
+            }
             Loaded::Project(mut d, note) => {
                 dialogs::relief::rehydrate(&mut d);
                 let (tool, requests, hook) = (self.canvas.tool, std::mem::take(&mut self.canvas.requests), std::mem::take(&mut self.canvas.shot_hook)); // dev hooks set before the load
@@ -1197,7 +1203,8 @@ impl App {
                 self.templates.reload();
                 self.cam.templates = Some(dialogs::templates::TemplatesDialog::new(&self.name));
             }
-            ("board", _) => self.cam.job = Some(dialogs::job::JobDialog::new(&self.canvas.doc)),
+            // ("job": the guide's "Do it" for the work offset, rotary, park, merge, turning and rounding topics)
+            ("board" | "job", _) => self.cam.job = Some(dialogs::job::JobDialog::new(&self.canvas.doc)),
             ("machine", _) => {
                 let mut d = dialogs::job::JobDialog::new(&self.canvas.doc);
                 d.browser.show(self.canvas.doc.material.machine.as_ref());
@@ -1885,6 +1892,11 @@ impl eframe::App for App {
                 Reply::Templates(list) => self.templates.on_list(list.into_iter().map(|p| p.id).collect()),
                 Reply::TemplateData { id, json } => self.templates.on_data(id, &json),
                 Reply::TemplatesChanged => self.templates.reload(),
+                Reply::LibrarySaved => {
+                    if crate::library::rev() == self.lib_pushed {
+                        crate::library::sent();
+                    }
+                }
                 Reply::Library { bits, machines } => {
                     crate::library::merge_from_account(bits.as_ref(), machines.as_ref());
                     self.lib_ready = true; // new projects start with the merged library
@@ -2559,17 +2571,24 @@ impl App {
         });
         let Some(restore) = answer else { return };
         let r = self.recover.take().unwrap();
-        crate::recover::clear();
-        if restore {
+        if !restore {
+            crate::recover::clear();
+            return;
+        }
+        {
             match project::load_project(&r.json) {
                 Ok(d) => {
                     // a drawing of its own, still unsaved: put into the open tab it kept that one's file, and the
                     // next Save wrote it over another project
                     self.open_copy(d, &r.name);
+                    crate::recover::clear(); // only now: the drawing is open (and dirty, so a new copy follows)
                     self.message = i18n::t("Restored your unsaved work").into();
                 }
                 Err(e) => {
                     self.cloud.report("restore", &e);
+                    // not thrown away: kept beside the settings for a look by hand, and out of the way of new copies
+                    crate::store::save("recover-unreadable.json", &r.json);
+                    crate::recover::clear();
                     self.message = i18n::tf("Could not restore the saved copy: {e}", &[("e", &e)]);
                 }
             }
@@ -3121,7 +3140,8 @@ impl App {
         for (n, b) in &files {
             let p = dir.join(n);
             let rev = crate::jobs::archive_revision(&p, &String::from_utf8_lossy(b));
-            if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&p, b)) {
+            // whole or not at all: a file cut short by a full disk has no spindle-off and no lift at its end
+            if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| gcarve_ui::store::write_file(&p, b)) {
                 self.message = i18n::tf("Cannot write {p}: {e}", &[("p", &(p.display())), ("e", &e)]);
                 return;
             }
@@ -3340,7 +3360,7 @@ impl App {
                 self.cloud.save_version(ctx, &id, &name, None, &j, rev, true);
             }
             Action::FromComputer => self.files.pick(ctx, false),
-            Action::Download => files::save(&format!("{}.tlp", self.name), json().into_bytes(), self.files.msg_tx.clone()),
+            Action::Download => files::save(&format!("{}.tlp", self.name), files::project_file(&self.canvas.doc), self.files.msg_tx.clone()),
         }
     }
 
@@ -3697,6 +3717,13 @@ impl App {
     }
 }
 
+/// Each running GCarve keeps its own safety copy (two at once shared one, and the second offered the first one's
+/// live work as lost). The browser does it by itself.
+fn claim_recover() {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::recover::claim();
+}
+
 #[cfg(test)]
 #[path = "review_1224_tests.rs"]
 mod review_1224_tests;
@@ -3704,6 +3731,10 @@ mod review_1224_tests;
 #[cfg(test)]
 #[path = "review_1223_tests.rs"]
 mod review_1223_tests;
+
+#[cfg(test)]
+#[path = "v1_1225_tests.rs"]
+mod v1_1225_tests;
 
 #[cfg(test)]
 mod demo_tests {

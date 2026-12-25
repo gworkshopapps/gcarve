@@ -245,6 +245,7 @@ impl Link {
             let _ = tx.send(r);
         });
         self.transport = Some(Transport::Tcp { stream: None, connecting: Some(rx), peer: addr, outbox: Vec::new() });
+        self.c.unhomed = true; // homed before we came, or only unlocked? Not seen: a homing run in this session tells
         self.last_tick = None;
     }
 
@@ -284,6 +285,7 @@ impl Link {
                 Ok(mut p) => {
                     never_block(&mut p);
                     self.transport = Some(Transport::Serial { port: Box::new(p), name, outbox: Vec::new() });
+                    self.c.unhomed = true; // (as for the network: a board that doesn't restart on connect says nothing)
                     self.last_tick = None;
                     self.add_log(crate::i18n::tf("Connected to {port} at {baud}", &[("port", &port), ("baud", &baud)]));
                     self.reset(); // fresh controller state, prints the Grbl banner
@@ -300,6 +302,7 @@ impl Link {
             self.disconnect();
             super::webserial::open(baud);
             self.transport = Some(Transport::WebSerial(None));
+            self.c.unhomed = true;
             self.last_tick = None;
         }
         #[cfg(all(not(feature = "serial"), not(target_arch = "wasm32")))]
@@ -663,6 +666,7 @@ impl Link {
                 }
                 self.add_log(self.last_error.clone());
                 self.streaming = false;
+                self.job_over();
                 self.write(&[grbl::HOLD]); // the controller may still have moves queued: hold them
                 self.stopped_on_error = true; // …and never resume them: the rejected line is missing from the job
             }
@@ -682,6 +686,7 @@ impl Link {
                 self.streaming = false;
                 self.streamer.stop();
             }
+            self.job_over();
             self.probing = false;
         }
         if let Some(code) = l.strip_prefix("error:") {
@@ -717,6 +722,7 @@ impl Link {
             self.leveling = None;
             self.streamer.stop();
             self.streaming = false;
+            self.job_over();
             self.send("$$\n");
         }
         if l.contains("'$H'|'$X'") && self.c.last_alarm != 2 {
@@ -808,6 +814,15 @@ impl Link {
         }
     }
     /// machine coordinates mean something: homing is on, and the machine was not just unlocked instead of homed
+    /// The job ended by the controller's doing (alarm, restart, a refused line) while it was parked after a sleep:
+    /// what was pressed meanwhile waited unseen and would all run at the next Resume. It is thrown away, and the
+    /// buttons work again.
+    fn job_over(&mut self) {
+        if self.parked {
+            self.drop_unsent();
+        }
+        (self.asleep, self.parked) = (false, false);
+    }
     fn homed(&self) -> bool {
         self.c.homing && !self.c.unhomed
     }
@@ -849,7 +864,8 @@ impl Link {
     pub fn continue_after_tool(&mut self) {
         // not `tool_wait()`: right after the operator's own probe or jog the last report is not fresh yet, and what
         // is still moving finishes first anyway (the controller takes lines in order)
-        if !self.streaming || self.streamer.tool_wait().is_none() {
+        // (not during the touch-plate run either: the job went on with the old bit's Z zero)
+        if !self.streaming || self.streamer.tool_wait().is_none() || self.probing {
             return;
         }
         // The operator moved the bit: over to a plate, down onto the board. The program doesn't know: its next move may
@@ -1344,6 +1360,12 @@ impl Link {
         if !self.connected() || self.stopping() || (self.streaming && self.tool_wait().is_none()) || l.is_empty() {
             return;
         }
+        if !l.is_ascii() {
+            // a controller takes every byte from 0x80 up as a command of its own, at once: "ń" holds the safety
+            // door's, "à" the coolant's, "ё" feed +10 %
+            self.add_log(i18n::t("Not sent: a command has plain letters, digits and signs only (no accents)").to_string());
+            return;
+        }
         self.add_log(format!("> {l}"));
         self.c.homing_run |= l.to_ascii_uppercase().starts_with("$H");
         self.send(&format!("{l}\n"));
@@ -1664,6 +1686,50 @@ mod tests {
             l.load_program("a.nc", &format!("G20 G90\nM3 S9000\nG0 Z1\nG0 X0 Y0\nG1 Z-0.1 F20\nG0 Z1\n{change}G0 X1 Y1\nG1 Z-0.1 F20\nG0 Z1\nM5\n"));
             assert_eq!(l.start_check().0.iter().any(|e| e.contains("tool change")), bad, "{change:?}: {:?}", l.start_check().0);
         }
+    }
+
+    /// Hunt before 1.0 (2026-12-25).
+    #[test]
+    fn what_the_operator_cannot_mean_is_not_sent() {
+        let mut l = Link { transport: Some(Transport::Sim(Box::default())), ..Link::default() };
+        // "ń" is C5 84 on the wire: 0x84 is grbl's safety door, taken at once from anywhere in a line
+        let before = l.log.len();
+        l.send_command("G0 X1 (ń)");
+        assert!(l.log[before..].iter().any(|s| s.contains("Not sent")) && !l.log[before..].iter().any(|s| s.starts_with("> ")), "{:?}", &l.log[before..]);
+        l.send_command("G0 X1");
+        assert!(l.log.iter().any(|s| s == "> G0 X1"));
+        // parked after a sleep, then the board alarms: the job is over, nothing waits for a Resume any more
+        (l.streaming, l.parked, l.asleep) = (true, true, true);
+        l.handle_line("ALARM:1");
+        assert!(!l.streaming && !l.parked && !l.asleep);
+        (l.streaming, l.parked, l.asleep) = (true, true, true);
+        l.handle_line("Grbl 1.1h ['$' for help]");
+        assert!(!l.streaming && !l.parked && !l.asleep);
+    }
+
+    /// Continue during the touch-plate run restarted the job before the new bit's Z zero was set.
+    #[test]
+    fn continue_waits_for_the_touch_plate() {
+        let mut l = Link::default();
+        let mut t = 0.0;
+        assert!(l.load_program("two-bits.nc", "G90 G21\nM3 S18000\nG0 X0 Y0 Z5\nG1 Z-2 F500\nG0 Z20\n(1/8 End Mill)\nM5\nT2 M6\nM3 S16000\nG0 X10 Y10 Z5\nG0 Z20\nM5\nM30\n"));
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(10.0, 10.0, -3.0, 3000.0);
+        settle(&mut l, &mut t);
+        l.zero_axes("XYZ");
+        settle(&mut l, &mut t);
+        assert!(l.start(1));
+        run(&mut l, &mut t, |l| l.tool_wait().is_some());
+        settle(&mut l, &mut t);
+        l.probing = true;
+        l.continue_after_tool();
+        assert!(l.streamer.tool_wait().is_some(), "still waiting while the probe runs");
+        l.probing = false;
+        l.continue_after_tool();
+        assert!(l.streamer.tool_wait().is_none());
     }
 
     /// $22=1 only says the machine CAN home. Unlocked instead of homed, machine zero is where the power came on.

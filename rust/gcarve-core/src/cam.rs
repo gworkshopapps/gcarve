@@ -1063,8 +1063,9 @@ pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material)
                 let lz = last_z(&tp);
                 cut_to(&mut tp, lp[0], lz);
             }
-            if op.entry == Entry::Ramp && ri == 0 {
-                // first ring of the pass: ramp down along the loop instead of plunging
+            if op.entry == Entry::Ramp && (ri == 0 || !safe) {
+                // first ring of the pass, and every ring reached from above (another shape, past an island): ramp down
+                // along the loop instead of plunging
                 let z_prev = -op.depth * kf / pf;
                 let over = RAMP_SEG.max(op.ramp_length);
                 let mut run = 0.0;
@@ -1381,7 +1382,7 @@ fn pocket_raster(op: &Op, tool: &Tool, boundary: &PathsD, step: f64, m: &Materia
 /// Straight (peck) drilling at `ctr`: full retract between pecks. Shared by drill and the small-hole bore fallback.
 fn peck_drill(tp: &mut Toolpath, ctr: Pt, op: &Op, m: &Material) {
     rapid_to(tp, ctr, Some(m.retract_z));
-    let peck = if op.peck > 0.0 { op.peck } else { op.depth };
+    let peck = if op.peck > 0.0 { op.peck.max(MIN_PASS) } else { op.depth };
     let mut d = peck.min(op.depth);
     loop {
         cut_to(tp, ctr, Some(-d));
@@ -1703,6 +1704,10 @@ pub fn generate_drill(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
     let mut res = CamResult::default();
     // countersink: the cone is `countersink` wide at the surface when its tip is that deep
     let sunk;
+    // a V-bit angle of 0 gave a countersink 250,000 in deep
+    if (op.countersink > 0.0 || op.fit_holes) && tool.kind == ToolType::VBit && !vbit_ok(op, tool, &mut res) {
+        return res;
+    }
     let op = if op.countersink > 0.0 && tool.kind == ToolType::VBit {
         sunk = Op { depth: op.countersink / 2.0 / (tool.angle / 2.0).to_radians().tan().max(1e-6), peck: 0.0, ..op.clone() };
         &sunk
@@ -3113,6 +3118,11 @@ pub fn generate(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear_
 
 /// `generate` with every clearing bit of the op (`Op::clear_tools`); kinds that take one use the first.
 pub fn generate_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, clear: &[(i32, &Tool)]) -> CamResult {
+    // a bit without a width (a project or tool file from elsewhere: the Tool Library never saves one) made the row
+    // and ring loops run without end
+    if let Some((_, t)) = std::iter::once(&(0, tool)).chain(clear).find(|(_, t)| !(t.diameter > 0.0 && t.diameter.is_finite())) {
+        return CamResult { paths: Vec::new(), warnings: vec![format!("{}: the bit “{}” has no diameter. Set it in the Tool Library.", op.name, t.name)] };
+    }
     let clear_tool = clear.first().map(|c| c.1);
     let eased;
     let flat_bit = !matches!(tool.kind, ToolType::VBit);
@@ -3498,6 +3508,18 @@ pub fn go_home(jobs: &mut [Job]) {
             tp.moves.push(crate::job::Move::rapid(None, None, Some(top)));
             tp.moves.push(crate::job::Move::rapid(Some(home[0]), Some(home[1]), None));
         }
+    }
+}
+
+/// Every file starts the way `build_jobs` writes it: sideways, then to the lift height, as two moves (the post puts the
+/// lift first where its header lifts nothing, `postdef::lift_first`). Tiles and merged files started with ONE rapid
+/// to X, Y and the lift height: from where the bit was touched off, a slanted move across the board and its clamps.
+pub fn start_sideways(jobs: &mut [Job]) {
+    for j in jobs {
+        let Some(t) = j.toolpaths.first_mut() else { continue };
+        let Some(m) = t.moves.first().filter(|m| m.kind == MoveType::Rapid && (m.x.is_some() || m.y.is_some()) && m.z.is_some()).cloned() else { continue };
+        t.moves[0] = crate::job::Move::rapid(m.x, m.y, None);
+        t.moves.insert(1, crate::job::Move::rapid(None, None, m.z));
     }
 }
 

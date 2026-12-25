@@ -59,6 +59,13 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.84 (2026-12-24): suite 576 passed, 0 failed, both UI sweeps, export audit. Account saves: two computers, two browser tabs, offline, the same
+  instant 100 times, the 0.1.83 client against the new server, a copy of the live database (4,349 documents unchanged). Browser safety
+  copy: Chrome killed 6 times, 6 copies back. Packages as 0.1.83, the same G-code from every one. Self-update: Windows 0.1.83 to 0.1.84 in
+  4 s, with the new updater 3 s; Linux tar.gz: 0.1.83's updater gave up (30 s limit), the new one 10 s, settings kept; Linux .deb: the
+  file arrives, its folder opens. Mac (in the afternoon): 0.1.83 to 0.1.84 under 5 s on two of three tries (the first gave up and
+  opened the download page, cause not found), the new updater 6 s, restarted, signed and notarized, settings kept. Not tried: a real machine, Windows 7 / 8, Phosphor's
+  app against the new server.
 - 0.1.83 (2026-12-24): full suite, both UI sweeps and the export audit without a failure. Stop: port tests on real pseudo ports on
   the Mac and on Linux (full, slow, silent, gone), a stand-in full port in a Windows program on the Windows 11 PC, the web app in
   headless Chrome with a fake board (15 of 15 Stops, sleep by a shifted clock, red bar in 13 languages). Packages: Mac arm64 + Rosetta,

@@ -157,7 +157,7 @@ fn export(a: &Args) -> Answer {
     let mut written = Vec::new();
     for f in &r.files {
         let p = dir.join(&f.filename);
-        std::fs::write(&p, &f.text).map_err(|e| (FAILED, format!("{}: {e}", p.display())))?;
+        gcarve_ui::store::write_file(&p, f.text.as_bytes()).map_err(|e| (FAILED, format!("{}: {e}", p.display())))?;
         written.push(p.display().to_string());
     }
     let h = format!("{} file(s) with the {} post:\n  {}{}", written.len(), post.name, written.join("\n  "), if r.safety.is_empty() { String::new() } else { format!("\nSafety (written anyway):\n  {}", r.safety.join("\n  ")) });
@@ -175,7 +175,7 @@ fn convert(from: &str, to: &str) -> Answer {
         "dwg" => crate::files::dxf_to_dwg(&gcarve_core::dxf::export_dxf(&items)).map_err(|e| (FAILED, e))?,
         _ => return Err((USAGE, format!("{to}: convert writes .svg, .dxf, .dwg or .tlp"))),
     };
-    std::fs::write(to, bytes).map_err(|e| (FAILED, format!("{to}: {e}")))?;
+    gcarve_ui::store::write_file(std::path::Path::new(to), bytes.as_ref()).map_err(|e| (FAILED, format!("{to}: {e}")))?;
     let n = if ext == "tlp" { doc.shapes.len() } else { items.len() };
     Ok((format!("{to}: {n} vectors{}", if note.is_empty() { String::new() } else { format!(" ({note})") }), json!({"written": to, "vectors": n, "note": note})))
 }

@@ -261,7 +261,7 @@ pub fn export_to_dir(doc: &gcarve_core::document::Document, stem: &str, dir: &Pa
     for f in &r.files {
         let p = dir.join(&f.filename);
         let rev = archive_revision(&p, &f.text);
-        std::fs::write(&p, &f.text).map_err(|e| i18n::tf("Cannot write {p}: {e}", &[("p", &(p.display())), ("e", &e)]))?;
+        gcarve_ui::store::write_file(&p, f.text.as_bytes()).map_err(|e| i18n::tf("Cannot write {p}: {e}", &[("p", &(p.display())), ("e", &e)]))?;
         names.push(format!("{} (r{rev})", f.filename));
     }
     let mut msg = crate::i18n::tf("Exported {names}", &[("names", &names.join(", "))]);

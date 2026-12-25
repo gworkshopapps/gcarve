@@ -293,7 +293,8 @@ pub(crate) fn linearize_step(m: &Move, from: Pt, max_sweep_deg: f64, allow_arcs:
     }
     let mut out = Vec::new();
     if allow_arcs {
-        let parts = ((sweep.abs() * 180.0 / PI / max_sweep_deg - 1e-9).ceil() as i32).max(1);
+        // (a user's post file may say 0 or less: that was two thousand million pieces of one arc)
+        let parts = ((sweep.abs() * 180.0 / PI / if max_sweep_deg >= 1.0 { max_sweep_deg } else { 360.0 } - 1e-9).ceil() as i32).max(1);
         for k in 1..=parts {
             let a = a0 + sweep * f64::from(k) / f64::from(parts);
             let ap = a0 + sweep * f64::from(k - 1) / f64::from(parts);
@@ -551,8 +552,10 @@ fn m_code(l: &str, codes: &[u32]) -> bool {
         if comment || !b[i].eq_ignore_ascii_case(&b'M') || (i > 0 && b[i - 1].is_ascii_alphabetic()) {
             return false;
         }
-        let n: String = l[i + 1..].trim_start_matches(' ').chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        n.parse::<u32>().is_ok_and(|n| codes.contains(&n))
+        let rest = l[i + 1..].trim_start_matches(' ');
+        let n: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        // ShopBot's moves are "M3,x,y,z" / "M2,x,y": a number with a comma after it is a move, not an M code
+        !rest[n.len()..].starts_with(',') && n.parse::<u32>().is_ok_and(|n| codes.contains(&n))
     })
 }
 
@@ -700,7 +703,8 @@ pub fn post_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             o.text = o.text.split_inclusive('\n').map(|l| y_to_a(l, j.a_along_y)).collect();
         }
         // each file its own job's (every sheet has its own); a combined file's jobs share one (pipeline::post_files)
-        if let Some(f) = jobs.get(if combined { 0 } else { k }).map(|j| j.fixture).filter(|f| (54..=59).contains(f)) {
+        // (only where the file is G-code: "G55" is no line of a ShopBot, Roland or Heidenhain program)
+        if let Some(f) = jobs.get(if combined { 0 } else { k }).map(|j| j.fixture).filter(|f| (54..=59).contains(f) && def.rapid.to_ascii_uppercase().contains("G0")) {
             o.text = with_fixture(&o.text, f);
         }
     }
@@ -787,9 +791,11 @@ pub fn starts_spindle(d: &PostDef) -> bool {
     getlines(&[d.header.as_str(), &d.tool_change, &d.path_start].concat()).any(|l| spindle_on(l) || has_word(l, &["M12"], true, true))
 }
 
-/// spindle on: M3 / M03 / M4 / M04 (any G-code), C6 (ShopBot), !MC1 (Roland)
+/// spindle on: M3 / M03 / M4 / M04 (any G-code), C6 or SO,n,1 (ShopBot), !MC1 (Roland)
 fn spindle_on(l: &str) -> bool {
-    (m_code(l, &[3, 4]) || has_word(l, &["C6", "!MC1"], true, true) || kosy_spindle(l) == Some(true)) && !spindle_off(l)
+    let so: String = l.split('\'').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    let shopbot = so.strip_prefix("SO,").and_then(|r| r.split_once(',')).is_some_and(|(n, v)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && v == "1");
+    (m_code(l, &[3, 4]) || shopbot || has_word(l, &["C6", "!MC1"], true, true) || kosy_spindle(l) == Some(true)) && !spindle_off(l)
 }
 
 /// The T number of each job: the bit's slot, else a number of its own that no slot uses; the same bit has the same
@@ -828,7 +834,7 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
     let scale = if def.inches { 1.0 } else { 25.4 };
     let numbers = tool_numbers(jobs);
     let [ax, ay, az] = def.axis_scale;
-    let make_ctx = |j: &Job| {
+    let make_ctx = |j: &Job, num: i32| {
         let safe = def.safe_z.unwrap_or(j.safe_z * scale);
         let vars = [
             ("FILENAME", substituted(def, &j.filename)),
@@ -844,19 +850,24 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             ("ZLENGTH", fmt(j.board[2] * scale, def.decimals)),
             ("MATERIAL", substituted(def, &j.material)),
             ("TOOLNAME", substituted(def, &j.tool)),
-            ("TOOLNUM", j.slot.max(1).to_string()),
-            ("TOOLNUM3", format!("{:03}", j.slot.max(1))),
+            // the bit's own number (tool_numbers), as the change block writes it: the slot alone gave a bit without one
+            // the number of the bit in slot 1
+            ("TOOLNUM", num.to_string()),
+            ("TOOLNUM3", format!("{num:03}")),
             ("RPM", j.rpm.to_string()),
             ("ZZERO", j.z_zero.clone()),
             ("PATHNAME", String::new()),
-            ("FEEDXY", "0".into()),
-            ("FEEDZ", "0".into()),
+            // the header's feeds are the first toolpath's (Vectric's ShopBot posts set the speed there: "MS,[FC],[FP]")
+            ("FEEDXY", fmt(j.toolpaths.first().map_or(0.0, |t| t.feed_xy) * scale * def.feed_scale, def.feed_decimals)),
+            ("FEEDZ", fmt(j.toolpaths.first().map_or(0.0, |t| t.feed_z) * scale * def.feed_scale, def.feed_decimals)),
         ];
         Ctx { def, scale, vars: vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), x: None, y: None, z: None, f: None, lift: j.safe_z, after_rapid: true, a_axis: j.a_axis }
     };
     if def.tool_change.is_empty() {
         for (&num, j) in numbers.iter().zip(jobs) {
-            let mut c = make_ctx(j);
+            // a file of its own for a bit without a slot says T1, as a one-bit style always has; not when another bit
+            // owns slot 1: then its own number
+            let mut c = make_ctx(j, if j.slot > 0 || jobs.iter().any(|x| x.slot == 1) { num } else { 1 });
             let mut out = String::new();
             c.emit_lines(&mut out, &def.header);
             emit_notes(&mut out, def, &j.notes);
@@ -865,7 +876,7 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             outs.push(PostOutput { filename: format!("{}.{}", j.filename, def.extension), text: number_lines(&out, def) });
         }
     } else {
-        let mut c = make_ctx(&jobs[0]);
+        let mut c = make_ctx(&jobs[0], numbers[0]);
         let mut out = String::new();
         let mut base = jobs[0].filename.as_str();
         if let Some(us) = base.find('_').filter(|&us| us <= 2) {
@@ -887,9 +898,18 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             c.set("TOOLNUM", num.to_string());
             c.set("TOOLNUM3", format!("{num:03}"));
             c.set("RPM", j.rpm.to_string());
+            let at = out.len();
             c.emit_lines(&mut out, &change);
             (c.x, c.y, c.z, c.f, c.after_rapid, c.lift) = (None, None, None, None, true, j.safe_z);
             emit_job(&mut out, &mut c, &lift_first(j, &after), num);
+            if j.rpm <= 0 {
+                // a drag knife among spinning bits: its part of the file loses every spindle-on line (the change block
+                // has stopped the spindle before it)
+                let mc = multicam(def);
+                let part: String = out[at..].split_inclusive('\n').filter(|l| !spindle_on(l) && !(mc && has_word(l, &["M12"], true, true))).collect();
+                out.truncate(at);
+                out.push_str(&part);
+            }
         }
         c.emit_lines(&mut out, &safe_footer(&def.footer, multicam(def)));
         outs.push(PostOutput { filename: format!("{base}.{}", def.extension), text: number_lines(&out, def) });
@@ -1504,7 +1524,7 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
                 if name == "X_POSITION" {
                     d.decimals = decimals;
                 }
-                if name == "FEED_RATE" {
+                if name == "FEED_RATE" || name == "CUT_RATE" {
                     d.feed_decimals = decimals;
                 }
                 vars.push(vr);
@@ -1536,7 +1556,7 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
                 }
                 "F" | "FC" | "FP" => {
                     if v.always {
-                        format!("{p}{{f}}")
+                        format!("{p}{{f:{up}}}")
                     } else {
                         "{F}".into()
                     }
@@ -1602,7 +1622,12 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
         }
         s
     };
-    let join = |key: &str| -> String { blocks.get(key).map_or(String::new(), |ls| ls.iter().map(|l| xlate(l) + "\n").collect()) };
+    // an always-written feed: in a move it is the move's feed; in the other blocks (ShopBot's "MS,[FC],[FP]") it is
+    // the toolpath's cutting / plunge feed, which the move feed's place-holder never printed there
+    let in_move = |s: String| s.replace("{f:FC}", "{f}").replace("{f:FP}", "{f}").replace("{f:F}", "{f}");
+    let in_block = |s: String| s.replace("{f:FC}", "{FEEDXY}").replace("{f:FP}", "{FEEDZ}").replace("{f:F}", "{FEEDXY}");
+    let xlate = |line: &str| -> String { xlate(line) };
+    let join = |key: &str| -> String { blocks.get(key).map_or(String::new(), |ls| ls.iter().map(|l| in_block(xlate(l)) + "\n").collect()) };
     d.header = join("HEADER");
     d.footer = join("FOOTER");
     d.path_start = join("NEW_SEGMENT");
@@ -1612,11 +1637,11 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
         let on = join("SPINDLE_ON");
         if d.tool_change.is_empty() { d.header += &on } else { d.tool_change += &on }
     }
-    d.feed_change = join("FEED_RATE_CHANGE").trim_end_matches('\n').to_string();
+    d.feed_change = blocks.get("FEED_RATE_CHANGE").map_or(String::new(), |ls| ls.iter().map(|l| in_move(xlate(l)) + "\n").collect::<String>()).trim_end_matches('\n').to_string();
     // multi-line blocks keep their lines; trailing newline dropped
     let move_tpl = |key: &str, def: &str| -> String {
         match blocks.get(key) {
-            Some(ls) if !ls.is_empty() => ls.iter().map(|l| trim_spaces(&xlate(l))).collect::<Vec<_>>().join("\n"),
+            Some(ls) if !ls.is_empty() => ls.iter().map(|l| trim_spaces(&in_move(xlate(l)))).collect::<Vec<_>>().join("\n"),
             _ => def.to_string(),
         }
     };

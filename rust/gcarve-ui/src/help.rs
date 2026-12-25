@@ -79,6 +79,13 @@ pub fn set_self_install(on: bool) {
         selfupdate::tidy();
     }
 }
+/// Does "Install update" replace the program in place? Not for one installed from the .deb: root owns it, so the
+/// next .deb is downloaded and shown, and the box must not promise more (it said "installs it and restarts", then
+/// tried to unpack the .deb as a tar; seen with GSketch 0.1.45, 2026-12-24).
+fn self_installs() -> bool {
+    SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && !asset_suffix().ends_with(".deb")
+}
+
 static SELF_INSTALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// what to start when the app quits after an update
@@ -312,7 +319,7 @@ fn put_in_place(url: &str, bytes: &[u8]) -> Result<String, String> {
     let dir = home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
     let path = dir.join(&name);
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    if SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
+    if self_installs() {
         // checked against the release's checksums, then put in place of this program; any failure = the old way
         let sums = SUMS.lock().ok().and_then(|s| s.clone());
         match selfupdate::checked(bytes, &name, sums.as_deref()).and_then(|()| selfupdate::install(&path, bytes)) {
@@ -569,7 +576,7 @@ impl Help {
                             update_now(ctx);
                         }
                         Upd::Idle => {
-                            let how = if SELF_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
+                            let how = if self_installs() {
                                 i18n::tf("Install update downloads it, installs it and restarts {app}. Your projects and settings stay.", &[("app", &app)])
                             } else {
                                 crate::i18n::t("Install update downloads it and opens it; then quit this one and install it over it. Your projects and settings stay.").to_string()
@@ -837,24 +844,38 @@ mod selfupdate {
                 if !cfg!(windows) && !dest.exists() {
                     continue;
                 }
+                // a sample that is there stays as it is: people open the samples, change them and press Save
+                if rel.replace('\\', "/").starts_with("samples/") && dest.exists() {
+                    continue;
+                }
                 if let Some(p) = dest.parent() {
                     std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
                 }
+                // the new file is whole on the disk before the old one steps aside: a stop in between (power, a
+                // kill) left no program at all, or half of one
+                let fresh = PathBuf::from(format!("{}.new", dest.display()));
+                std::fs::write(&fresh, data).map_err(|e| {
+                    let _ = std::fs::remove_file(&fresh);
+                    format!("couldn't write {rel}: {e}")
+                })?;
                 let mut aside = None;
-                #[allow(unused_mut)]
-                let mut perms = None;
                 if dest.exists() {
-                    perms = std::fs::metadata(&dest).ok().map(|m| m.permissions());
+                    if let Ok(m) = std::fs::metadata(&dest) {
+                        let _ = std::fs::set_permissions(&fresh, m.permissions());
+                    }
                     let old = PathBuf::from(format!("{}.old", dest.display()));
                     let _ = std::fs::remove_file(&old);
-                    std::fs::rename(&dest, &old).map_err(|e| format!("couldn't replace {rel}: {e}"))?;
+                    if let Err(e) = std::fs::rename(&dest, &old) {
+                        let _ = std::fs::remove_file(&fresh);
+                        return Err(format!("couldn't replace {rel}: {e}"));
+                    }
                     aside = Some(old);
                 }
                 done.push((dest.clone(), aside));
-                std::fs::write(&dest, data).map_err(|e| format!("couldn't write {rel}: {e}"))?;
-                if let Some(p) = perms {
-                    let _ = std::fs::set_permissions(&dest, p);
-                }
+                std::fs::rename(&fresh, &dest).map_err(|e| {
+                    let _ = std::fs::remove_file(&fresh);
+                    format!("couldn't write {rel}: {e}")
+                })?;
             }
             Ok(())
         };

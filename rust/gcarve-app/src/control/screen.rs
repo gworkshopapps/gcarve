@@ -722,7 +722,7 @@ impl ControlApp {
                 ui.add(egui::Label::new(RichText::new(crate::i18n::tf("Put in {bit}.", &[("bit", &bit)])).size(14.0)).wrap());
                 small_wrap(ui, i18n::t("The spindle is off. Change the bit, touch off Z again (Probe Z or zero Z by hand: the new bit is a different length), then Continue."));
                 ui.horizontal(|ui| {
-                    if filled(ui, self.link.idle(), i18n::t("Continue"), OK_GREEN, 110.0).clicked() {
+                    if filled(ui, self.link.idle() && !self.link.probing, i18n::t("Continue"), OK_GREEN, 110.0).clicked() {
                         self.link.continue_after_tool();
                     }
                     if ui.button(i18n::t("Stop the job")).clicked() {

@@ -116,10 +116,11 @@ pub fn prepare(doc: &Document, gen: Option<&Generated>, project: &str) -> Result
         return Err(i18n::t("GCarve Control doesn't run plasma tables. Export the G-code and run it in the table's own software.").into());
     }
     let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
-    let mut post = gcarve_core::find_post("grbl-in").expect("grbl-in post").clone();
-    // one file for the whole job: Control stops at each M6 for a manual bit change (grbl itself refuses M6)
-    post.tool_change = "({TOOLNAME})\nM5\nG0 Z{SAFEZ}\nT{TOOLNUM} M6\nM3 S{RPM}\nG4 P2\n".into();
-    Ok(pipeline::export(doc, gen, project, &ts, 0.0, &post))
+    // one file for the whole job: Control stops at each M6 for a manual bit change (grbl itself refuses M6). The
+    // one-file GRBL style, whose header starts no spindle: with the plain style's header the spindle ran, then
+    // stopped, before the first "put in the bit" question
+    let post = gcarve_core::find_post("grbl-m6-in").expect("grbl-m6-in post");
+    Ok(pipeline::export(doc, gen, project, &ts, 0.0, post))
 }
 
 /// The prepared files into the queue, then Control opens on the first. Returns the status message.

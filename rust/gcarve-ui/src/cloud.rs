@@ -78,6 +78,8 @@ pub struct AuthReply {
 }
 
 pub enum Reply {
+    /// the account took the bits or the machines (push_library)
+    LibrarySaved,
     Auth(AuthReply),
     SignedOut,
     Expired,
@@ -384,6 +386,11 @@ impl Cloud {
         });
     }
 
+    /// Desktop: a sign-in is kept but the server hasn't said yes or no yet (started offline): `check_session` again later.
+    pub fn unanswered(&self) -> bool {
+        !Self::web() && self.user.is_none() && !self.token.is_empty()
+    }
+
     pub fn check_session(&mut self, ctx: &egui::Context) {
         if !Self::web() && self.token.is_empty() {
             self.checked = true;
@@ -609,7 +616,7 @@ impl Cloud {
     /// PUT /api/account/library/{bits|machines}
     pub fn push_library(&mut self, ctx: &egui::Context, kind: &str, value: serde_json::Value) {
         if self.signed_in() {
-            self.request(ctx, "PUT", &format!("/api/account/library/{kind}"), Some(value), |status, text| if status < 400 { Reply::Prefs(None) } else { Reply::Error(error_of(status, text)) });
+            self.request(ctx, "PUT", &format!("/api/account/library/{kind}"), Some(value), |status, text| if status < 400 { Reply::LibrarySaved } else { Reply::Error(error_of(status, text)) });
         }
     }
 

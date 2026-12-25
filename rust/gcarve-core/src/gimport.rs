@@ -558,7 +558,8 @@ pub fn section_toolpaths(gcode: &str, name: &str) -> Vec<Toolpath> {
         let mut w = [None::<f64>; 6]; // X Y Z I J F
         let mut g = -1;
         for t in l.split_whitespace() {
-            let (c, v) = t.split_at(1);
+            // (a word that starts with a letter of several bytes is none of ours: split_at(1) stopped the program there)
+            let Some((c, v)) = t.split_at_checked(1) else { continue };
             let v: f64 = v.parse().unwrap_or(0.0);
             match c {
                 "G" => g = v as i32,

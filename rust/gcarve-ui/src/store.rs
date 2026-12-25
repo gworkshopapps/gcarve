@@ -31,7 +31,8 @@ pub fn load(key: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let p = path_for(key)?;
-        std::fs::read_to_string(p).ok()
+        // (Notepad saves a byte-order mark in front: with it the file read as no JSON at all)
+        std::fs::read_to_string(p).ok().map(|s| s.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(s))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -53,6 +54,47 @@ pub fn frozen() -> bool {
 
 pub fn save(key: &str, text: &str) {
     try_save(key, text);
+}
+
+/// Before a JSON file of the user's own things (bits, machines) is written again: one that is there but does not
+/// read (edited by hand with a slip, cut short) loads as "nothing", and the next save put the stock list over it.
+/// It is kept beside it as `<name>.bad` first.
+pub fn keep_unreadable(key: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(p) = path_for(key).filter(|_| !frozen()) {
+        keep_unreadable_at(&p);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = key;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_unreadable_at(p: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(p) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    if serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).is_ok() {
+        return false;
+    }
+    let mut bad = p.as_os_str().to_os_string();
+    bad.push(".bad");
+    std::fs::copy(p, bad).is_ok()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod unreadable_tests {
+    #[test]
+    fn a_settings_file_that_does_not_read_is_kept_before_it_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("gcarve-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tools.json");
+        std::fs::write(&p, "{\"tools\": [{\"name\": \"My 1/4 in\",]}").unwrap(); // a slip of the hand
+        assert!(super::keep_unreadable_at(&p));
+        assert!(std::fs::read_to_string(dir.join("tools.json.bad")).unwrap().contains("My 1/4 in"));
+        std::fs::write(&p, "\u{feff}{\"tools\": []}").unwrap(); // good, with Notepad's mark in front
+        std::fs::remove_file(dir.join("tools.json.bad")).unwrap();
+        assert!(!super::keep_unreadable_at(&p) && !dir.join("tools.json.bad").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// `save`, and whether it was written (the browser's storage and a disk can be full)

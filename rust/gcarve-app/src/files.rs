@@ -436,7 +436,7 @@ pub fn save(name: &str, bytes: Vec<u8>, done: Sender<String>) {
         std::thread::spawn(move || {
             let r = pollster_block_on(dialog.save_file());
             let msg = match r {
-                Some(f) => match std::fs::write(f.path(), &bytes) {
+                Some(f) => match gcarve_ui::store::write_file(f.path(), &bytes) {
                     Ok(()) => crate::i18n::tf("Saved {name}", &[("name", &f.path().display())]),
                     Err(e) => crate::i18n::tf("Cannot save {p}: {e}", &[("p", &name), ("e", &e)]),
                 },

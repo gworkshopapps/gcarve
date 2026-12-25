@@ -80,8 +80,11 @@ Section
   ${EndIf}
   ; the software-renderer copy is remade from the new program at its next start
   RMDir /r "$LOCALAPPDATA\GCarve\software-gl"
+  ; a sample that is there stays: people open the samples, change them and press Save
+  SetOverwrite off
   SetOutPath "$INSTDIR\samples"
   File "${SRC}\GCarve-${VERSION}-Windows-x64\samples\*.*"
+  SetOverwrite on
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\GCarve.lnk" "$INSTDIR\gcarve.exe"
   ${If} ${Silent}

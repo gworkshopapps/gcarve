@@ -22,7 +22,16 @@ mod page {
     #[wasm_bindgen(inline_js = r#"
 // on: only an app that waited for gc_copies_open reads them back at its next start; any other keeps to localStorage
 let db = null, full = false, app = "", on = false;
+// two tabs at once: each keeps its own copy (the second one's Discard, or its own work, took the first one's away)
+let slot = "";
 const had = {}, at = k => app + "." + k;
+const free = i => new Promise(r => { try { navigator.locks.request(app + ".copy" + i, { ifAvailable: true }, l => { r(!!l); return l ? new Promise(() => {}) : undefined; }).catch(() => r(false)); } catch (_) { r(true); } });
+const kept = i => { const k = "recover" + (i || ""); try { return had[k] !== undefined || localStorage.getItem(at(k)) !== null; } catch (_) { return had[k] !== undefined; } };
+const claim = async () => {
+  if (typeof navigator === "undefined" || !navigator.locks) return;
+  // a copy nobody is working on first, else the first free place
+  for (const want of [true, false]) for (let i = 0; i < 9; i++) if ((!want || kept(i)) && await free(i)) { slot = i ? String(i) : ""; return; }
+};
 const beside = (k, v) => { try { v === null ? localStorage.removeItem(at(k)) : localStorage.setItem(at(k), v); return true; } catch (_) { return false; } };
 const open = then => {
   try {
@@ -35,7 +44,8 @@ const open = then => {
 // what is kept is read once, before the app starts and asks for it; a database that never answers doesn't hold it up
 export function gc_copies_open(name) {
   on = true; app = name;
-  return new Promise(ready => {
+  return new Promise(done => {
+    const ready = () => { claim().then(done, done); };
     if (typeof indexedDB === "undefined") return ready();
     setTimeout(ready, 3000);
     open(() => {
@@ -53,14 +63,14 @@ export function gc_copies_open(name) {
   });
 }
 export function gc_copies_get(name, k) {
-  app = name;
+  app = name; k += slot;
   let v = null;
   try { v = localStorage.getItem(at(k)); } catch (_) {}
   return v ?? had[k] ?? undefined;
 }
 // undefined takes it away; false = the last one could not be kept
 export function gc_copies_put(name, k, v) {
-  app = name; v = v ?? null;
+  app = name; v = v ?? null; k += slot;
   delete had[k];
   if (!on) return beside(k, v);
   if (!db) { open(() => {}); return beside(k, v); }
@@ -90,14 +100,46 @@ pub async fn ready() {
     let _ = wasm_bindgen_futures::JsFuture::from(page::gc_copies_open(&store::app().to_lowercase())).await;
 }
 
+/// Desktop: this running copy of the app keeps its own safety copy (before `load`). Two at once shared one: the second
+/// offered the first one's live work as lost, and its Discard or its own work took it away. A copy nobody is working on is
+/// taken first, so it is offered. The lock goes with the process, also after a crash.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn claim() {
+    let Some(dir) = store::config_dir().filter(|_| !store::frozen()) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    for want in [true, false] {
+        for n in 0..9 {
+            if want && store::load(&slot_key(n)).is_none() {
+                continue;
+            }
+            let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{KEY}{n}.lock"))) else { continue };
+            if f.try_lock().is_ok() {
+                SLOT.store(n, std::sync::atomic::Ordering::Relaxed);
+                std::mem::forget(f); // held until the process ends
+                return;
+            }
+        }
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+static SLOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+fn slot_key(n: u32) -> String {
+    if n == 0 { KEY.into() } else { format!("{KEY}{n}") }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn key() -> String {
+    slot_key(SLOT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 fn put(text: Option<&str>) -> bool {
     #[cfg(target_arch = "wasm32")]
     return store::frozen() || page::gc_copies_put(&store::app().to_lowercase(), KEY, text);
     #[cfg(not(target_arch = "wasm32"))]
     match text {
-        Some(t) => store::try_save(KEY, t),
+        Some(t) => store::try_save(&key(), t),
         None => {
-            store::remove(KEY);
+            store::remove(&key());
             true
         }
     }
@@ -107,7 +149,7 @@ fn get() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     return page::gc_copies_get(&store::app().to_lowercase(), KEY);
     #[cfg(not(target_arch = "wasm32"))]
-    store::load(KEY)
+    store::load(&key())
 }
 
 pub fn set_dirty(dirty: bool) {
