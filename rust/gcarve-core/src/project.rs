@@ -883,7 +883,7 @@ pub fn load_project(text: &str) -> Result<Document, String> {
                 // a saved 3D model's height map (older projects have only the file path: the app re-reads it)
                 let hm = get(o, "heights");
                 let (nx, ny) = (int(hm, "nx", 0), int(hm, "ny", 0));
-                let h = crate::relief::unpack_heights(&s(hm, "data", ""), (nx.max(0) * ny.max(0)) as usize);
+                let h = crate::relief::unpack_heights(&s(hm, "data", ""), if nx >= 2 && ny >= 2 && i64::from(nx) * i64::from(ny) <= 16_000_000 { (nx * ny) as usize } else { 0 }); // (a file's own numbers: never memory by the GB)
                 if nx >= 2 && ny >= 2 && !h.is_empty() {
                     (r.nx, r.ny, r.height) = (nx, ny, h);
                 }

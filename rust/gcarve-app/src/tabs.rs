@@ -54,6 +54,9 @@ pub fn strip(ui: &mut egui::Ui, labels: &[(String, bool)], cur: usize) -> Option
             let w = (galley.size().x + 44.0).min(220.0);
             let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
             let on = i == cur;
+            crate::widgets::painted_row(ui, &resp, on, name);
+            let cut = galley.size().x + 44.0 > 220.0;
+            let resp = if cut { resp.on_hover_text(name.as_str()) } else { resp }; // the rest of a long name
             let fill = if on { theme::canvas_bg() } else if resp.hovered() { theme::row_hover() } else { Color32::TRANSPARENT };
             ui.painter().rect_filled(r, 5.0, fill);
             let clip = egui::Rect::from_min_max(r.min, egui::pos2(r.right() - 26.0, r.bottom()));

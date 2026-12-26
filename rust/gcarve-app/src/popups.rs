@@ -501,6 +501,8 @@ pub struct Dialogs {
     nest: Option<[String; 2]>,
     nest_rot: usize,
     nest_overflow: bool,
+    /// OK was pressed: this frame shows "Nesting…", the next one does it
+    nest_wait: bool,
     /// 0 bottom-left, 1 bottom-right, 2 top-left, 3 top-right
     nest_corner: u8,
     nest_mirror: bool,
@@ -1279,7 +1281,7 @@ impl Dialogs {
                 keep &= !c;
             });
             if ok {
-                let total = f[5].trim().parse::<f64>().ok().filter(|a| a.abs() > 1e-6 && a.abs() <= 360.0);
+                let total = gcarve_core::expr::typed_number(&f[5]).filter(|a| a.abs() > 1e-6 && a.abs() <= 360.0);
                 let v: Vec<Result<f64, String>> = f[..5].iter().map(|t| units::get(&canvas.doc, t, true)).collect();
                 match v.iter().find(|r| r.is_err()) {
                     Some(Err(e)) => canvas.status = e.clone(),
@@ -1394,9 +1396,23 @@ impl Dialogs {
                 W::checkbox(ui, &mut self.nest_overflow, i18n::t("Overflow onto more sheets")).tip(i18n::t("Parts that don't fit go to the next sheet (a new one is added with the same board)"));
                 ui.label(RichText::new(if self.nest_overflow { i18n::t("Parts that don't fit this sheet are nested on following sheets.") } else { i18n::t("One sheet; parts that don't fit are left where they are.") }).size(11.0).color(crate::theme::text().gamma_multiply(0.5)));
                 let (o, c) = W::ok_cancel(ui);
+                if o && canvas.sel.is_empty() {
+                    canvas.status = i18n::t("Pick the parts to nest first: click them on the drawing").into();
+                }
                 ok |= o && !canvas.sel.is_empty();
                 keep &= !c;
+                if self.nest_wait {
+                    ui.label(i18n::t("Nesting…"));
+                }
             });
+            // one frame with the words on it, then the work: many parts take a while and the window stands still
+            if ok && !self.nest_wait {
+                self.nest_wait = true;
+                ctx.request_repaint();
+                ok = false;
+            } else if std::mem::take(&mut self.nest_wait) {
+                ok = keep;
+            }
             if ok {
                 match (units::get(&canvas.doc, &f[0], true), units::get(&canvas.doc, &f[1], true)) {
                     (Ok(g), Ok(m)) => {

@@ -122,6 +122,10 @@ pub fn try_save(key: &str, text: &str) -> bool {
 pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()); // a link stays a link
+    // a file its owner marked read-only stays: the swap below only needs rights on the folder, and replaced it
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only"));
+    }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp-write", std::process::id()));
     let tmp = path.with_file_name(name);
@@ -132,7 +136,8 @@ pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(path, bytes),
         Err(e) => return Err(e),
     };
-    let done = f.write_all(bytes).and_then(|()| f.sync_all());
+    // (some network drives answer a full sync with "not supported": the write itself went through)
+    let done = f.write_all(bytes).and_then(|()| f.sync_all().or_else(|e| if e.kind() == std::io::ErrorKind::Unsupported { Ok(()) } else { Err(e) }));
     drop(f);
     let done = done.and_then(|()| {
         if let Ok(m) = std::fs::metadata(path) {
@@ -157,6 +162,25 @@ pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("gcarve-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("keep.tlp");
+        std::fs::write(&p, "mine").unwrap();
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm.clone()).unwrap();
+        assert!(super::write_file(&p, b"new").is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&p, perm).unwrap();
+        super::write_file(&p, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// GCARVE_FULL_DISK=<a small mounted disk image>: filled to the last byte, a save fails and the old file stays
     #[test]
     #[ignore]

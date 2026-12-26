@@ -621,6 +621,7 @@ pub fn check(doc: &gcarve_core::document::Document) -> Value {
     let eff: Vec<_> = doc.ops.iter().map(|o| if o.tool >= 0 && (o.tool as usize) < doc.tools.len() { pipeline::tool_for_cut(doc, o.tool as usize) } else { Default::default() }).collect();
     // the issue checks look bits up by their number in the library, not by toolpath
     let by_bit: Vec<_> = (0..doc.tools.len()).map(|i| pipeline::tool_for_cut(doc, i)).collect();
+    let safety = [gcarve_core::cam::safety_issues(&doc.ops, &by_bit, &gen.paths, &doc.material), pipeline::keep_out_issues(doc, &by_bit, &gen.paths)].concat();
     json!({
         "minutes": (gen.minutes.iter().sum::<f64>() * 10.0).round() / 10.0,
         "per_toolpath": doc.ops.iter().zip(&gen.paths).zip(&gen.minutes).zip(&eff).map(|(((o, p), m), t)| {
@@ -634,7 +635,7 @@ pub fn check(doc: &gcarve_core::document::Document) -> Value {
         "warnings": gen.warnings,
         "order_problems": pipeline::order_issues(doc),
         "machine_problems": pipeline::machine_issues(doc, &by_bit),
-        "safety": pipeline::keep_out_issues(doc, &by_bit, &gen.paths),
+        "safety": safety,
         "note": "no tool can promise a safe cut: tell the user to run File › Export Air-Cut Test first",
     })
 }

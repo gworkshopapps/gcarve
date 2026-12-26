@@ -2,6 +2,43 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.86 (2026-12-25)
+
+A second full check before version 1.0, this time by doing the everyday things and looking for anything that loses work or cuts wrong. Please update.
+
+Your work
+- **Safety copies are made while you work.** They used to wait for a 3-second pause, so someone who worked without one had no copy after a crash. Unsaved work in every open tab is in the copy now, not only the one in front.
+- In the browser, a safety copy could be cleared without being offered after two crashes in a row.
+- **Jobs › New project** no longer replaces a project of the same name with an empty one.
+- **One bit changed before the first sign-in on a new computer** no longer replaces your account's own feeds. Only what you changed there wins.
+- A project somebody shared with you stays in Shared with Me until it has really arrived.
+- Very big projects (over 100 MB unpacked) open again after saving.
+- Sign out works without a connection.
+
+Toolpaths and G-code
+- **An open toolpath form is always saved into its own toolpath.** After a shape was deleted beside it, OK could write it over another one.
+- **Duplicate keeps every copy on its own layer.** Toolpaths for a whole layer (cabinet doors, sign batches, cut plans) could cut a copy the wrong way.
+- **A drawing whose own G-code style is not on this computer says so before the export.** It was written as WinCNC under the old style's name.
+- Clamps that are taller than safe Z are part of the safety check, and clearing bits are checked against your spindle's limits.
+- G-code files that don't say inches or mm are pointed out, with a button to read them as mm.
+- Tabs placed by hand go along with Align, Distribute, Nest and typed positions. Toolpaths on a group follow when it is grouped again.
+- 3D models: Mirror works at once.
+
+Easier to use
+- No connection: starter projects, sharing and shared items say so. They stayed on "Sharing…" or said nothing.
+- Send to GCarve in GSketch opens the project (online).
+- **Small screens:** Job Setup and the Tool Library were cut off on both sides in languages with long words, and Export's buttons were below the edge. Every window fits or scrolls now, and messages keep their place at the bottom of a small window.
+- Saving to your account: type a name, press Enter, done.
+- Numbers can be typed with a decimal comma (0,5).
+- Ctrl+Y is Redo, beside Ctrl+Shift+Z.
+- Deleting a template, your own G-code style or machine, or turning down a shared item asks first.
+- Cancel in Job Setup takes back a sheet or unit change made on the way.
+- A list row takes a click on its words, and Enter and Esc work in the first field of a window.
+- GCarve Control finds a machine plugged in after it was opened, and says when there is none.
+- Wide windows such as the machine list scroll on small screens. The light look has no pale marks in GCarve Control.
+- Rows can be seen while moving through them with the keyboard, and screen readers get their names.
+- All texts are in all 13 languages again. In Korean, Hold and Stop have different names.
+
 ## 0.1.85 (2026-12-25)
 
 A full check of the program before version 1.0 found faults nobody had reported yet. They are fixed here. Please update.

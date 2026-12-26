@@ -270,6 +270,28 @@ impl Parser<'_> {
 /// `bare_unit_in`: inches per unit for numbers without a suffix (1 = in, 12 = ft, 1/25.4 = mm). `lookup` resolves a
 /// variable name to inches. Result is in inches; Err holds the message. Plain numbers are unitless factors
 /// ("2in * 3" = 6 in, "6in / 2in" = 3); a unitless result becomes a length in the project unit.
+/// "0,5" as "0.5": how most of the app's languages write it. "1,500" stays as it is (1500 to one reader, 1.5 to the
+/// next) and is refused, never guessed; "0,125" can only be a fraction.
+pub fn decimal_commas(text: &str) -> std::borrow::Cow<'_, str> {
+    let b = text.as_bytes();
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let mut out: Option<Vec<u8>> = None;
+    for i in (0..b.len()).filter(|&i| b[i] == b',' && digit(i + 1)) {
+        let from = (0..i).rev().take_while(|&k| digit(k)).last().unwrap_or(i);
+        let to = (i + 1..).take_while(|&k| digit(k)).last().unwrap_or(i);
+        let alone = (from == 0 || !matches!(b[from - 1], b'.' | b',')) && !matches!(b.get(to + 1), Some(b'.' | b','));
+        if alone && (to - i != 3 || b[from..i].iter().all(|&c| c == b'0')) {
+            out.get_or_insert_with(|| b.to_vec())[i] = b'.';
+        }
+    }
+    out.and_then(|v| String::from_utf8(v).ok()).map_or(text.into(), Into::into)
+}
+
+/// A plain typed number (a count, a feed, an angle), with a decimal point or comma.
+pub fn typed_number(text: &str) -> Option<f64> {
+    decimal_commas(text.trim()).parse::<f64>().ok()
+}
+
 pub fn eval_expr(text: &str, bare_unit_in: f64, lookup: &dyn Fn(&str) -> Option<f64>) -> Result<f64, String> {
     let (v, len) = eval_expr_dim(text, bare_unit_in, &|n| lookup(n).map(|v| (v, true)))?;
     Ok(if len { v } else { v * bare_unit_in })
@@ -277,6 +299,7 @@ pub fn eval_expr(text: &str, bare_unit_in: f64, lookup: &dyn Fn(&str) -> Option<
 
 /// Like `eval_expr` but keeps the dimension: lookup and result are (value, is_length); lengths in inches.
 pub fn eval_expr_dim(text: &str, bare_unit_in: f64, lookup: &dyn Fn(&str) -> Option<(f64, bool)>) -> Result<(f64, bool), String> {
+    let text = &*decimal_commas(text);
     let mut p = Parser { src: text, s: text.as_bytes(), i: 0, bare: bare_unit_in, lookup, err: String::new(), depth: 0 };
     let mut r = p.expr();
     p.ws();
@@ -385,5 +408,18 @@ mod tests {
         assert_eq!(strtod(b"0x1.8p1"), (3.0, 7));
         assert_eq!(strtod(b"0xg"), (0.0, 1));
         assert_eq!(strtod(b".5.5"), (0.5, 2));
+    }
+
+    #[test]
+    fn a_decimal_comma_is_read_and_a_thousands_comma_is_not_guessed() {
+        let ev = |t: &str| eval_expr(t, 1.0, &|_| None);
+        for (t, v) in [("0,5", 0.5), ("12,75", 12.75), ("0,125", 0.125), (",5", 0.5), ("-1,5", -1.5), ("1,5 + 0,25", 1.75), ("2*1,5", 3.0)] {
+            assert!(ev(t).is_ok_and(|x| (x - v).abs() < 1e-9), "{t}: {:?}", ev(t));
+        }
+        assert!((ev("25,4mm").unwrap() - 1.0).abs() < 1e-9);
+        for t in ["1,500", "12,000", "1,2,3", "1,250.50", "1.250,5", "5,"] {
+            assert!(ev(t).is_err() && super::typed_number(t).is_none(), "{t}: {:?}", ev(t));
+        }
+        assert_eq!((super::typed_number(" 0,5 "), super::typed_number("18000")), (Some(0.5), Some(18000.0)));
     }
 }

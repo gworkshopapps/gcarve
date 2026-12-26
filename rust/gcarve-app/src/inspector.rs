@@ -272,7 +272,7 @@ fn properties(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas) {
         ui.horizontal(|ui| {
             ui.add_sized([44.0, 20.0], egui::Label::new(RichText::new(i18n::t("Rotate")).color(if sel > 0 { theme::text() } else { theme::text_disabled() })));
             let r = theme::unit_field(ui, &mut sh.rot_text, "°", 70.0).tip(i18n::t("Angle in degrees; Enter turns counter-clockwise. Drag the round handle above the selection to rotate by hand (Shift = 15° steps)."));
-            let deg = sh.rot_text.trim().trim_end_matches('°').trim().parse::<f64>().ok().filter(|d| d.is_finite());
+            let deg = gcarve_core::expr::typed_number(sh.rot_text.trim().trim_end_matches('°')).filter(|d| d.is_finite());
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let ccw = ui.add_enabled(deg.is_some(), egui::Button::new("↺")).tip(i18n::t("Rotate counter-clockwise by this angle around the pivot")).clicked();
             let cw = ui.add_enabled(deg.is_some(), egui::Button::new("↻")).tip(i18n::t("Rotate clockwise by this angle around the pivot")).clicked();
@@ -365,14 +365,12 @@ fn tour_card(ui: &mut egui::Ui, sh: &mut Shell, doc: &gcarve_core::document::Doc
     let first = steps.iter().position(|s| !s.4);
     egui::Frame::new().fill(theme::field()).corner_radius(6).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| { // (the heading ran under the button in longer languages)
             ui.label(RichText::new(i18n::tf("GETTING STARTED  {n} / 5", &[("n", &steps.iter().filter(|s| s.4).count())])).size(10.0).family(crate::widgets::bold_family()).color(theme::accent()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // at the top where people look first; stays hidden for good (tour.json), Help › Getting Started brings it back
-                if ui.small_button(i18n::t("Skip the guide")).on_hover_text(i18n::t("Hides it for good. Help › Getting Started Guide shows it again")).clicked() {
-                    sh.push("tour:hide");
-                }
-            });
+            // at the top where people look first; stays hidden for good (tour.json), Help › Getting Started brings it back
+            if ui.small_button(i18n::t("Skip the guide")).on_hover_text(i18n::t("Hides it for good. Help › Getting Started Guide shows it again")).clicked() {
+                sh.push("tour:hide");
+            }
         });
         for (i, (title, hint, cmd, button, done)) in steps.iter().enumerate() {
             ui.add_space(4.0);

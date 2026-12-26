@@ -151,6 +151,13 @@ impl Canvas {
         }
         self.doc.checkpoint();
         let g = self.doc.new_group_id();
+        // a toolpath on a group that goes into this one as a whole goes along (it cut nothing afterwards)
+        for op in self.doc.ops.iter_mut().filter(|o| o.group_scope > 0) {
+            let mut of = self.doc.shapes.iter().filter(|s| s.group == op.group_scope).peekable();
+            if of.peek().is_some() && of.all(|s| self.sel.contains(&s.id)) {
+                op.group_scope = g;
+            }
+        }
         for id in self.sel.clone() {
             if let Some(s) = self.doc.find_mut(id) {
                 s.group = g;
@@ -267,12 +274,20 @@ impl Canvas {
 
     /// Tabs placed by hand on the selected shapes, which were just moved, turned or scaled by `m`, go along.
     pub(crate) fn tabs_follow(&mut self, m: &Affine) {
+        self.tabs_follow_each(&[(self.sel.iter().copied().collect(), *m)]);
+    }
+
+    /// The same with a move for each part (align, distribute, nest). A tab that now lands on a part's outline sat on it
+    /// before; each tab goes with one part.
+    pub(crate) fn tabs_follow_each(&mut self, moves: &[(Vec<i32>, Affine)]) {
         let doc = &mut self.doc;
         for op in doc.ops.iter_mut().filter(|o| !o.tab_points.is_empty()) {
             for p in &mut op.tab_points {
-                let q = m.apply(pt(p[0], p[1]));
-                let on = |p: Pt| doc.shapes.iter().filter(|s| self.sel.contains(&s.id)).any(|s| gcarve_core::geom::nearest(&s.c, p).d < 0.01);
-                if on(q) && !on(pt(p[0], p[1])) {
+                let to = moves.iter().find_map(|(ids, m)| {
+                    let q = m.apply(pt(p[0], p[1]));
+                    doc.shapes.iter().filter(|s| ids.contains(&s.id)).any(|s| gcarve_core::geom::nearest(&s.c, q).d < 0.01).then_some(q)
+                });
+                if let Some(q) = to {
                     *p = [q.x, q.y];
                 }
             }
@@ -299,14 +314,19 @@ impl Canvas {
         }
         self.doc.checkpoint();
         let sel = std::mem::take(&mut self.sel);
+        self.drop_shapes(&sel);
+        self.mutated();
+    }
+
+    /// Takes shapes out. Toolpaths follow: the ids go, and toolpaths left with no shapes go too.
+    pub(crate) fn drop_shapes(&mut self, gone: &std::collections::BTreeSet<i32>) {
         let bare = self.doc.bare_ops();
-        self.doc.shapes.retain(|s| !sel.contains(&s.id));
-        // toolpaths follow their shapes: drop the deleted ids, and drop toolpaths left with no shapes
+        self.doc.shapes.retain(|s| !gone.contains(&s.id));
         for op in &mut self.doc.ops {
-            op.shape_ids.retain(|id| !sel.contains(id));
+            op.shape_ids.retain(|id| !gone.contains(id));
         }
         self.doc.drop_emptied_ops(&bare);
-        self.mutated();
+        self.sel.retain(|id| !gone.contains(id));
     }
 
     /// right-click a dimension › Make Horizontal / Vertical / Aligned
@@ -400,6 +420,7 @@ impl Canvas {
         self.doc.checkpoint();
         let layer = self.selected().and_then(|id| self.doc.find(id)).map(|s| s.layer).unwrap_or(self.doc.active_layer);
         let clip = save_clip(&self.doc, &self.sel);
+        let layers = self.doc.shapes.iter().filter(|s| self.sel.contains(&s.id) && !s.c.nodes.is_empty()).map(|s| s.layer).collect();
         let keep = self.doc.active_layer;
         self.doc.active_layer = layer;
         let off = 12.0 / self.zoom();
@@ -407,7 +428,18 @@ impl Canvas {
         self.sel = load_clip(&clip, &mut self.doc, pt(off, -off));
         self.doc.drop_covered_ops(before);
         self.doc.active_layer = keep;
+        self.keep_layers(layers);
         self.mutated();
+    }
+
+    /// The pasted shapes (`sel`) go on these layers, in document order: the clip holds the shapes in that order and the
+    /// new ids count up in it. (All on one layer, a whole-layer toolpath cut the copy of a door's panel through.)
+    pub(crate) fn keep_layers(&mut self, layers: Vec<i32>) {
+        for (id, layer) in self.sel.clone().into_iter().zip(layers) {
+            if let Some(s) = self.doc.find_mut(id) {
+                s.layer = layer;
+            }
+        }
     }
 
     /// Copies as GCarve clip JSON: kept internally and put on the OS clipboard (Qt: application/x-gcarve-clip + text).
@@ -637,8 +669,7 @@ impl Canvas {
         self.sel = [id].into();
         if pieces.is_empty() {
             self.doc.checkpoint();
-            self.doc.shapes.retain(|s| s.id != id);
-            self.sel.clear();
+            self.drop_shapes(&[id].into());
             self.mutated();
         } else {
             self.replace_selection(pieces, i18n::t("Trim"), false);
@@ -1342,6 +1373,7 @@ impl Canvas {
         }
         self.doc.checkpoint();
         self.break_constraints_on_move();
+        let mut moves = Vec::new();
         for un in self.selection_units() {
             let b = un.b;
             let (dx, dy) = match mode {
@@ -1354,12 +1386,14 @@ impl Canvas {
                 _ => (0.0, 0.0),
             };
             if dx != 0.0 || dy != 0.0 {
-                for id in un.ids {
-                    let s = self.doc.find_mut(id).unwrap();
+                for id in &un.ids {
+                    let s = self.doc.find_mut(*id).unwrap();
                     s.c = transformed(&s.c, &Affine::translate(dx, dy));
                 }
+                moves.push((un.ids, Affine::translate(dx, dy)));
             }
         }
+        self.tabs_follow_each(&moves);
         self.status = i18n::tf("Aligned {sel} shapes ({mode})", &[("sel", &(self.sel.len())), ("mode", &mode)]);
         self.mutated();
     }
@@ -1390,17 +1424,21 @@ impl Canvas {
         } else {
             gap
         };
+        let mut moves = Vec::new();
         let mut cursor = start(&items[0].b);
         for it in &items {
             let d = cursor - start(&it.b);
             if d.abs() > 1e-12 {
+                let m = if h { Affine::translate(d, 0.0) } else { Affine::translate(0.0, d) };
                 for id in &it.ids {
                     let s = self.doc.find_mut(*id).unwrap();
-                    s.c = transformed(&s.c, &if h { Affine::translate(d, 0.0) } else { Affine::translate(0.0, d) });
+                    s.c = transformed(&s.c, &m);
                 }
+                moves.push((it.ids.clone(), m));
             }
             cursor += size(&it.b) + g;
         }
+        self.tabs_follow_each(&moves);
         self.status = if gap < 0.0 { i18n::tf("Distributed {items} shapes evenly", &[("items", &(items.len()))]) } else { i18n::tf("Spaced {items} shapes {gap} apart", &[("items", &(items.len())), ("gap", &(units::fmt(&self.doc, gap)))]) };
         self.mutated();
     }
@@ -1679,6 +1717,7 @@ impl Canvas {
         }
         let mut placed = 0;
         let mut unplaced = Vec::new();
+        let mut moves: Vec<(Vec<i32>, Affine)> = Vec::new(); // the same moves by shape, for the hand-placed tabs
         let mut moved: Vec<(Vec<Pt>, Affine)> = Vec::new(); // each placed part: its old outline and its move (board coordinates)
         for (k, &root) in roots.iter().enumerate() {
             if !places[k].placed {
@@ -1687,6 +1726,7 @@ impl Canvas {
             }
             let m = Affine::translate(places[k].offset.x, places[k].offset.y) * Affine::rotate(places[k].rotation) * Affine::scale(if places[k].mirror { -1.0 } else { 1.0 }, 1.0);
             moved.push((parts[k].outline.iter().map(|q| flip.apply(*q)).collect(), flip * m * flip));
+            moves.push(((0..n).filter(|&i| top(i) == root).map(|i| ids[i]).collect(), flip * m * flip));
             for (i, id) in ids.iter().enumerate() {
                 if top(i) == root {
                     let s = self.doc.find_mut(*id).unwrap();
@@ -1696,6 +1736,7 @@ impl Canvas {
             placed += 1;
         }
         mirror_all(&mut self.doc);
+        self.tabs_follow_each(&moves);
         let backs = self.follow_on_back_sides(&moved);
         self.status = if placed == roots.len() { i18n::tf("Nested {placed} part(s) on the board", &[("placed", &placed)]) } else { i18n::tf("Nested {placed} of {roots} part(s); the rest don't fit on this board", &[("placed", &placed), ("roots", &(roots.len()))]) };
         if fillers > 0 {

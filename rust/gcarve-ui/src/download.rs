@@ -23,7 +23,7 @@ pub struct Pace {
     pub crawl: u64,
     pub swaps: u32,
 }
-pub const PACE: Pace = Pace { quiet: Duration::from_secs(30), watch: Duration::from_secs(5), crawl: 100 * 1024, swaps: 6 };
+pub const PACE: Pace = Pace { quiet: Duration::from_secs(15), watch: Duration::from_secs(5), crawl: 100 * 1024, swaps: 6 };
 
 pub const STOPPED: &str = "stopped";
 pub const WRONG_SUM: &str = "the download doesn't match its checksum";

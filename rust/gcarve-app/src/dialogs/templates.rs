@@ -17,6 +17,8 @@ pub struct TemplatesDialog {
     summary: String,
     failed: bool,
     renaming: Option<(usize, String)>,
+    /// the template whose Delete waits for a yes, by its place and name
+    sure: Option<(usize, String)>,
 }
 
 impl TemplatesDialog {
@@ -79,10 +81,17 @@ impl TemplatesDialog {
                                 self.renaming = Some((i, e.t.name.clone()));
                             }
                             if IconButton::new("delete").size(15.0).padding(4.0).tip(i18n::t("Delete")).show(ui).clicked() {
-                                delete = Some(i);
+                                self.sure = Some((i, e.t.name.clone()));
                             }
                         });
                     });
+                    if self.sure.as_ref().is_some_and(|(k, n)| *k == i && *n == e.t.name) {
+                        match crate::widgets::sure(ui, &i18n::tf("Delete “{name}”?", &[("name", &e.t.name)]), i18n::t("Delete")) {
+                            Some(true) => (delete, self.sure) = (Some(i), None),
+                            Some(false) => self.sure = None,
+                            None => {}
+                        }
+                    }
                     if r.double_clicked() {
                         apply = Some(i);
                     }

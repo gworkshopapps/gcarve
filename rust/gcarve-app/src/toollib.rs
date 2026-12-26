@@ -15,6 +15,12 @@ pub fn load() -> Vec<Tool> {
 }
 
 pub fn save(tools: &[Tool]) {
+    crate::library::bits_changed(&load(), tools);
+    store(tools);
+}
+
+/// The file alone (`save` also notes what changed on this device).
+pub fn store(tools: &[Tool]) {
     crate::store::keep_unreadable(KEY);
     crate::store::save(KEY, &tool_library_to_json(tools));
     crate::library::touched(); // goes up to the account (App::sync_library)

@@ -817,11 +817,15 @@ pub fn load(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Loaded::Error(crate::i18n::tf("That file is {mb} MB; GCarve opens files up to {max} MB. A drawing this big is usually full of pictures or far too many points: simplify it in the program that made it.", &[("mb", &(bytes.len() >> 20)), ("max", &(MAX_IMPORT_BYTES >> 20))]));
     }
+    load_plain(doc, name, bytes)
+}
+
+fn load_plain(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
     let mut ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     // GSketch 0.1.35+ saves .gsk gzipped; our own project types are read the same way, plain or gzipped
     if matches!(ext.as_str(), "gsk" | "tlp" | "tlpt") && bytes.starts_with(&[0x1f, 0x8b]) {
         return match gunzip(bytes) {
-            Some(plain) if !plain.starts_with(&[0x1f, 0x8b]) => load(doc, name, &plain),
+            Some(plain) if !plain.starts_with(&[0x1f, 0x8b]) => load_plain(doc, name, &plain), // (over the import limit is fine: we wrote it)
             _ => Loaded::Error(i18n::t("That file is damaged.").to_string()),
         };
     }

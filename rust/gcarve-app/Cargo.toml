@@ -27,7 +27,7 @@ chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 crc32fast = "1"      # checksums for the .zip of a web export (already in the tree through png)
 miniz_oxide = "0.8"  # gunzip for GSketch .gsk saves (already in the tree through gcarve-core)
-serde_json = "1"   # G-code header timestamp (same wording as the Qt app)
+serde_json = { version = "1", features = ["raw_value"] }   # G-code header timestamp (same wording as the Qt app)
 rfd = "0.17"   # file picker: native dialogs, and the browser's file input on the web
 tiff = "0.11"   # TIFFs image refuses (files::picture)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }   # Trace Image (dialogs/trace.rs)

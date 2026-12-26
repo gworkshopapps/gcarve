@@ -1,0 +1,416 @@
+//! The second review before 1.0 (2026-12-25): "look for show stopping errors in typical actions". Each test does the action.
+use super::*;
+use egui_kittest::kittest::Queryable;
+use gcarve_core::document::{Op, OpType};
+use gcarve_core::geom::{bounds, make_rect, pt, Affine};
+
+type H = egui_kittest::Harness<'static, App>;
+
+fn app() -> H {
+    crate::ui_e2e::sandbox();
+    let mut h: H = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(400).build_eframe(|cc| App::new(cc));
+    h.run_steps(4);
+    h
+}
+fn profile(name: &str, ids: &[i32]) -> Op {
+    Op { kind: OpType::Profile, name: name.into(), shape_ids: ids.to_vec(), depth: 0.25, tool: 0, ..Default::default() }
+}
+fn wait(h: &mut H, done: impl Fn(&App) -> bool) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if done(h.state()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("never happened: {}", h.state().message);
+}
+
+/// Jobs › New project with the name of a project that is there replaced it with an empty one, unasked.
+#[test]
+fn a_new_project_in_a_job_never_replaces_one() {
+    let dir = std::env::temp_dir().join(format!("gcarve-job-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Door.tlp"), b"my work").unwrap();
+    let mut j = crate::jobs::Jobs::load(); // (frozen: nothing of the real settings)
+    assert!(j.new_project(&dir, "Door").is_none() && j.status.contains("Door"), "{}", j.status);
+    assert_eq!(std::fs::read(dir.join("Door.tlp")).unwrap(), b"my work");
+    let p = j.new_project(&dir, "../A/C sign?").unwrap();
+    assert_eq!((p.parent(), p.exists()), (Some(dir.as_path()), true), "{p:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A drawing whose own G-code style is not on this computer was written as WinCNC under the old style's name.
+#[test]
+fn an_unknown_gcode_style_is_said_before_the_export() {
+    let mut h = app();
+    let a = h.state_mut();
+    let id = a.canvas.doc.add(make_rect(1.0, 1.0, 9.0, 9.0), None);
+    a.canvas.doc.ops.push(profile("Cut", &[id]));
+    a.canvas.mutated();
+    a.run(&egui::Context::default(), "export");
+    assert!(!a.export.take().unwrap().issues.iter().any(|i| i.contains("not on this computer")));
+    a.canvas.doc.material.post = "my-uploaded-post".into();
+    a.canvas.doc.sync_sheet();
+    a.canvas.mutated();
+    a.run(&egui::Context::default(), "export");
+    let first = a.export.as_ref().unwrap().issues[0].clone();
+    assert!(first.contains("my-uploaded-post") && first.contains("not on this computer"), "{first}");
+}
+
+/// No connection: the starter project said nothing at all, Share stayed on "Sharing…" for good.
+#[test]
+fn what_was_asked_of_the_account_and_failed_is_said() {
+    let mut h = app();
+    h.state_mut().cloud.base = "http://127.0.0.1:9".into();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, "sample:welcome-sign");
+    wait(&mut h, |a| a.cloud.busy == 0 && !a.cloud.asked);
+    assert!(h.state().message.contains("Can't reach"), "{}", h.state().message);
+    // Share: can be pressed again
+    let a = h.state_mut();
+    let mut d = dialogs::community::ShareDialog::new(&a.canvas.doc, "x");
+    assert!(!d.test_sending());
+    a.cam.share = Some(d);
+    a.cloud.community_share(&ctx, serde_json::json!({}));
+    wait(&mut h, |a| a.cloud.busy == 0 && !a.cloud.asked);
+    assert!(!h.state_mut().cam.share.as_mut().unwrap().test_sending(), "still on Sharing…");
+    // signed out offline: the next person at this computer isn't in the account
+    let a = h.state_mut();
+    a.cloud.user = Some(serde_json::from_str(r#"{"email":"a@example.com"}"#).unwrap());
+    a.cloud.sign_out(&ctx);
+    assert!(a.cloud.user.is_none());
+}
+
+/// The form of toolpath B open, a shape deleted (toolpath A goes with it), OK: B's form was written over C.
+#[test]
+fn an_open_toolpath_form_is_saved_into_its_own_toolpath() {
+    let mut h = app();
+    let ids: Vec<i32> = (0..3).map(|k| h.state_mut().canvas.doc.add(make_rect(k as f64 * 5.0, 1.0, k as f64 * 5.0 + 3.0, 4.0), None)).collect();
+    for (n, id) in ["A", "B", "C"].iter().zip(&ids) {
+        h.state_mut().canvas.doc.ops.push(profile(n, &[*id]));
+    }
+    h.state_mut().canvas.mutated();
+    h.state_mut().shell.push("opedit:1");
+    h.run_steps(4);
+    h.state_mut().cam.op.as_mut().expect("form").op.climb ^= true;
+    let climb = h.state().cam.op.as_ref().unwrap().op.climb;
+    h.state_mut().canvas.sel = [ids[0]].into();
+    h.state_mut().canvas.delete_selected();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let ops = &h.state().canvas.doc.ops;
+    assert_eq!(ops.iter().map(|o| (o.name.as_str(), o.shape_ids.clone())).collect::<Vec<_>>(), [("B", vec![ids[1]]), ("C", vec![ids[2]])]);
+    assert_eq!((ops[0].climb, ops[1].climb), (climb, !climb));
+    // its own shapes deleted: the form closes, nothing is written
+    h.state_mut().shell.push("opedit:0");
+    h.run_steps(4);
+    h.state_mut().canvas.sel = [ids[1]].into();
+    h.state_mut().canvas.delete_selected();
+    h.run_steps(3);
+    assert!(h.state().cam.op.is_none() && h.state().canvas.doc.ops.len() == 1 && h.state().canvas.doc.ops[0].name == "C");
+}
+
+/// Duplicate put every copy on one layer: a toolpath for a whole layer cut a door's panel through.
+#[test]
+fn a_duplicate_stays_on_its_layers() {
+    let mut c = Canvas::default();
+    let (o, p) = (c.doc.layer_named("Door outlines"), c.doc.layer_named("Door panels"));
+    let a = c.doc.add(make_rect(0.0, 0.0, 10.0, 20.0), Some(o));
+    let b = c.doc.add(make_rect(2.0, 2.0, 8.0, 18.0), Some(p));
+    c.sel = [a, b].into();
+    c.duplicate();
+    let on = |l: i32| c.doc.shapes.iter().filter(|s| s.layer == l).map(|s| bounds(&s.c).w().round()).collect::<Vec<_>>();
+    assert_eq!((on(o), on(p)), (vec![10.0, 10.0], vec![6.0, 6.0]));
+}
+
+/// Unsaved work in another tab was not in the safety copy: a crash took it.
+#[test]
+fn every_unsaved_tab_is_in_the_safety_copy() {
+    let mut h = app();
+    let a = h.state_mut();
+    a.canvas.doc.add(make_rect(0.0, 0.0, 1.0, 1.0), None);
+    a.canvas.mutated();
+    a.name = "First \"one\"".into();
+    assert_eq!(App::copied_drawings("x", &a.safety_copy()).len(), 1);
+    a.new_tab();
+    a.canvas.doc.add(make_rect(0.0, 0.0, 2.0, 2.0), None);
+    a.canvas.doc.add(make_rect(0.0, 0.0, 3.0, 3.0), None);
+    a.canvas.mutated();
+    a.name = "Second".into();
+    let copy = a.safety_copy();
+    let l = App::copied_drawings("Second", &copy);
+    assert_eq!(l.iter().map(|(n, j)| (n.as_str(), project::load_project(j).unwrap().shapes.len())).collect::<Vec<_>>(), [("First \"one\"", 1), ("Second", 2)]);
+    // and both come back
+    let mut h = app();
+    h.state_mut().recover = Some(crate::recover::Recovery { name: "Second".into(), time_ms: 0.0, json: copy });
+    h.run_steps(3);
+    h.get_by_label("Restore").click();
+    h.run_steps(4);
+    let a = h.state();
+    assert_eq!((a.tabs.len(), a.canvas.doc.shapes.len(), a.canvas.dirty), (2, 2, true), "{}", a.message);
+}
+
+/// Job Setup: a unit or sheet change on the way applied what was typed, and Cancel left it so.
+#[test]
+fn cancel_in_job_setup_gives_everything_back() {
+    let mut h = app();
+    let was = (h.state().canvas.doc.sheets.len(), h.state().canvas.doc.material.clone(), h.state().canvas.doc.bare_unit_in);
+    h.state_mut().shell.push("job");
+    h.run_steps(4);
+    h.state_mut().cam.job.as_mut().unwrap().test_sheet = Some(-1);
+    h.run_steps(4);
+    assert_eq!(h.state().canvas.doc.sheets.len(), was.0 + 1);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    let d = &h.state().canvas.doc;
+    assert_eq!((d.sheets.len(), &d.material, d.bare_unit_in), (was.0, &was.1, was.2));
+    // the unit is one undo step with the board
+    let mut d = gcarve_core::document::Document::default();
+    d.checkpoint();
+    d.bare_unit_in = 1.0 / 25.4;
+    d.undo();
+    assert_eq!(d.bare_unit_in, 1.0);
+}
+
+#[test]
+fn toolpaths_follow_what_happens_to_their_shapes() {
+    let mut c = Canvas::default();
+    let ids: Vec<i32> = (0..3).map(|k| c.doc.add(make_rect(k as f64 * 5.0, k as f64, k as f64 * 5.0 + 3.0, k as f64 + 3.0), None)).collect();
+    // grouped again with one more: a toolpath on the group cut nothing
+    c.sel = [ids[0], ids[1]].into();
+    c.group_selection();
+    let g = c.doc.find(ids[0]).unwrap().group;
+    c.doc.ops.push(Op { group_scope: g, ..profile("Group", &[]) });
+    c.sel = ids.iter().copied().collect();
+    c.group_selection();
+    assert_eq!(c.doc.op_shape_ids(&c.doc.ops[0]).len(), 3);
+    c.ungroup_selection();
+    // tabs placed by hand go along with Align, a typed X and a move along the edge they sit on
+    let mut c = Canvas::default();
+    let (a, b) = (c.doc.add(make_rect(0.0, 0.0, 3.0, 3.0), None), c.doc.add(make_rect(10.0, 5.0, 12.0, 6.0), None));
+    c.doc.ops.push(Op { tab_points: vec![[11.0, 5.0]], ..profile("Tabs", &[b]) });
+    c.sel = [b].into();
+    c.sel_changed();
+    c.transform_selection(&Affine::translate(0.5, 0.0));
+    assert_eq!(c.doc.ops[0].tab_points, [[11.5, 5.0]]);
+    c.set_selection_field("x", "20", false);
+    assert_eq!(c.doc.ops[0].tab_points, [[21.0, 5.0]]);
+    c.sel = [a, b].into();
+    c.sel_changed();
+    c.align_objects("bottom");
+    assert_eq!(c.doc.ops[0].tab_points, [[21.0, 0.0]]);
+    // a size of 0 is refused, nothing moves
+    c.sel = [b].into();
+    c.sel_changed();
+    let (n, r) = (c.doc.find(b).unwrap().c.clone(), c.doc.can_undo());
+    c.set_selection_field("w", "0", false);
+    assert_eq!((c.doc.find(b).unwrap().c == n, c.doc.can_undo()), (true, r));
+    let _ = pt(0.0, 0.0);
+}
+
+/// Only the open sheet's board followed a renamed variable.
+#[test]
+fn a_renamed_variable_is_renamed_on_every_sheet() {
+    let mut c = Canvas::default();
+    c.doc.variables.push(gcarve_core::document::Variable { name: "len".into(), expr: "30".into() });
+    c.doc.sync_sheet();
+    c.doc.sheets.push(c.doc.material.clone());
+    c.doc.sheets[1].bind.insert("w".into(), "len + 2".into());
+    c.rename_variable("len", "length");
+    assert_eq!(c.doc.sheets[1].bind["w"], "length + 2");
+}
+
+/// Save pressed while signed out only said "Sign in", not why.
+#[test]
+fn save_signed_out_on_the_web_says_what_the_account_is_for() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    h.state_mut().save_to_cloud(&ctx);
+    assert!(h.state().account.open && h.state().account.reason.contains("Download Project"));
+}
+
+/// The copy waited for 3 s without an edit: someone who worked on without a pause had none, and a crash took it all.
+/// (GBurn's find, 2026-12-25)
+#[test]
+fn a_safety_copy_is_made_while_editing_goes_on() {
+    let mut h = app();
+    let a = h.state_mut();
+    let ctx = egui::Context::default();
+    let (mut kept, mut copies) = (a.recover_kept, 0);
+    for k in 0..20 {
+        a.canvas.doc.add(make_rect(k as f64, 0.0, k as f64 + 0.5, 1.0), None);
+        a.canvas.mutated();
+        ctx.run_ui(egui::RawInput { time: Some(100.0 + k as f64), ..Default::default() }, |ui| a.recover_tick(ui.ctx())).textures_delta.clear();
+        copies += usize::from(std::mem::replace(&mut kept, a.recover_kept) != a.recover_kept);
+    }
+    assert!((4..=7).contains(&copies), "{copies} copies in 20 s of one edit a second");
+}
+
+/// GBurn's find: behind "Unsaved changes" Delete emptied the design, and Save then saved it so.
+#[test]
+fn keys_do_not_reach_the_drawing_behind_a_question() {
+    let mut h = app();
+    let id = h.state_mut().canvas.doc.add(make_rect(1.0, 1.0, 9.0, 9.0), None);
+    h.state_mut().canvas.sel = [id].into();
+    h.state_mut().canvas.mutated();
+    let was = h.state().canvas.doc.shapes.clone();
+    let press = |h: &mut H| {
+        for k in [egui::Key::Delete, egui::Key::ArrowRight, egui::Key::Backspace] {
+            h.key_press(k);
+            h.run_steps(2);
+        }
+    };
+    h.state_mut().shell.push("closetab");
+    h.run_steps(2); // the question is on the screen
+    assert!(h.state().confirm.is_some(), "asked: {}", h.state().canvas.dirty);
+    press(&mut h);
+    assert!(h.state().confirm.is_some(), "still asked");
+    assert_eq!(h.state().canvas.doc.shapes, was);
+    h.state_mut().confirm = None;
+    h.state_mut().recover = Some(crate::recover::Recovery { name: "x".into(), time_ms: 0.0, json: "{}".into() });
+    h.run_steps(1);
+    press(&mut h);
+    assert!(h.state().recover.is_some() && h.state().canvas.doc.shapes == was);
+    h.state_mut().recover = None;
+    h.run_steps(3);
+    press(&mut h);
+    assert!(h.state().canvas.doc.shapes.is_empty(), "without a question they do work");
+}
+
+/// A click on the words of a row (GBurn: only a row's empty part worked): every list of the app that picks something.
+#[test]
+fn a_click_on_the_words_of_a_row_picks_it() {
+    let click = |h: &mut H, words: &str| {
+        let at = h.get_all_by_label_contains(words).filter(|n| n.rect().width() > 1.0).map(|n| n.rect()).min_by(|a, b| a.area().total_cmp(&b.area())).unwrap_or_else(|| panic!("no {words}"));
+        let pos = at.left_center() + egui::vec2(8.0, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+    };
+    let mut h = app();
+    h.state_mut().shell.push("posts");
+    h.run_steps(4);
+    for c in "mach3".chars() {
+        h.event(egui::Event::Text(c.to_string()));
+    }
+    h.run_steps(4);
+    click(&mut h, "Mach3 / Mach4 (mm, .tap)");
+    assert_eq!(h.state().canvas.doc.material.post, "mach3-mm", "G-code styles");
+}
+
+/// The keys everybody presses, in the whole window: each does its job (a change to the shared key table took some away
+/// from another app, 2026-12-25).
+#[test]
+fn the_everyday_keys_do_their_job_in_the_window() {
+    use egui::{Event, Key, Modifiers as M};
+    let mut h = app();
+    let ids: Vec<i32> = (0..2).map(|k| h.state_mut().canvas.doc.add(make_rect(k as f64 * 5.0, 1.0, k as f64 * 5.0 + 3.0, 4.0), None)).collect();
+    h.state_mut().canvas.mutated();
+    let n = |h: &H| h.state().canvas.doc.shapes.len();
+    let key = |h: &mut H, k: Key, m: M| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(3);
+    };
+    key(&mut h, Key::A, M::COMMAND);
+    assert_eq!(h.state().canvas.sel.len(), 2, "Select All");
+    // the system tells of the clipboard keys as events of their own
+    h.event(Event::Copy);
+    h.run_steps(2);
+    let clip = h.state().canvas.clip.clone();
+    h.event(Event::Paste(clip.clone()));
+    h.run_steps(2);
+    assert_eq!(n(&h), 4, "Copy, Paste");
+    h.event(Event::Cut);
+    h.run_steps(2);
+    assert_eq!(n(&h), 2, "Cut");
+    key(&mut h, Key::Z, M::COMMAND);
+    assert_eq!(n(&h), 4, "Undo");
+    key(&mut h, Key::Y, M::COMMAND);
+    assert_eq!(n(&h), 2, "Redo with Y");
+    key(&mut h, Key::Z, M::COMMAND);
+    key(&mut h, Key::Z, M::COMMAND | M::SHIFT);
+    assert_eq!(n(&h), 2, "Redo");
+    h.state_mut().canvas.sel = [ids[0]].into();
+    key(&mut h, Key::Delete, M::NONE);
+    assert_eq!(n(&h), 1, "Delete");
+    // Esc: a half-drawn line, then the selection; an open window first of all
+    h.state_mut().canvas.tool = Tool::Polyline;
+    h.state_mut().canvas.poly = vec![pt(0.0, 0.0), pt(1.0, 1.0)];
+    h.state_mut().shell.push("prefs");
+    h.run_steps(4);
+    assert!(h.state().cam.prefs_open);
+    key(&mut h, Key::Escape, M::NONE);
+    assert!(!h.state().cam.prefs_open && h.state().canvas.poly.len() == 2, "Esc closes the window and only that");
+    key(&mut h, Key::Escape, M::NONE);
+    assert!(h.state().canvas.poly.is_empty(), "Esc ends the line");
+    // Save writes the file it was opened from
+    let file = std::env::temp_dir().join(format!("gcarve-keys-{}.tlp", std::process::id()));
+    h.state_mut().project_path = Some(file.clone());
+    assert!(h.state().canvas.dirty);
+    key(&mut h, Key::S, M::COMMAND);
+    let kept = files::project_text(&std::fs::read(&file).expect("Save wrote no file")).unwrap();
+    assert!(!h.state().canvas.dirty && project::load_project(&kept).unwrap().shapes.len() == 1);
+    std::fs::remove_file(file).unwrap();
+}
+
+/// Save to the account: a name, Enter, done. (Enter did nothing, and the window stayed open offering "Replace".)
+#[test]
+fn saving_to_the_account_is_a_name_and_enter() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    let a = h.state_mut();
+    a.cloud.base = "http://127.0.0.1:9".into();
+    a.cloud.user = Some(serde_json::from_str(r#"{"email":"a@example.com"}"#).unwrap());
+    a.save_to_cloud(&ctx);
+    wait(&mut h, |a| a.cloud.busy == 0);
+    h.run_steps(3);
+    for c in "Porch sign".chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().projects.name, "Porch sign", "typed over the old name");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let a = h.state();
+    assert!(!a.projects.open, "the window goes");
+    assert!(a.cloud_saving.iter().any(|s| s.name == "Porch sign") || a.message.contains("Can't reach"), "{}", a.message);
+}
+
+/// At laptop size every window's buttons are on the screen, also in a language with long words (Job Setup and the bits
+/// were cut off on both sides, Export's Download was below the edge).
+#[test]
+fn windows_fit_a_small_screen() {
+    crate::ui_e2e::sandbox();
+    let mut h: H = egui_kittest::Harness::builder().with_size(egui::vec2(1024.0, 600.0)).with_max_steps(400).build_eframe(|cc| App::new(cc));
+    h.run_steps(4);
+    let id = h.state_mut().canvas.doc.add(make_rect(1.0, 1.0, 9.0, 9.0), None);
+    h.state_mut().canvas.doc.ops.push(profile("Cut", &[id]));
+    h.state_mut().canvas.mutated();
+    for (cmd, button) in [("job", "Cancel"), ("tools", "Close"), ("export", "Cancel"), ("posts", "Close"), ("prefs", "Close")] {
+        h.state_mut().shell.push(cmd);
+        h.run_steps(8);
+        let r = h.get_all_by_label(button).map(|n| n.rect()).next_back().unwrap_or_else(|| panic!("{cmd}: no {button}"));
+        assert!(r.left() >= 0.0 && r.right() <= 1024.0 && r.top() >= 0.0 && r.bottom() <= 600.0, "{cmd}: {button} is at {r:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+    }
+    // a window whose words are wider than the screen scrolls sideways instead of losing both its ends
+    let ctx = h.ctx.clone();
+    let mut left = f32::NAN;
+    for _ in 0..6 {
+        ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 600.0))), ..Default::default() }, |ui| {
+            crate::widgets::Dialog::new("Wide").id("wide-test").show(ui.ctx(), |ui| {
+                left = ui.allocate_exact_size(egui::vec2(1400.0, 20.0), egui::Sense::hover()).0.left();
+            });
+        })
+        .textures_delta
+        .clear();
+    }
+    assert!(left >= 0.0, "it starts at {left}");
+}

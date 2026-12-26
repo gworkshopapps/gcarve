@@ -126,11 +126,7 @@ impl Canvas {
         // the copies keep their originals' layers: the clip holds the shapes in document order and the new ids
         // count up in the same order
         let layers: Vec<i32> = self.doc.shapes.iter().filter(|s| ids.contains(&s.id)).map(|s| s.layer).collect();
-        for (id, layer) in self.sel.clone().into_iter().zip(layers) {
-            if let Some(ns) = self.doc.find_mut(id) {
-                ns.layer = layer;
-            }
-        }
+        self.keep_layers(layers);
         // their toolpaths cut on the new sheet only
         for op in self.doc.ops.iter_mut().skip(ops_before) {
             op.sheet_scope = j as i32 + 1;
@@ -158,6 +154,11 @@ impl Canvas {
                 s.sheet = j as i32;
             }
         }
+        // hand-placed tabs move with the part, and a toolpath kept to one sheet goes to the sheet its shapes went to
+        for op in self.doc.ops.iter_mut().filter(|o| o.sheet_scope >= 0 && !o.shape_ids.is_empty() && o.shape_ids.iter().all(|id| ids.contains(id))) {
+            op.sheet_scope = j as i32;
+        }
+        self.tabs_follow_each(&[(ids.clone(), shift)]);
         self.switch_sheet_keep_view(j);
         self.sel = ids.into_iter().collect();
         self.sel_changed();

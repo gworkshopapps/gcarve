@@ -508,7 +508,7 @@ impl Prefs {
                 let row_h = (96.0 / aspect.clamp(0.5, 3.0)).round() as f32 + 8.0; // the picker's height (as in the Job dialog)
                 ui.allocate_ui_with_layout(egui::vec2(0.0, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     super::job::origin_picker(ui, &mut nd.origin, aspect);
-                    ui.label(super::job::ORIGIN_NAMES[nd.origin.clamp(0, 4) as usize]);
+                    ui.label(i18n::tr(super::job::ORIGIN_NAMES[nd.origin.clamp(0, 4) as usize]));
                 });
                 ui.end_row();
                 ui.label(i18n::t("Z zero"));

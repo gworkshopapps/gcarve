@@ -53,6 +53,8 @@ pub struct ImportSection {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ImportedProgram {
+    /// no line says inches or mm (G20 / G21): read as inches, and the person is asked
+    pub no_unit: bool,
     pub sections: Vec<ImportSection>,
     /// board from a VCarve header ("MATERIAL size: 48.000" x 48.000" x 0.484""), inches
     pub board: Option<(f64, f64, f64)>,
@@ -534,6 +536,8 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
         b.sec.guess = g;
         p.sections.push(b.sec);
     }
+    // (WinCNC's own files never say it: its feeds "F.. XY" and [ ] comments do)
+    p.no_unit = !text.contains('[') && !text.lines().any(|l| { let c = split_comments(l).0.to_uppercase(); [20, 21, 70, 71].iter().any(|&n| has_code(&c, b'G', n)) });
     p
 }
 

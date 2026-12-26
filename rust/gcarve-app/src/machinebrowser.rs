@@ -193,6 +193,7 @@ impl MachineBrowser {
                             if on || resp.hovered() {
                                 p.rect_filled(r, 4.0, if on { theme::active() } else { theme::row_hover() });
                             }
+                            crate::widgets::painted_row(ui, &resp, on, &m.title());
                             let pc = ui.painter_at(egui::Rect::from_min_max(r.left_top(), pos2(r.right() - 110.0, r.bottom())));
                             pc.text(pos2(r.left() + 10.0, r.top() + 6.0), egui::Align2::LEFT_TOP, m.title(), theme::font(12.0), theme::text_strong());
                             let sp = m.spindles.get(m.default_spindle()).map(spindle_text).unwrap_or_default();

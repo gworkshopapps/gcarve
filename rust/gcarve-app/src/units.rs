@@ -194,7 +194,7 @@ pub fn num_field(ui: &mut egui::Ui, id: &str, buf: &mut String, doc: &Document, 
             st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(buf.chars().count()))));
             st.store(ui.ctx(), r.id);
         }
-        let value = if length { parse(doc, buf) } else { buf.trim().parse::<f64>().map_err(|e| e.to_string()) };
+        let value = if length { parse(doc, buf) } else { gcarve_core::expr::typed_number(buf).ok_or_else(|| i18n::t("Not a number").to_string()) };
         if value.is_err() && !buf.trim().is_empty() {
             crate::widgets::flag_bad_field(ui, &r, buf);
         }
@@ -218,7 +218,7 @@ pub fn get(doc: &Document, buf: &str, length: bool) -> Result<f64, String> {
     if length {
         parse(doc, buf).map_err(|e| i18n::tf("Can't evaluate \"{buf}\": {e}", &[("buf", &(buf.trim())), ("e", &e)]))
     } else {
-        buf.trim().parse::<f64>().map_err(|_| format!("\"{}\" is not a number", buf.trim()))
+        gcarve_core::expr::typed_number(buf).ok_or_else(|| format!("\"{}\" is not a number", buf.trim()))
     }
 }
 

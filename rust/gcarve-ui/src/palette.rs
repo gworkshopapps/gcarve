@@ -75,7 +75,7 @@ impl Palette {
         if !ctx.memory(|m| m.has_focus(box_id)) {
             ctx.memory_mut(|m| m.request_focus(box_id));
         }
-        let win = egui::Window::new("palette").title_bar(false).resizable(false).fixed_size([560.0, 0.0]).anchor(egui::Align2::CENTER_TOP, [0.0, 90.0]).frame(egui::Frame::window(&ctx.global_style()).inner_margin(0)).show(ctx, |ui| {
+        let win = egui::Window::new("palette").title_bar(false).resizable(false).fixed_size([560f32.min(ctx.content_rect().width() - 24.0), 0.0]).anchor(egui::Align2::CENTER_TOP, [0.0, 90.0]).frame(egui::Frame::window(&ctx.global_style()).inner_margin(0)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -97,9 +97,14 @@ impl Palette {
                 }
                 let fill = if row == self.cur { Color32::from_rgba_unmultiplied(61, 142, 230, 64) } else { Color32::TRANSPARENT };
                 ui.painter().rect_filled(rect, 4.0, fill);
-                ui.painter().text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, c.cat, theme::font(11.0), theme::text().gamma_multiply(0.45));
-                ui.painter().text(rect.left_center() + egui::vec2(98.0, 0.0), egui::Align2::LEFT_CENTER, &c.text, theme::font(theme::FONT_SIZE), theme::text());
-                ui.painter().text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, theme::keys(&c.key), theme::font(11.0), theme::text().gamma_multiply(0.5));
+                // a phone has no room for the kind; a long name stops before its key
+                let left = if rect.width() < 420.0 { 10.0 } else { 98.0 };
+                if left > 50.0 {
+                    ui.painter().text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, c.cat, theme::font(11.0), theme::text().gamma_multiply(0.45));
+                }
+                let key = ui.painter().text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, theme::keys(&c.key), theme::font(11.0), theme::text().gamma_multiply(0.5));
+                let words = egui::Rect::from_min_max(rect.min, egui::pos2(key.left().min(rect.right() - 10.0) - 6.0, rect.bottom()));
+                ui.painter_at(words).text(rect.left_center() + egui::vec2(left, 0.0), egui::Align2::LEFT_CENTER, &c.text, theme::font(theme::FONT_SIZE), theme::text());
                 if resp.clicked() {
                     run = Some(c.id.clone());
                 }

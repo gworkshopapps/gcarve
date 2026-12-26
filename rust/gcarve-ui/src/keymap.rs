@@ -126,7 +126,9 @@ impl State {
     }
     fn bound(&mut self) -> &Vec<(Combo, usize)> {
         if self.bound.is_none() {
-            self.bound = Some(self.cmds.iter().enumerate().filter_map(|(i, c)| Some((parse(&self.key_of(c))?, i))).collect());
+            // a command listed with Esc only shows it: the key goes on to the app (GBurn's "Select None  Esc" took it, and
+            // Esc closed no window and cancelled no line). Esc alone: an app may well list ⌘C or Delete and run them
+            self.bound = Some(self.cmds.iter().enumerate().filter_map(|(i, c)| Some((parse(&self.key_of(c)).filter(|k| *k != ESC)?, i))).collect());
         }
         self.bound.as_ref().unwrap()
     }
@@ -224,7 +226,9 @@ pub fn pressed(ctx: &egui::Context) -> Vec<String> {
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
-                let Some((_, at)) = bound.iter().find(|(c, at)| hit(*c, *key, *modifiers) && (!busy || cmds[*at].global)) else { return true };
+                // Ctrl+Y is Redo for everyone who comes from Windows, beside the listed key, unless it was given away
+                let y = || (*key == Key::Y && modifiers.command && !modifiers.shift && !modifiers.alt).then(|| bound.iter().find(|(_, at)| cmds[*at].id == "redo")).flatten();
+                let Some((_, at)) = bound.iter().find(|(c, _)| hit(*c, *key, *modifiers)).or_else(y).filter(|(_, at)| !busy || cmds[*at].global) else { return true };
                 if !repeat && !out.contains(&cmds[*at].id) {
                     out.push(cmds[*at].id.clone());
                 }
@@ -277,6 +281,8 @@ pub fn remap(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Keys nobody may take: the system's, the ones text fields and the drawing always use.
+const ESC: Combo = Combo { ctrl: false, alt: false, shift: false, cmd: false, key: Key::Escape };
+
 fn kept(c: Combo) -> bool {
     let plain = !(c.cmd || c.alt || c.ctrl);
     let web = cfg!(target_arch = "wasm32");
@@ -404,7 +410,7 @@ mod tests {
 
     fn cmds() -> Vec<Cmd> {
         let c = |id: &str, name: &str, key: &str, global| Cmd { id: id.into(), name: name.into(), group: "Edit".into(), default: key.into(), global };
-        vec![c("save", "Save", "⌘S", true), c("saveas", "Save As", "⇧⌘S", true), c("undo", "Undo", "⌘Z", false), c("tool:select", "Select", "V", false), c("zoom:in", "Zoom In", "⌘+", true), c("fit", "Fit", "", false)]
+        vec![c("save", "Save", "⌘S", true), c("saveas", "Save As", "⇧⌘S", true), c("undo", "Undo", "⌘Z", false), c("redo", "Redo", "⇧⌘Z", false), c("tool:select", "Select", "V", false), c("zoom:in", "Zoom In", "⌘+", true), c("fit", "Fit", "", false), c("selnone", "Select None", "Esc", true), c("copy", "Copy", "⌘C", false), c("cut", "Cut", "⌘X", false), c("paste", "Paste", "⌘V", false), c("delete", "Delete", "Delete", false), c("selall", "Select All", "⌘A", false)]
     }
 
     fn press(ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) -> Vec<String> {
@@ -429,6 +435,40 @@ mod tests {
         assert_eq!(press(&ctx, Key::Equals, M::COMMAND), ["zoom:in"], "+ and = are one key");
         assert!(press(&ctx, Key::V, M::ALT).is_empty());
 
+        assert_eq!((press(&ctx, Key::Z, M::COMMAND | M::SHIFT), press(&ctx, Key::Y, M::COMMAND)), (vec!["redo".to_string()], vec!["redo".to_string()]), "Ctrl+Y too");
+        // the keys everybody presses, listed by an app: each runs its command, once; Esc alone goes on to the app
+        for (key, m, id) in [(Key::C, M::COMMAND, "copy"), (Key::X, M::COMMAND, "cut"), (Key::V, M::COMMAND, "paste"), (Key::Z, M::COMMAND, "undo"), (Key::Z, M::COMMAND | M::SHIFT, "redo"), (Key::Delete, M::NONE, "delete"), (Key::A, M::COMMAND, "selall"), (Key::S, M::COMMAND, "save")] {
+            assert_eq!(press(&ctx, key, m), [id], "{key:?}");
+        }
+        assert_eq!(current("selnone").as_deref(), Some("Escape"), "still listed");
+        // in a whole window: Esc closes the dialog, then ends the line being drawn; a dialog keeps the others off the drawing
+        crate::fonts::install(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let (mut dialog, mut line) = (true, true);
+        let mut frame = |key: Option<(Key, M)>| {
+            let events = key.into_iter().flat_map(|(key, modifiers)| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })).collect();
+            let mut ran = Vec::new();
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ran = pressed(ui.ctx());
+                if line && ui.memory(|m| m.top_modal_layer().is_none()) && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    line = false;
+                }
+                if dialog {
+                    crate::widgets::Dialog::new("Question").open(&mut dialog).show(ui.ctx(), |ui| ui.label("?"));
+                }
+            })
+            .textures_delta
+            .clear();
+            (ran, dialog, line)
+        };
+        frame(None);
+        frame(None);
+        assert_eq!(frame(Some((Key::Delete, M::NONE))), (vec![], true, true), "behind the question nothing is deleted");
+        assert_eq!(frame(Some((Key::S, M::COMMAND))).0, ["save"], "a global one runs");
+        assert_eq!(frame(Some((Key::Escape, M::NONE))), (vec![], false, true), "Esc closes the question");
+        frame(None);
+        assert_eq!(frame(Some((Key::Escape, M::NONE))), (vec![], false, false), "and the next one ends the line");
+        assert_eq!(frame(Some((Key::Delete, M::NONE))).0, ["delete"]);
         // a new key: the old one is free, menus and hints show the new one
         set("undo", Some("⌘Y"));
         assert!(press(&ctx, Key::Z, M::COMMAND).is_empty());
@@ -444,7 +484,7 @@ mod tests {
 
         // cleared: no key, and the hint loses its brackets
         set("undo", Some(""));
-        assert!(press(&ctx, Key::Y, M::COMMAND).is_empty());
+        assert_eq!(press(&ctx, Key::Y, M::COMMAND), ["redo"], "free again");
         assert_eq!(remap("Undo (⌘Z)"), "Undo");
         // one back, then all back
         set("undo", None);

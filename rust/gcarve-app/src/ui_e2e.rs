@@ -382,7 +382,7 @@ fn every_window_answers_the_keyboard() {
         if matches!(id.as_str(), "quit" | "closetab") || only.as_deref().is_some_and(|o| !o.split(',').any(|o| id == o)) {
             continue;
         }
-        for keys in [&[egui::Key::Escape][..], &[egui::Key::Enter], &[egui::Key::Tab, egui::Key::Tab, egui::Key::Enter]] {
+        for keys in [&[egui::Key::Escape][..], &[egui::Key::Delete, egui::Key::ArrowRight, egui::Key::Backspace], &[egui::Key::Enter], &[egui::Key::Tab, egui::Key::Tab, egui::Key::Enter]] {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut h = harness(true);
                 let leaves = |h: &H| nodes(h).into_iter().filter(|n| n.role == accesskit::Role::Button && ["Cancel", "Close"].contains(&n.label.as_str())).count();
@@ -401,9 +401,10 @@ fn every_window_answers_the_keyboard() {
                 h.run_steps(4);
                 let now = gcarve_core::project::save_project(&h.state_mut().test_doc());
                 gcarve_core::project::load_project(&now).unwrap();
-                Some((!modal || leaves(&h) == none, was == now))
+                Some((!modal || leaves(&h) == none, was == now || (!modal && keys[0] == egui::Key::Delete)))
             }));
             let esc = keys[0] == egui::Key::Escape;
+            let edit = keys[0] == egui::Key::Delete; // the drawing behind an open question stays as it is
             match r {
                 Ok(None) => break,
                 Ok(Some((closed, same))) => {
@@ -411,8 +412,8 @@ fn every_window_answers_the_keyboard() {
                     if esc && !closed {
                         bad.push(format!("{id}: Esc does not close it"));
                     }
-                    if esc && !same {
-                        bad.push(format!("{id}: Esc changed the drawing"));
+                    if (esc || edit) && !same {
+                        bad.push(format!("{id}: {:?} changed the drawing", keys[0]));
                     }
                 }
                 Err(e) => {

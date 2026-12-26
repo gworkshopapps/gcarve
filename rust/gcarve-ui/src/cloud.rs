@@ -156,9 +156,14 @@ pub struct ShareInfo {
     pub name: String,
 }
 
+/// an answer that is no answer of ours (a gateway's error page)
+fn failed(status: u16) -> String {
+    crate::i18n::tf("The server didn't answer properly ({status}). Try again in a minute.", &[("status", &status)])
+}
+
 fn error_of(status: u16, text: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    v.get("error").and_then(|e| e.as_str()).map_or_else(|| crate::i18n::tf("Request failed ({status})", &[("status", &status)]), String::from)
+    v.get("error").and_then(|e| e.as_str()).map_or_else(|| failed(status), String::from)
 }
 
 /// GET /api/<list> answer: the entries, or the server's error
@@ -166,7 +171,7 @@ fn list_reply(status: u16, text: &str, key: &str) -> Result<Vec<ProjectInfo>, St
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
     match v.get(key).cloned().map(serde_json::from_value::<Vec<ProjectInfo>>) {
         Some(Ok(l)) if status < 400 => Ok(l),
-        _ => Err(v.get("error").and_then(|e| e.as_str()).map_or_else(|| crate::i18n::tf("Request failed ({status})", &[("status", &status)]), String::from)),
+        _ => Err(v.get("error").and_then(|e| e.as_str()).map_or_else(|| failed(status), String::from)),
     }
 }
 
@@ -190,7 +195,7 @@ struct Doc {
 /// one project / template (GET, POST, PUT answers)
 fn doc_reply(status: u16, text: &str) -> Result<Doc, String> {
     let d: Doc = serde_json::from_str(text).unwrap_or_default();
-    if status < 400 { Ok(d) } else { Err(d.error.unwrap_or_else(|| crate::i18n::tf("Request failed ({status})", &[("status", &status)]))) }
+    if status < 400 { Ok(d) } else { Err(d.error.unwrap_or_else(|| failed(status))) }
 }
 
 fn saved_at(status: u16, text: &str) -> Reply {
@@ -206,6 +211,8 @@ pub struct Cloud {
     pub ent: Entitlements,
     pub projects: Vec<ProjectInfo>,
     pub error: String,
+    /// the person asked for something (open, share, send) and waits: an `error` that comes back is for them to see
+    pub asked: bool,
     pub busy: u32,
     /// uploads on their way to the server (projects, libraries, settings): the app must not quit under them
     writes: std::sync::Arc<std::sync::atomic::AtomicU32>,
@@ -250,7 +257,7 @@ impl Cloud {
         let base = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let base = std::env::var("GCARVE_CLOUD_URL").unwrap_or_else(|_| "https://gcarve.app".into());
-        let mut c = Cloud { base, user: None, ent: Entitlements::default(), projects: Vec::new(), error: String::new(), busy: 0, writes: Default::default(), auth_gen: Default::default(), need_code: false, checked: false, require_signin: false, expired: false, storage: None, docs: "projects", device: None, token: String::new(), tx, rx };
+        let mut c = Cloud { base, user: None, ent: Entitlements::default(), projects: Vec::new(), error: String::new(), asked: false, busy: 0, writes: Default::default(), auth_gen: Default::default(), need_code: false, checked: false, require_signin: false, expired: false, storage: None, docs: "projects", device: None, token: String::new(), tx, rx };
         c.token = c.load_token();
         c
     }
@@ -366,7 +373,7 @@ impl Cloud {
     fn auth_reply(status: u16, text: &str) -> Reply {
         let mut a: AuthReply = serde_json::from_str(text).unwrap_or_default();
         if status >= 400 && a.error.is_none() {
-            a.error = Some(crate::i18n::tf("Request failed ({status})", &[("status", &status)]));
+            a.error = Some(failed(status));
         }
         // an older password below today's rule: the server wants a new one chosen first, which the sign-in page does
         if a.user.is_none() && a.error.is_none() && text.contains("\"weak\"") {
@@ -451,7 +458,28 @@ impl Cloud {
     }
 
     pub fn sign_out(&mut self, ctx: &egui::Context) {
-        self.request(ctx, "POST", "/api/auth/logout", Some(serde_json::json!({})), |_, _| Reply::SignedOut);
+        if cfg!(target_arch = "wasm32") {
+            self.ask(); // the browser's cookie can only be taken back by the server: no connection = still signed in, and said
+            return self.request(ctx, "POST", "/api/auth/logout", Some(serde_json::json!({})), |_, _| Reply::SignedOut);
+        }
+        // signed out here at once, whether the server hears it or not (it needed an answer: offline nothing happened)
+        self.request(ctx, "POST", "/api/auth/logout", Some(serde_json::json!({})), |_, _| Reply::Prefs(None));
+        self.signed_out();
+    }
+
+    /// The person asked for something of the account: `asked` says a failure has to be told where they are.
+    fn ask(&mut self) {
+        self.error.clear();
+        self.asked = true;
+    }
+
+    fn signed_out(&mut self) {
+        self.auth_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::store::save(VERIFIED_KEY, "");
+        self.user = None;
+        self.projects.clear();
+        self.token.clear();
+        self.store_token();
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context) {
@@ -514,6 +542,7 @@ impl Cloud {
 
     /// `open_project` with the version's number: answers `OpenedAt`
     pub fn open_version(&mut self, ctx: &egui::Context, id: &str) {
+        self.ask();
         self.request(ctx, "GET", &format!("/api/{}/{id}", self.docs), None, |status, text| doc_reply(status, text).map_or_else(Reply::Error, |p| Reply::OpenedAt { id: p.id, name: p.name, json: p.data, rev: p.rev }));
     }
 
@@ -564,12 +593,13 @@ impl Cloud {
     }
 
     pub fn open_project(&mut self, ctx: &egui::Context, id: &str) {
+        self.ask();
         self.request(ctx, "GET", &format!("/api/{}/{id}", self.docs), None, |status, text| doc_reply(status, text).map_or_else(Reply::Error, |p| Reply::Opened { id: p.id, name: p.name, json: p.data }));
     }
 
     pub fn delete_project(&mut self, ctx: &egui::Context, id: &str) {
         self.request(ctx, "DELETE", &format!("/api/{}/{id}", self.docs), None, |status, text| {
-            if status < 400 { Reply::Projects(Vec::new()) } else { Reply::Error(crate::i18n::tf("Delete failed ({status}): {text}", &[("status", &status), ("text", &text)])) }
+            if status < 400 { Reply::Projects(Vec::new()) } else { Reply::Error(error_of(status, text)) }
         });
     }
 
@@ -583,7 +613,7 @@ impl Cloud {
                 let (method, path) = if id.is_empty() { ("POST", "/api/templates".to_string()) } else { ("PUT", format!("/api/templates/{id}")) };
                 self.request(ctx, method, &path, Some(serde_json::json!({"name": name, "data": json})), changed);
             }
-            CloudOp::Delete(id) => self.request(ctx, "DELETE", &format!("/api/templates/{id}"), None, |status, text| if status < 400 { Reply::TemplatesChanged } else { Reply::Error(crate::i18n::tf("Delete failed ({status}): {text}", &[("status", &status), ("text", &text)])) }),
+            CloudOp::Delete(id) => self.request(ctx, "DELETE", &format!("/api/templates/{id}"), None, |status, text| if status < 400 { Reply::TemplatesChanged } else { Reply::Error(error_of(status, text)) }),
         }
     }
 
@@ -622,6 +652,7 @@ impl Cloud {
 
     /// POST /api/shares: `kind` bits | machines, `data` what the recipient adds
     pub fn share(&mut self, ctx: &egui::Context, to: &str, kind: &str, name: &str, data: serde_json::Value) {
+        self.ask();
         let body = serde_json::json!({"to": to, "kind": kind, "name": name, "data": data});
         let msg = crate::i18n::tf("Shared “{name}” with {to}: it waits in their {app} until they add it", &[("name", &name), ("to", &to), ("app", &crate::store::app())]);
         self.request(ctx, "POST", "/api/shares", Some(body), move |status, text| if status < 400 { Reply::Shared(msg) } else { Reply::Error(error_of(status, text)) });
@@ -629,6 +660,7 @@ impl Cloud {
 
     /// GET /api/community/<slug>/project: a shared project (public, no sign-in needed)
     pub fn community_open(&mut self, ctx: &egui::Context, slug: &str) {
+        self.ask();
         let slug_ = slug.to_string();
         self.request(ctx, "GET", &format!("/api/community/{slug}/project"), None, move |status, text| {
             let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
@@ -642,6 +674,7 @@ impl Cloud {
 
     /// POST /api/community: share a project with everyone (it waits for review first)
     pub fn community_share(&mut self, ctx: &egui::Context, body: serde_json::Value) {
+        self.ask();
         self.request(ctx, "POST", "/api/community", Some(body), |status, text| {
             let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
             match v.get("url").and_then(|u| u.as_str()) {
@@ -663,7 +696,8 @@ impl Cloud {
 
     /// accept = the data comes back (Reply::ShareTaken), else the share is turned down
     pub fn take_share(&mut self, ctx: &egui::Context, id: i64, accept: bool) {
-        let (method, path) = if accept { ("POST", format!("/api/shares/{id}/accept")) } else { ("DELETE", format!("/api/shares/{id}")) };
+        self.ask();
+        let (method, path) = if accept { ("POST", format!("/api/shares/{id}/accept?keep=1")) } else { ("DELETE", format!("/api/shares/{id}")) };
         self.request(ctx, method, &path, if accept { Some(serde_json::json!({})) } else { None }, move |status, text| {
             if status >= 400 {
                 return Reply::Error(error_of(status, text));
@@ -714,6 +748,7 @@ impl Cloud {
     /// Leave `data` for app `to` ("gburn", "gcarve", "gsketch") in this account for 30 minutes (server handover.go);
     /// the other app opens it once with `take_handover`.
     pub fn handover(&mut self, ctx: &egui::Context, to: &str, name: &str, data: String) {
+        self.ask();
         self.request(ctx, "POST", "/api/handover", Some(serde_json::json!({"to": to, "name": name, "data": data})), |status, text| {
             let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
             Reply::HandoverSent(match v.get("id").and_then(|i| i.as_str()) {
@@ -738,7 +773,7 @@ impl Cloud {
             Reply::RequestSent(if status < 400 {
                 Ok(v.get("id").and_then(serde_json::Value::as_i64).unwrap_or(0))
             } else {
-                Err(v.get("error").and_then(|e| e.as_str()).map_or_else(|| crate::i18n::tf("Request failed ({status})", &[("status", &status)]), String::from))
+                Err(v.get("error").and_then(|e| e.as_str()).map_or_else(|| failed(status), String::from))
             })
         };
         if self.user.is_some() {
@@ -856,14 +891,7 @@ impl Cloud {
                     self.token.clear();
                     self.store_token();
                 }
-                Reply::SignedOut => {
-                    self.auth_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    crate::store::save(VERIFIED_KEY, "");
-                    self.user = None;
-                    self.projects.clear();
-                    self.token.clear();
-                    self.store_token();
-                }
+                Reply::SignedOut => self.signed_out(),
                 Reply::Projects(p) => {
                     if p.is_empty() && self.user.is_some() {
                         // a delete answered: reload the list

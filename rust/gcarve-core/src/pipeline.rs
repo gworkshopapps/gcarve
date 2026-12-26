@@ -176,10 +176,10 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
     if m.travel_z > 0.0 && b.t + b.safe_z > m.travel_z {
         out.push(format!("Board thickness + safe Z ({:.2} in) is more than the {} Z travel ({:.1} in).", b.t + b.safe_z, m.name, m.travel_z));
     }
-    let used: std::collections::BTreeSet<usize> = doc.ops.iter().filter(|o| o.tool >= 0).map(|o| o.tool as usize).collect();
+    // every bit the job loads, the clearing ones too
+    let loaded: std::collections::BTreeSet<usize> = doc.ops.iter().flat_map(|o| std::iter::once(o.tool).chain(o.clear_tools())).filter(|&t| t >= 0 && (t as usize) < eff.len()).map(|t| t as usize).collect();
     if m.tool_slots > 0 {
-        // tool changer: every bit the job loads needs its own pocket in the rack
-        let loaded: std::collections::BTreeSet<usize> = doc.ops.iter().flat_map(|o| std::iter::once(o.tool).chain(o.clear_tools())).filter(|&t| t >= 0 && (t as usize) < eff.len()).map(|t| t as usize).collect();
+        // tool changer: each needs its own pocket in the rack
         if loaded.len() > m.tool_slots as usize {
             out.push(format!("This job uses {} bits but the {} tool changer has {} slots.", loaded.len(), m.name, m.tool_slots));
         }
@@ -196,8 +196,8 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
             }
         }
     }
-    for i in used {
-        let Some(t) = eff.get(i) else { continue };
+    for i in loaded {
+        let t = &eff[i];
         if m.rpm_max > 0.0 && f64::from(t.rpm) > m.rpm_max {
             out.push(format!("{}: {} RPM is above the spindle's {} max.", t.name, t.rpm, m.rpm_max));
         }
@@ -479,16 +479,18 @@ const CLAMP_TOP: f64 = 1.0;
 /// marked Keep out): any move below safe Z that passes within the bit's radius of one. Sampled every 0.05 in.
 pub fn keep_out_issues(doc: &Document, tools: &[Tool], paths: &[Vec<Toolpath>]) -> Vec<String> {
     use crate::geom::{dist_to_segment, flatten, point_in_poly, pt, Pt, Rect};
-    let zones: Vec<(Vec<Pt>, Rect, &str, f64)> = doc
+    // clamps the layer says are taller than safe Z: a move at safe Z runs into them as well
+    // (outline, its box, layer, the clamps' height for the holder check, the height the layer states or 0)
+    let zones: Vec<(Vec<Pt>, Rect, &str, f64, f64)> = doc
         .shapes
         .iter()
         .filter(|s| s.sheet == doc.active_sheet && s.c.closed)
-        .filter_map(|s| doc.layers.get(s.layer as usize).filter(|l| l.keep_out).map(|l| (s, l.name.as_str(), if l.clamp_height > 0.0 { l.clamp_height } else { CLAMP_TOP })))
-        .map(|(s, name, top)| {
+        .filter_map(|s| doc.layers.get(s.layer as usize).filter(|l| l.keep_out).map(|l| (s, l.name.as_str(), if l.clamp_height > 0.0 { l.clamp_height } else { CLAMP_TOP }, l.clamp_height)))
+        .map(|(s, name, top, tall)| {
             let p = flatten(&s.c, 0.01);
             let mut r = Rect::default();
             p.iter().for_each(|q| r.add(*q));
-            (p, r, name, top)
+            (p, r, name, top, tall)
         })
         .collect();
     // a rotary blank's chuck and tailstock are in the way like clamps
@@ -499,7 +501,8 @@ pub fn keep_out_issues(doc: &Document, tools: &[Tool], paths: &[Vec<Toolpath>]) 
     if zones.is_empty() {
         return out;
     }
-    let low = doc.material.safe_z - 1e-6;
+    let safe = doc.material.safe_z;
+    let low = zones.iter().map(|z| z.4).fold(safe, f64::max) - 1e-6;
     for (op, gen) in doc.ops.iter().zip(paths) {
         for tp in gen {
             let ti = if tp.tool >= 0 { tp.tool } else { op.tool };
@@ -508,7 +511,7 @@ pub fn keep_out_issues(doc: &Document, tools: &[Tool], paths: &[Vec<Toolpath>]) 
             let (r_bit, r_holder) = (t.diameter / 2.0, t.holder_dia.max(t.diameter) / 2.0);
             // the holder counts inside a zone when its clamps reach above the tip + stick-out
             let hit = |q: Pt, tip: f64| {
-                zones.iter().find(|(poly, b, _, top)| {
+                zones.iter().filter(|z| tip < safe.max(z.4) - 1e-6).find(|(poly, b, _, top, _)| {
                     let r = if t.stick_out > 0.0 && tip + t.stick_out < *top { r_holder } else { r_bit };
                     q.x >= b.x0 - r && q.x <= b.x1 + r && q.y >= b.y0 - r && q.y <= b.y1 + r
                         && (point_in_poly(q, poly.len(), |i| (poly[i].x, poly[i].y)) || (0..poly.len()).any(|i| dist_to_segment(q, poly[i], poly[(i + 1) % poly.len()]) < r))
@@ -527,7 +530,7 @@ pub fn keep_out_issues(doc: &Document, tools: &[Tool], paths: &[Vec<Toolpath>]) 
                     break;
                 }
             }
-            if let Some((_, _, name, _)) = found {
+            if let Some((_, _, name, _, _)) = found {
                 let s = format!("{} ({}): comes down inside a keep-out area (layer \"{name}\"): clamp or screw in the way.", tp.name, t.name);
                 if !out.contains(&s) {
                     out.push(s);
@@ -635,7 +638,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
 
 /// A user-typed export file name (Qt cleanFileName): no folders, the post's extension kept when none is typed.
 pub fn clean_file_name(typed: &str, original: &str) -> String {
-    let n: String = typed.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c }).collect();
+    let n: String = typed.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
     if n.is_empty() {
         return original.to_string();
     }

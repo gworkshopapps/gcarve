@@ -487,6 +487,18 @@ impl ShareDialog {
         open && !close
     }
 
+    #[cfg(test)]
+    pub fn test_sending(&mut self) -> bool {
+        std::mem::replace(&mut self.sending, true)
+    }
+
+    /// no answer at all (no connection): Share can be pressed again
+    pub fn failed(&mut self, e: &str) {
+        if self.sending {
+            self.answered(Err(e.into()));
+        }
+    }
+
     pub fn answered(&mut self, r: Result<String, String>) {
         self.sending = false;
         self.sent = Some(r);

@@ -1333,6 +1333,51 @@ mod stroke_tests {
         assert_eq!(c.poly.len(), 1);
     }
 
+    /// GSketch's find (2026-12-25): in a browser eframe tells of one finger tap as two presses (pointerdown, then
+    /// touchstart a frame later) and two releases. The canvas reads clicks and drags, not presses, so a tap stays one.
+    #[test]
+    fn a_finger_tap_told_twice_by_the_browser_is_one_click_and_one_drag() {
+        use egui::{Event, TouchPhase};
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut t = 0.0;
+        let mut frame = |c: &mut Canvas, events: Vec<Event>| {
+            t += 0.25;
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| { egui::CentralPanel::default().show(ui, |ui| c.ui(ui, None, None)); }).textures_delta.clear();
+        };
+        let btn = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        let down = |c: &mut Canvas, frame: &mut dyn FnMut(&mut Canvas, Vec<Event>), at: Pos2| {
+            frame(c, vec![btn(at, true)]); // pointerdown runs a frame of its own
+            frame(c, vec![btn(at, true), touch(TouchPhase::Start, at)]);
+        };
+        let up = |c: &mut Canvas, frame: &mut dyn FnMut(&mut Canvas, Vec<Event>), at: Pos2| {
+            frame(c, vec![btn(at, false)]);
+            frame(c, vec![btn(at, false), Event::PointerGone, touch(TouchPhase::End, at)]);
+            frame(c, vec![]);
+        };
+        let mut c = Canvas { tool: Tool::Polyline, ..Default::default() };
+        frame(&mut c, vec![]);
+        frame(&mut c, vec![]);
+        for at in [Pos2::new(300.0, 300.0), Pos2::new(500.0, 300.0), Pos2::new(500.0, 450.0)] {
+            down(&mut c, &mut frame, at);
+            up(&mut c, &mut frame, at);
+        }
+        assert_eq!(c.poly.len(), 3, "one point per tap");
+        let mut c = Canvas { tool: Tool::Rect, ..Default::default() };
+        frame(&mut c, vec![]);
+        frame(&mut c, vec![]);
+        let (a, b) = (Pos2::new(300.0, 300.0), Pos2::new(500.0, 450.0));
+        down(&mut c, &mut frame, a);
+        for k in 1..=5 {
+            let at = a + (b - a) * k as f32 / 5.0;
+            frame(&mut c, vec![Event::PointerMoved(at), touch(TouchPhase::Move, at)]);
+        }
+        up(&mut c, &mut frame, b);
+        assert_eq!(c.doc.shapes.len(), 1, "one rectangle per drag");
+    }
+
     #[test]
     fn outlines_that_double_back_are_drawn_in_pieces() {
         let p = |x: f32, y: f32| Pos2::new(x, y);

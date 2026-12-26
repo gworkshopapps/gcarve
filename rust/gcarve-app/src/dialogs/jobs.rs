@@ -64,6 +64,7 @@ impl JobsDialog {
                         for (i, j) in jobs.jobs.iter().enumerate() {
                             let (r, resp) = ui.allocate_exact_size(egui::vec2(LEFT, 30.0), egui::Sense::click());
                             let on = i == self.current;
+                            crate::widgets::painted_row(ui, &resp, on, &j.name);
                             let p = ui.painter();
                             p.rect_filled(r, 0.0, if on { theme::active() } else if resp.hovered() { theme::row_hover() } else { Color32::TRANSPARENT });
                             p.circle_filled(egui::pos2(r.left() + 14.0, r.center().y), 4.0, status_color(&j.status));
@@ -256,17 +257,11 @@ impl JobsDialog {
             }
             Some(Act::NewProject(job, name)) => {
                 // Qt: a new tab saved straight into the job; here: an empty project written there, opened in a tab
-                let path = job.join(format!("{name}.tlp"));
-                let mut doc = gcarve_core::document::Document::default();
-                doc.tools = crate::toollib::load();
-                match std::fs::write(&path, crate::files::project_file(&doc)) {
-                    Ok(()) => {
-                        jobs.refresh();
-                        host.files.open_path(&path);
-                        return false;
-                    }
-                    Err(e) => self.note = i18n::tf("Cannot save {path}: {e}", &[("path", &(path.display())), ("e", &e)]),
+                if let Some(path) = jobs.new_project(&job, &name) {
+                    host.files.open_path(&path);
+                    return false;
                 }
+                self.note = jobs.status.clone();
             }
             Some(Act::Open(p)) => {
                 host.files.open_path(&p);

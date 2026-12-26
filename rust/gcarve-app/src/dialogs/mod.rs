@@ -269,7 +269,9 @@ impl Dialogs {
         }
         if let Some(mut d) = self.op.take() {
             d.dock = self.op_dock.take();
-            if d.ui(ctx, host) {
+            if !d.find_again(&host.canvas.doc) {
+                *host.message = i18n::t("The toolpath in the open form is no longer there: the form was closed.").into();
+            } else if d.ui(ctx, host) {
                 if d.open_bits && self.tools.is_none() {
                     // Bits…: the Tool Library on top; remember the count to pick a bit added there
                     d.tools_before = Some(host.canvas.doc.tools.len());

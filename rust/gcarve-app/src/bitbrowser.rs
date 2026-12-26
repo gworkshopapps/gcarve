@@ -305,6 +305,7 @@ impl BitBrowser {
                             if on || resp.hovered() {
                                 p.rect_filled(r, 4.0, if on { theme::active() } else { theme::row_hover() });
                             }
+                            crate::widgets::painted_row(ui, &resp, on, &format!("{} {}", b.maker, b.name));
                             bit_icon(p, Rect::from_min_size(r.left_top() + vec2(8.0, 4.0), vec2(22.0, 36.0)), &b.family, b.angle_deg);
                             let pc = ui.painter_at(Rect::from_min_max(r.left_top(), pos2(r.right() - 120.0, r.bottom())));
                             pc.text(pos2(r.left() + 40.0, r.top() + 6.0), egui::Align2::LEFT_TOP, format!("{}  {}", b.maker, b.part_number), theme::font(12.0), theme::text_strong());

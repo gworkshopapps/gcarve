@@ -180,11 +180,15 @@ pub fn sheet_name(doc: &Document, j: usize) -> String {
     if n == format!("Sheet {}", j + 1) { i18n::tf("Sheet {n}", &[("n", &(j + 1))]) } else { n }
 }
 
+/// XY zero `o` (0 BL, 1 BR, 2 TL, 3 TR, 4 centre) in words
+pub fn origin_name(o: i32) -> &'static str {
+    [i18n::t("the bottom-left corner"), i18n::t("the bottom-right corner"), i18n::t("the top-left corner"), i18n::t("the top-right corner"), i18n::t("the center")][(o.max(0) as usize).min(4)]
+}
+
 pub fn board_summary(doc: &Document) -> String {
     let m = &doc.material;
     let (name, u, dt) = unit(doc);
     let d = if name == "mm" { 1 } else { 2 };
-    let origins = [i18n::t("the bottom-left corner"), i18n::t("the bottom-right corner"), i18n::t("the top-left corner"), i18n::t("the top-right corner"), i18n::t("the center")];
     let sheet = if doc.sheets.len() > 1 { i18n::tf("{sheet} ({n} of {m})  ·  ", &[("sheet", &crate::shell::sheet_name(doc, doc.active_sheet.max(0) as usize)), ("n", &(doc.active_sheet + 1)), ("m", &doc.sheets.len())]) } else { String::new() };
     format!(
         "{sheet}{}  ·  {:.d$} × {:.d$} × {:.dt$} {name}  ·  {}, {}",
@@ -192,7 +196,7 @@ pub fn board_summary(doc: &Document) -> String {
         m.w * u,
         m.h * u,
         m.t * u,
-        i18n::tf("zero at {corner}", &[("corner", &origins[(m.origin.max(0) as usize).min(4)])]),
+        i18n::tf("zero at {corner}", &[("corner", &origin_name(m.origin))]),
         if m.z_bottom { i18n::t("bit touched off on the table") } else { i18n::t("bit touched off on top") }
     ) + &m.machine.as_ref().map(|x| format!("  ·  {}", x.name)).unwrap_or_default()
 }
@@ -694,6 +698,9 @@ pub fn status_bar(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, synced
             ui.add_space(10.0);
             // phones: zoom, fit and Paths only (units and snap live in the menus: View, Edit › Preferences)
             let phone = ui.ctx().content_rect().width() < 600.0;
+            // under 1250: the message (an error, what was saved) keeps its place; Cut width loses its word, and which
+            // toolpaths show stays in the View menu
+            let tight = ui.ctx().content_rect().width() < 1250.0;
             if !phone {
             // units
             let (uname, _, _) = unit(&canvas.doc);
@@ -746,12 +753,12 @@ pub fn status_bar(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, synced
             }
             theme::vsep(ui, 18.0);
             if has_ops {
-                if !phone && IconButton::new("offset").text(i18n::t("Cut width")).active(canvas.show_width).tip(i18n::t("Show / hide cut-width bands")).show(ui).clicked() {
+                if !phone && IconButton::new("offset").text(if tight { "" } else { i18n::t("Cut width") }).active(canvas.show_width).tip(i18n::t("Show / hide cut-width bands")).show(ui).clicked() {
                     canvas.show_width = !canvas.show_width;
                 }
                 // which toolpaths the drawing shows (and works out) while you edit: Paths off / Picked / All (right to
                 // left here, so they read Paths · Picked · All); Simulate always cuts every toolpath
-                if !phone {
+                if !tight {
                     let opts = [(i18n::t("All"), "all", canvas.all_paths, i18n::t("Every toolpath, worked out again a moment after each edit")), (i18n::t("Selected"), "picked", !canvas.all_paths, i18n::t("Only the toolpath you click in the Toolpaths list, or the one open in its dialog"))];
                     for (label, cmd, on, tip) in opts {
                         let r = ui.add_enabled(canvas.show_paths, egui::Button::selectable(canvas.show_paths && on, RichText::new(label).size(12.0)));
@@ -841,6 +848,7 @@ pub fn empty_state(ui: &mut egui::Ui, sh: &mut Shell, rect: egui::Rect, doc: &Do
                 if resp.hovered() {
                     c.painter().rect_filled(r, 4.0, theme::row_hover());
                 }
+                crate::widgets::painted_row(c, &resp, false, name);
                 let g = c.painter().text(r.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, name, theme::font(12.0), theme::text());
                 // same file name in several folders: say which folder
                 if recent.iter().filter(|p| p.rsplit(['/', '\\']).next() == Some(name)).count() > 1 {

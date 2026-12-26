@@ -115,6 +115,10 @@ impl Canvas {
         }
         let expr = text.trim();
         let Some(v) = self.eval_or_status(expr) else { return };
+        if matches!(prop, "w" | "h") && v <= 0.0 {
+            self.refuse(i18n::t("A size has to be more than 0."));
+            return;
+        }
         self.doc.checkpoint();
         if !identifiers(expr).is_empty() {
             for id in self.sel.clone() {
@@ -155,6 +159,7 @@ impl Canvas {
                     s.c = transformed(&s.c, &m);
                 }
             }
+            self.tabs_follow(&m);
         }
         self.mutated();
     }
@@ -234,6 +239,7 @@ impl Canvas {
         d.shapes.iter_mut().flat_map(|s| s.bind.values_mut()).for_each(ren);
         d.ops.iter_mut().flat_map(|o| o.bind.values_mut()).for_each(ren);
         d.material.bind.values_mut().for_each(ren);
+        d.sheets.iter_mut().flat_map(|m| m.bind.values_mut()).for_each(ren); // the other sheets' boards
         d.constraints.iter_mut().for_each(|c| ren(&mut c.expr));
         d.dimensions.iter_mut().for_each(|dm| ren(&mut dm.drive));
         self.mutated();

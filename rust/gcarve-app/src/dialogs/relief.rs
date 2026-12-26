@@ -147,12 +147,14 @@ impl ReliefDialog {
                             apply = true;
                         }
                         ui.end_row();
-                        ui.label("");
-                        let mut m = doc.reliefs.get(self.cur).map(|r| r.mirror).unwrap_or(false);
-                        if crate::widgets::checkbox(ui, &mut m, i18n::t("Mirror")).changed() {
-                            mirror = Some(m);
+                        // (a picture's or a shape's height map is made again at every load, without it)
+                        if let Some(mut m) = doc.reliefs.get(self.cur).filter(|r| r.pic.is_empty() && r.shape == 0).map(|r| r.mirror) {
+                            ui.label("");
+                            if crate::widgets::checkbox(ui, &mut m, i18n::t("Mirror")).changed() {
+                                mirror = Some(m);
+                            }
+                            ui.end_row();
                         }
-                        ui.end_row();
                         // a shape raised from vectors: its profile and wall angle
                         if let Some(r) = doc.reliefs.get(self.cur).filter(|r| r.shape != 0) {
                             let (mut kind, mut angle) = (r.shape, r.shape_angle);
@@ -402,6 +404,10 @@ impl ReliefDialog {
                 r.lift = vals[5];
             }
             if let Some(m) = mirror {
+                // the height map in use turns with the box (it changed only when the model was next read)
+                if m != r.mirror && r.nx > 0 {
+                    r.height.chunks_mut(r.nx as usize).for_each(<[f32]>::reverse);
+                }
                 r.mirror = m;
             }
             let r = r.clone();

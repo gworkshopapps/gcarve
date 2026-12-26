@@ -1323,8 +1323,7 @@ impl Canvas {
         }
         self.doc.shift_dimension_nodes(shape, node, -1);
         if n < 2 {
-            self.doc.shapes.retain(|s| s.id != shape);
-            self.sel.remove(&shape);
+            self.drop_shapes(&[shape].into());
         }
         self.node_idx = -1;
         self.mutated();
@@ -1351,8 +1350,7 @@ impl Canvas {
             }
             self.doc.shift_dimension_nodes(shape, node as i32, -1);
             if n < 2 {
-                self.doc.shapes.retain(|s| s.id != shape);
-                self.sel.remove(&shape);
+                self.drop_shapes(&[shape].into());
             }
         }
         self.node_set.clear();

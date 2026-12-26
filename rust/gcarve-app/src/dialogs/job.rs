@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use crate::catalog::limits_line;
 use gcarve_core::document::{Document, MachineLimits, Material};
 
-pub const ORIGIN_NAMES: [&str; 5] = ["Bottom-left", "Bottom-right", "Top-left", "Top-right", "Center"];
+pub const ORIGIN_NAMES: [&str; 5] = ["Bottom-left", "Bottom-right", "Top-left", "Top-right", "Center"]; // i18n
 
 pub enum Next {
     Keep,
@@ -44,6 +44,12 @@ pub struct JobDialog {
     /// board price and shop rate per hour (plain numbers, dollars)
     price: String,
     rate: String,
+    /// undo steps taken by a change of sheet or unit in this dialog: Cancel takes them back
+    applied: u32,
+    #[cfg(test)]
+    pub(crate) test_sheet: Option<i32>,
+    /// the machine of mine whose Delete waits for a yes
+    sure: Option<usize>,
 }
 
 /// the shop rate is the shop's, not the project's: new drawings start with the last one set on this device
@@ -53,7 +59,8 @@ pub fn last_rate() -> f64 {
 
 /// "$1,250.50" → 1250.5; None when it is not an amount
 fn cash(t: &str) -> Option<f64> {
-    t.trim().trim_start_matches('$').replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite())
+    let t = t.trim().trim_start_matches('$');
+    gcarve_core::expr::typed_number(t).or_else(|| t.replace(',', "").parse().ok()).filter(|v| v.is_finite())
 }
 
 impl JobDialog {
@@ -69,7 +76,7 @@ impl JobDialog {
                 ui.label(&m.limits.name).on_hover_text(limits_line(&m.limits));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::icons::IconButton::new("delete").size(14.0).padding(3.0).tip(i18n::t("Remove from My machines")).show(ui).clicked() {
-                        remove = Some(i);
+                        self.sure = Some(i);
                     }
                     if ui.small_button(i18n::t("Edit")).clicked() {
                         self.editing = Some((Some(i), m.clone()));
@@ -82,6 +89,13 @@ impl JobDialog {
                     }
                 });
             });
+            if self.sure == Some(i) {
+                match crate::widgets::sure(ui, &i18n::tf("Delete “{name}”?", &[("name", &m.limits.name)]), i18n::t("Delete")) {
+                    Some(true) => (remove, self.sure) = (Some(i), None),
+                    Some(false) => self.sure = None,
+                    None => {}
+                }
+            }
             if self.share.0 == i {
                 let data = || serde_json::to_value(vec![m.clone()]).unwrap_or_default();
                 self.share.1.ui(ui, cloud, i18n::t("this machine"), "machines", &m.limits.name, data);
@@ -200,7 +214,7 @@ impl JobDialog {
         f.set("rotDia", m.rotary.unwrap_or(3.0));
         f.set("chuck", m.chuck);
         f.set("tail", m.tail);
-        JobDialog { home_on: m.home.is_some(), merge: m.merge, fixture: m.fixture, rotary_on: m.rotary.is_some(), rotary_y: m.rotary_y, price: money(m.price), rate: money(m.rate), kind: m.kind.clone(), f, origin: m.origin, z_bottom: m.z_bottom, auto_feeds: m.auto_feeds, machine: m.machine.clone(), post: None, browser: Default::default(), machine_only: false, mine: crate::library::machines(), editing: None, share: Default::default() }
+        JobDialog { home_on: m.home.is_some(), merge: m.merge, fixture: m.fixture, rotary_on: m.rotary.is_some(), rotary_y: m.rotary_y, price: money(m.price), rate: money(m.rate), kind: m.kind.clone(), f, origin: m.origin, z_bottom: m.z_bottom, auto_feeds: m.auto_feeds, machine: m.machine.clone(), post: None, browser: Default::default(), machine_only: false, mine: crate::library::machines(), editing: None, share: Default::default(), applied: 0, sure: None, #[cfg(test)] test_sheet: None }
     }
 
     fn apply(&self, m: &mut Material, doc: &Document) {
@@ -269,7 +283,7 @@ impl JobDialog {
             };
         }
         let mut next = Next::Keep;
-        let mut ok = false;
+        let (mut ok, mut cancelled) = (false, false);
         let doc = &host.canvas.doc;
         let post_id = self.post.clone().unwrap_or_else(|| doc.material.post.clone());
         let post_name = host.posts.all().into_iter().find(|(p, _)| p.id == post_id).map(|(p, _)| p.name).unwrap_or(post_id);
@@ -368,7 +382,7 @@ impl JobDialog {
                 let row_h = (96.0 / aspect.clamp(0.5, 3.0)).round() as f32 + 8.0; // the picker's height: label centred on it
                 ui.allocate_ui_with_layout(egui::vec2(0.0, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     origin_picker(ui, &mut self.origin, aspect);
-                    ui.label(RichText::new(format!("{}{}", ORIGIN_NAMES[self.origin as usize], if self.origin == 4 { i18n::t(" of the board") } else { i18n::t(" corner") })).color(crate::theme::text_dim()));
+                    ui.label(RichText::new(i18n::tr(ORIGIN_NAMES[self.origin.clamp(0, 4) as usize])).color(crate::theme::text_dim()));
                 });
                 ui.end_row();
                 ui.label(i18n::t("Z (bit height)")).on_hover_text(i18n::t("Z zero: where you touch the bit off"));
@@ -423,10 +437,10 @@ impl JobDialog {
                     // the whole setup as one paragraph, the way you'd tell someone at the machine
                     let u = |v: f64| crate::units::text(doc, v);
                     let (w, h, t) = (self.f.get_or("w", doc, doc.material.w), self.f.get_or("h", doc, doc.material.h), self.f.get_or("t", doc, doc.material.t));
-                    let corner = match self.origin { 4 => i18n::t("the center of the board").to_string(), o => format!("its {} corner", ORIGIN_NAMES[o.clamp(0, 3) as usize].to_lowercase()) };
+                    let corner = crate::shell::origin_name(self.origin);
                     let z = if self.z_bottom { i18n::t("on the spoilboard under it") } else { i18n::t("on its top") };
                     let lift = self.f.get_or("safeZ", doc, doc.material.safe_z);
-                    hint(ui, &i18n::tf("At the machine: lay down a {w} × {h} board, {u} thick, of {kind}. Zero X and Y at {corner} and touch the bit off {z}. Between parts the bit lifts {lift} above the board. The yellow marker on the drawing shows your X/Y zero.", &[("w", &(u(w))), ("h", &(u(h))), ("u", &(u(t))), ("kind", &(self.kind.to_lowercase())), ("corner", &corner), ("z", &z), ("lift", &(u(lift)))]));
+                    hint(ui, &i18n::tf("At the machine: lay down a {w} × {h} board, {u} thick, of {kind}. Zero X and Y at {corner} and touch the bit off {z}. Between parts the bit lifts {lift} above the board. The yellow marker on the drawing shows your X/Y zero.", &[("w", &(u(w))), ("h", &(u(h))), ("u", &(u(t))), ("kind", &(i18n::tr(&self.kind).to_lowercase())), ("corner", &corner), ("z", &z), ("lift", &(u(lift)))]));
                 });
                 ui.end_row();
             });
@@ -473,8 +487,12 @@ impl JobDialog {
             ok |= o;
             if c {
                 next = Next::Close;
+                cancelled = true;
             }
         });
+        if cancelled {
+            (0..std::mem::take(&mut self.applied)).for_each(|_| host.canvas.undo());
+        }
         if let Some(v) = units_to {
             // keep what was typed (read in the old unit), then show every field in the new one
             let doc = &mut host.canvas.doc;
@@ -486,9 +504,11 @@ impl JobDialog {
             doc.bare_unit_in = v;
             host.canvas.touch();
             host.canvas.mutated();
-            *self = JobDialog::new(&host.canvas.doc);
+            *self = JobDialog { applied: self.applied + 1, ..JobDialog::new(&host.canvas.doc) };
             return Next::Keep;
         }
+        #[cfg(test)]
+        let sheet_act = sheet_act.or(self.test_sheet.take());
         if let Some(a) = sheet_act {
             // apply the edits to the current sheet first, then move
             let doc = &mut host.canvas.doc;
@@ -504,7 +524,7 @@ impl JobDialog {
             }
             host.canvas.apply_bindings(); // board-w / thickness and bound board fields follow
             host.canvas.mutated();
-            *self = JobDialog::new(&host.canvas.doc);
+            *self = JobDialog { applied: self.applied + 1, ..JobDialog::new(&host.canvas.doc) };
             return Next::Keep;
         }
         if let Some((l, post)) = self.browser.ui(ctx) {

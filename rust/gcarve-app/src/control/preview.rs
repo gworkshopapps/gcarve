@@ -76,7 +76,7 @@ impl Preview {
         let c = rect.center();
         let to = |x: f64, y: f64| -> Pos2 { pos2(c.x + ((x - cx) * s) as f32, c.y - ((y - cy) * s) as f32) }; // Y up
         let painter = ui.painter_at(rect);
-        let axis = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+        let axis = Stroke::new(1.0, gcarve_ui::theme::text().gamma_multiply(0.2));
         painter.line_segment([to(x0, 0.0), to(x1, 0.0)], axis);
         painter.line_segment([to(0.0, y0), to(0.0, y1)], axis);
         let line = if link.streaming || link.progress() > 0.0 { link.progress_line() } else { 0 };
@@ -85,20 +85,20 @@ impl Preview {
         for (ln, band, pts) in &self.polys {
             let screen: Vec<Pos2> = pts.iter().map(|&(x, y)| to(x, y)).collect();
             if *ln <= line {
-                done.push(Shape::line(screen.clone(), Stroke::new(2.0, Color32::from_rgb(255, 200, 80))));
+                done.push(Shape::line(screen.clone(), Stroke::new(2.0, gcarve_ui::theme::ink(Color32::from_rgb(255, 200, 80)))));
             }
             if *band == RAPID {
                 shapes.extend(gcarve_ui::widgets::dashed(&[screen[0], *screen.last().unwrap()], painter.clip_rect(), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 120, 90, 110)), 4.0, 3.0));
             } else {
-                shapes.push(Shape::line(screen, Stroke::new(1.2, BAND[*band])));
+                shapes.push(Shape::line(screen, Stroke::new(1.2, gcarve_ui::theme::ink(BAND[*band]))));
             }
         }
         painter.extend(shapes);
         painter.extend(done);
         if link.connected() {
             let tp = to(w.x, w.y);
-            let st = Stroke::new(1.5, Color32::WHITE);
-            painter.circle(tp, 6.0, Color32::from_rgba_unmultiplied(255, 255, 255, 60), st);
+            let st = Stroke::new(1.5, gcarve_ui::theme::text_strong());
+            painter.circle(tp, 6.0, gcarve_ui::theme::text_strong().gamma_multiply(0.25), st);
             painter.line_segment([tp - egui::vec2(10.0, 0.0), tp + egui::vec2(10.0, 0.0)], st);
             painter.line_segment([tp - egui::vec2(0.0, 10.0), tp + egui::vec2(0.0, 10.0)], st);
         }

@@ -10,6 +10,8 @@ use eframe::egui::{self, RichText};
 #[derive(Default)]
 pub struct PostsDialog {
     search: String,
+    /// the post whose Delete waits for a yes
+    sure: String,
 }
 
 impl PostsDialog {
@@ -52,10 +54,17 @@ impl PostsDialog {
                             export = Some(p.id.clone());
                         }
                         if *custom && crate::icons::IconButton::new("delete").size(15.0).padding(4.0).tip(i18n::t("Delete this custom post")).show(ui).clicked() {
-                            delete = Some(p.id.clone());
+                            self.sure = p.id.clone();
                         }
                         });
                     });
+                    if self.sure == p.id {
+                        match crate::widgets::sure(ui, &i18n::tf("Delete “{name}”?", &[("name", &p.name)]), i18n::t("Delete")) {
+                            Some(true) => delete = Some(std::mem::take(&mut self.sure)),
+                            Some(false) => self.sure.clear(),
+                            None => {}
+                        }
+                    }
                     if r.clicked() {
                         select = Some(p.id.clone());
                     }
@@ -80,7 +89,10 @@ impl PostsDialog {
                 crate::files::save(&format!("{id}.json"), json.into_bytes(), host.files.msg_tx.clone());
             }
         }
-        if let Some(id) = delete {
+        if let Some(id) = delete.filter(|id| !host.canvas.doc.sheets.iter().chain([&host.canvas.doc.material]).any(|m| m.post == *id) || {
+            *host.message = i18n::t("This drawing uses that G-code style: choose another one for it first.").into();
+            false
+        }) {
             host.posts.remove(&id);
             *host.message = i18n::tf("Deleted post {id}", &[("id", &id)]);
         }

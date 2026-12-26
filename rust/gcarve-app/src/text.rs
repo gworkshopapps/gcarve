@@ -709,7 +709,7 @@ impl TextDialog {
                 if let Some(e) = &self.font_error {
                     ui.end_row();
                     ui.label("");
-                    ui.label(egui::RichText::new(e).color(gcarve_ui::theme::WARNING));
+                    ui.label(egui::RichText::new(e).color(gcarve_ui::theme::warning()));
                 }
                 ui.end_row();
                 ui.label(i18n::t("Lines"));

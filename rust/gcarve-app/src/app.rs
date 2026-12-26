@@ -120,6 +120,12 @@ pub struct App {
     /// account library sync: the account copy has been merged (uploads only after that), last uploaded library rev
     lib_ready: bool,
     lib_pushed: u64,
+    /// the shared item whose "No thanks" waits for a yes (0 = none)
+    share_no: i64,
+    /// the shared item being fetched: taken off the account's list once it is here
+    share_taking: i64,
+    /// answers to that upload so far (`Reply::LibrarySaved`)
+    lib_taken: u8,
     /// Shared with me: waiting shares, window open
     shares: Vec<crate::cloud::ShareInfo>,
     shares_open: bool,
@@ -173,6 +179,9 @@ pub struct App {
     recover: Option<crate::recover::Recovery>,
     no_copy_told: bool, // said once that no safety copy could be kept
     recover_at: Option<f64>,
+    /// how long the last safety copy took to write (s), and the drawing's `rev` in it
+    recover_took: f64,
+    recover_kept: u64,
     recover_rev: u64,
     last_dirty: bool,
     /// a drawing is on screen (web: the page asks before a reload)
@@ -282,10 +291,10 @@ impl App {
         }
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
-        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, shares: Vec::new(), shares_open: false,
+        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, share_taking: 0, lib_taken: 0, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
-            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, last_dirty: false, last_open: false,
+            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, recover_took: 0.0, recover_kept: 0, last_dirty: false, last_open: false,
             project_path: None,
             #[cfg(not(target_arch = "wasm32"))]
             jobs: crate::jobs::Jobs::load(),
@@ -1031,7 +1040,7 @@ impl App {
             // a starter project from the community site (the empty board's Next card): opens like "Open in GCarve"
             ("sample", slug) if !slug.is_empty() => {
                 self.cloud.community_open(ctx, slug);
-                self.status = i18n::t("Opening the sample project…").into();
+                self.message = i18n::t("Opening the sample project…").into();
             }
             // the showcase sign, built in (also on the web and signed out: nothing is uploaded)
             ("demo", _) => {
@@ -1050,7 +1059,7 @@ impl App {
                 self.save(ctx);
             }
             ("saveas", _) if Cloud::web() && self.cloud.signed_in() => {
-                self.projects.show(&self.name.clone());
+                self.projects.show_save(&self.name.clone());
                 self.cloud.refresh(ctx);
             }
             ("saveas", _) => self.save_as(),
@@ -1854,7 +1863,8 @@ impl eframe::App for App {
         if let Some(id) = self.open_at_start.clone() {
             if self.cloud.signed_in() {
                 self.open_at_start = None;
-                self.cloud.open_project(&ctx, &id);
+                self.reopen = None;
+                self.cloud.open_version(&ctx, &id); // (`open_project`'s answer is nothing this app reads: it never opened)
             } else if self.cloud.checked {
                 self.open_at_start = None;
                 self.account.reason = i18n::t("Sign in to open the project GSketch sent over.").into();
@@ -1866,7 +1876,7 @@ impl eframe::App for App {
                 // the answer belongs to the document that was sent, wherever it is now (switching tabs or opening
                 // another project during a slow upload gave that one the cloud id: its next Save overwrote the first)
                 Reply::SavedAt { id, name, rev } => {
-                    if self.cloud_landed(&id, &name, rev) {
+                    if self.cloud_landed(&ctx, &id, &name, rev) {
                         self.save_to_cloud(&ctx);
                     }
                     self.message = i18n::tf("Saved to the cloud: {name}", &[("name", &name)]);
@@ -1893,12 +1903,14 @@ impl eframe::App for App {
                 Reply::TemplateData { id, json } => self.templates.on_data(id, &json),
                 Reply::TemplatesChanged => self.templates.reload(),
                 Reply::LibrarySaved => {
-                    if crate::library::rev() == self.lib_pushed {
+                    self.lib_taken += 1; // bits and machines go up one by one: taken when both are
+                    if self.lib_taken == 2 && crate::library::rev() == self.lib_pushed {
                         crate::library::sent();
                     }
                 }
                 Reply::Library { bits, machines } => {
-                    crate::library::merge_from_account(bits.as_ref(), machines.as_ref());
+                    let who = self.cloud.user.as_ref().map(|u| u.email.clone()).unwrap_or_default();
+                    crate::library::merge_from_account(&who, bits.as_ref(), machines.as_ref());
                     self.lib_ready = true; // new projects start with the merged library
                 }
                 Reply::Shares(l) => {
@@ -1915,9 +1927,10 @@ impl eframe::App for App {
                         }
                         Err(e) => self.message = e,
                     }
-                    self.cloud.fetch_shares(&ctx);
+                    self.share_arrived(&ctx);
                 }
                 Reply::ShareTaken { kind, name, data } => {
+                    let some = data.is_some();
                     if let Some(d) = data {
                         self.message = crate::library::accept(&kind, &name, &d);
                         if kind == "bits" {
@@ -1927,7 +1940,7 @@ impl eframe::App for App {
                             self.canvas.touch();
                         }
                     }
-                    self.cloud.fetch_shares(&ctx);
+                    if some { self.share_arrived(&ctx) } else { self.cloud.fetch_shares(&ctx) }
                 }
                 Reply::RequestSent(r) => {
                     self.help.on_reply(r);
@@ -1985,6 +1998,20 @@ impl eframe::App for App {
                 }
                 Reply::HandoverSent(Err(e)) => self.message = i18n::tf("Send to GBurn: {e}", &[("e", &e)]),
                 _ => {}
+            }
+        }
+        if self.cloud.asked && self.cloud.busy == 0 {
+            // what the person asked for failed: only the projects and account windows show `error` themselves
+            self.cloud.asked = false;
+            if !self.cloud.error.is_empty() {
+                if let Some(d) = self.cam.share.as_mut() {
+                    d.failed(&self.cloud.error); // it stayed on "Sharing…"
+                }
+                self.reopen = None;
+                self.message = self.cloud.error.clone();
+                if std::mem::take(&mut self.share_taking) != 0 {
+                    self.cloud.fetch_shares(&ctx); // it still waits: back on the list
+                }
             }
         }
         self.sync_prefs(&ctx);
@@ -2537,12 +2564,18 @@ impl App {
         let now = ctx.input(|i| i.time);
         if self.canvas.dirty && self.canvas.rev != self.recover_rev {
             self.recover_rev = self.canvas.rev;
-            self.recover_at = Some(now + 3.0);
-            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            // from the first change on, not started again by each one: who never paused for 3 s had no copy at all. A
+            // big drawing that takes long to write waits longer (at most a twentieth of the time goes into copies).
+            let wait = 3f64.max(20.0 * self.recover_took);
+            self.recover_at = self.recover_at.or(Some(now + wait));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         if let Some(at) = self.recover_at {
             if now >= at {
-                crate::recover::save(&self.name, &project::save_project_compact(&self.canvas.doc));
+                let start = chrono::Utc::now();
+                crate::recover::save(&self.name, &self.safety_copy());
+                self.recover_took = (chrono::Utc::now() - start).num_milliseconds().max(0) as f64 / 1000.0;
+                self.recover_kept = self.canvas.rev;
                 if !crate::recover::kept() && !std::mem::replace(&mut self.no_copy_told, true) {
                     self.message = i18n::t("This drawing is too big to keep a safety copy of: save it yourself now and then").into();
                 }
@@ -2553,6 +2586,32 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.02)));
             }
         }
+    }
+
+    /// What the safety copy holds: this drawing, or (another tab has unsaved work too: it was left out, and a crash took
+    /// it) every unsaved one as {"tabs": [[name, project], …]}, this one last.
+    fn safety_copy(&self) -> String {
+        let one = |c: &Canvas| project::save_project_compact(&c.doc);
+        let others: Vec<&DocState> = self.tabs.iter().flatten().filter(|d| d.canvas.dirty).collect();
+        if others.is_empty() {
+            return one(&self.canvas);
+        }
+        let mut s = String::from("{\"tabs\":[");
+        for (name, c) in others.iter().map(|d| (&d.name, &d.canvas)).chain([(&self.name, &self.canvas)]) {
+            s += &format!("[{},{}],", serde_json::to_string(name).unwrap_or_default(), one(c));
+        }
+        s.pop();
+        s + "]}"
+    }
+
+    /// The drawings of a safety copy: (name, project).
+    fn copied_drawings(name: &str, json: &str) -> Vec<(String, String)> {
+        #[derive(Deserialize)]
+        struct Tabs<'a> {
+            #[serde(borrow)]
+            tabs: Vec<(String, &'a serde_json::value::RawValue)>,
+        }
+        serde_json::from_str::<Tabs>(json).map_or_else(|_| vec![(name.into(), json.into())], |t| t.tabs.into_iter().map(|(n, p)| (n, p.get().into())).collect())
     }
 
     /// "Restore unsaved work?" at start when a recovery copy exists.
@@ -2575,24 +2634,25 @@ impl App {
             crate::recover::clear();
             return;
         }
-        {
-            match project::load_project(&r.json) {
+        let mut bad = None;
+        for (name, json) in Self::copied_drawings(&r.name, &r.json) {
+            match project::load_project(&json) {
                 Ok(d) => {
                     // a drawing of its own, still unsaved: put into the open tab it kept that one's file, and the
                     // next Save wrote it over another project
-                    self.open_copy(d, &r.name);
-                    crate::recover::clear(); // only now: the drawing is open (and dirty, so a new copy follows)
-                    self.message = i18n::t("Restored your unsaved work").into();
+                    self.open_copy(d, &name);
                 }
-                Err(e) => {
-                    self.cloud.report("restore", &e);
-                    // not thrown away: kept beside the settings for a look by hand, and out of the way of new copies
-                    crate::store::save("recover-unreadable.json", &r.json);
-                    crate::recover::clear();
-                    self.message = i18n::tf("Could not restore the saved copy: {e}", &[("e", &e)]);
-                }
+                Err(e) => bad = Some(e),
             }
         }
+        self.message = i18n::t("Restored your unsaved work").into();
+        if let Some(e) = bad {
+            self.cloud.report("restore", &e);
+            // not thrown away: kept beside the settings for a look by hand, and out of the way of new copies
+            crate::store::save("recover-unreadable.json", &r.json);
+            self.message = i18n::tf("Could not restore the saved copy: {e}", &[("e", &e)]);
+        }
+        crate::recover::clear(); // only now: the drawings are open (and dirty, so a new copy follows)
     }
 
     /// "Save changes to …?" (Qt discardDialog): Save / Discard / Cancel.
@@ -2902,6 +2962,12 @@ impl App {
         let gen = self.gen.as_ref()?;
         let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
         let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));
+        let id = &self.canvas.doc.material.post;
+        let missing = (post.id != *id && !id.is_empty()).then(|| i18n::tf("This drawing's G-code style “{name}” is not on this computer. The files would be written as {post}: choose the style for your machine first.", &[("name", id), ("post", &post.name)]));
+        let told = |mut r: pipeline::ExportResult| {
+            r.safety.splice(0..0, missing);
+            Some(r)
+        };
         if let Some(g) = &self.export_group {
             // one folder: the document and its toolpaths with only that folder's toolpaths, files named after it
             let keep: Vec<bool> = self.canvas.doc.ops.iter().map(|o| o.op_group == *g).collect();
@@ -2915,9 +2981,9 @@ impl App {
                 draft_tool: -1,
             };
             let name = format!("{}_{}", self.name, g.replace(|c: char| !c.is_alphanumeric() && c != '-' && c != '_', "-"));
-            return Some(pipeline::export_tiled_with(&doc, &only, &name, &ts, raise, &post, tiling, ghost));
+            return told(pipeline::export_tiled_with(&doc, &only, &name, &ts, raise, &post, tiling, ghost));
         }
-        Some(pipeline::export_tiled_with(&self.canvas.doc, gen, &self.name, &ts, raise, &post, tiling, ghost))
+        told(pipeline::export_tiled_with(&self.canvas.doc, gen, &self.name, &ts, raise, &post, tiling, ghost))
     }
 
     fn export_tiling(&self, d: &ExportDlg) -> Option<pipeline::Tiling> {
@@ -2964,11 +3030,13 @@ impl App {
     fn export_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.export.take() else { return };
         let (mut ok, mut cancel, mut replan, mut choose_post) = (false, false, false, false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut pick = false;
         if d.post != self.canvas.doc.material.post {
             d.post = self.canvas.doc.material.post.clone();
             replan = true;
         }
-        let post_name = self.posts.all().into_iter().find(|(p, _)| p.id == d.post).map_or_else(|| d.post.clone(), |(p, _)| p.name);
+        let post_name = self.posts.all().into_iter().find(|(p, _)| p.id == d.post).map_or_else(|| i18n::tf("“{name}” is not on this computer", &[("name", &d.post)]), |(p, _)| p.name);
         let title = if d.air { i18n::t("Export Air-Cut Test") } else { i18n::t("Export G-code") };
         let mut open = true;
         crate::widgets::Dialog::new(title).id("export").open(&mut open).width(580.0).show(ctx, |ui| {
@@ -2981,7 +3049,7 @@ impl App {
                     replan = units::num_field(ui, "raise", &mut d.raise, &self.canvas.doc, true, 110.0).is_some();
                 });
             }
-            let head = if d.names.len() == 1 { "FILE".to_string() } else { format!("{} FILES (ONE PER BIT{}; CHANGE THE NAMES IF YOU LIKE)", d.names.len(), if d.tile { " AND TILE" } else { "" }) };
+            let head = if d.names.len() == 1 { i18n::t("File").to_string() } else { i18n::tf("{n} files, in cutting order (change the names if you like)", &[("n", &d.names.len())]) };
             ui.label(RichText::new(head).size(11.0).font(crate::widgets::bold(11.0)).color(theme::text_dim()));
             // many files (several bits × sheets × tiles): the list scrolls, the buttons stay in view
             egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
@@ -3011,15 +3079,7 @@ impl App {
                 };
                 ui.allocate_ui(egui::vec2(580.0 - 60.0 - 90.0, 20.0), |ui| ui.add(egui::Label::new(RichText::new(text).color(col)).truncate()));
                 ui.add_space((580.0 - ui.min_rect().width() - 84.0).max(0.0));
-                if ui.add(crate::widgets::Button::new(i18n::t("Choose…")).min_width(84.0)).clicked() && !gcarve_ui::store::frozen() {
-                    let mut pick = rfd::FileDialog::new().set_title(i18n::t("Export G-code to folder"));
-                    if let Some(f) = &d.folder {
-                        pick = pick.set_directory(f);
-                    }
-                    if let Some(f) = pick.pick_folder() {
-                        d.folder = Some(f);
-                    }
-                }
+                pick |= ui.add(crate::widgets::Button::new(i18n::t("Choose…")).min_width(84.0)).clicked();
             });
             #[cfg(target_arch = "wasm32")]
             if d.names.len() + usize::from(d.sheet) > 1 {
@@ -3034,9 +3094,9 @@ impl App {
                 replan |= crate::widgets::checkbox(ui, &mut d.tile, i18n::t("Tile (long board)")).tip(i18n::t("Cuts the job in sections. Each tile's files start at zero: cut tile 1, slide the board by the tile length minus the overlap, cut tile 2, and so on. XY zero must be the bottom-left corner.")).changed();
                 if d.tile {
                     let doc = &self.canvas.doc;
-                    ui.label(format!("every ({})", units::name(doc)));
+                    ui.label(i18n::tf("every ({unit})", &[("unit", &units::name(doc))]));
                     replan |= units::num_field(ui, "tile-len", &mut d.tile_len, doc, true, 96.0).is_some();
-                    ui.label("overlap");
+                    ui.label(i18n::t("overlap"));
                     replan |= units::num_field(ui, "tile-ov", &mut d.tile_overlap, doc, true, 90.0).is_some();
                     replan |= crate::widgets::combo_box("tile-axis").selected_text(if d.tile_y { i18n::t("along Y") } else { i18n::t("along X") }).width(84.0).show_ui(ui, |ui| ui.selectable_value(&mut d.tile_y, false, i18n::t("along X")).changed() | ui.selectable_value(&mut d.tile_y, true, i18n::t("along Y")).changed()).inner.unwrap_or(false);
                 }
@@ -3049,7 +3109,7 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(i18n::t("Simulate and air-cut new jobs first. No warranty;")).small().color(theme::text_dim()));
-                ui.hyperlink_to(RichText::new("terms").small(), "https://gcarve.app/terms/#gcode");
+                ui.hyperlink_to(RichText::new(i18n::t("terms")).small(), "https://gcarve.app/terms/#gcode");
             });
             if self.canvas.doc.material.machine.is_none() && self.canvas.doc.material.auto_feeds {
                 dialogs::no_machine_note(ui); // same as the toolpath dialogs
@@ -3062,15 +3122,15 @@ impl App {
             let can = d.folder.is_some();
             #[cfg(target_arch = "wasm32")]
             let can = true;
-            ui.add_space(26.0 - 10.0);
-            let right = ui.min_rect().right();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let w = ui.painter().layout_no_wrap(go.to_string(), theme::font(theme::FONT_SIZE), theme::text()).size().x + 28.0;
-                ui.add_space((right - ui.cursor().left() - 84.0 - 8.0 - w.max(84.0)).max(0.0));
-                cancel |= ui.add(crate::widgets::Button::new(i18n::t("Cancel")).min_width(84.0)).clicked();
-                ok |= ui.add_enabled(can, crate::widgets::Button::new(go).primary(d.issues.is_empty()).min_width(84.0)).clicked();
-            });
+            ui.spacing_mut().item_spacing.y = 6.0;
+            // (the shared row: it sticks to the bottom of a small window, where these two were below the edge)
+            match crate::widgets::buttons(ui, &[(i18n::t("Cancel"), false), (go, d.issues.is_empty() && can)]) {
+                Some(0) => cancel = true,
+                Some(_) if can => ok = true,
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(_) => pick = true, // no folder yet: ask for it
+                _ => {}
+            }
             ok |= can && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ctx.memory(|m| m.focused().is_none());
             // a raise or tile size that can't be read must never become a file (an air cut raised 0.001 in)
             if let Some(bad) = crate::widgets::unreadable(ui) {
@@ -3080,6 +3140,16 @@ impl App {
         });
         if choose_post {
             self.shell.push("posts");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if pick && !gcarve_ui::store::frozen() {
+            let mut ask = rfd::FileDialog::new().set_title(i18n::t("Export G-code to folder"));
+            if let Some(f) = &d.folder {
+                ask = ask.set_directory(f);
+            }
+            if let Some(f) = ask.pick_folder() {
+                d.folder = Some(f);
+            }
         }
         if replan {
             if let Some(r) = self.export_files(self.export_raise(&d), self.export_tiling(&d)) {
@@ -3109,7 +3179,7 @@ impl App {
                 if d.sheet {
                     // the sheet describes the whole job (its own file names when the export is tiled)
                     if let Some(html) = self.setup_sheet(self.export_raise(&d), if d.tile { &[] } else { &d.names }) {
-                        files.push((format!("{}_setup.html", self.name), html.into_bytes()));
+                        files.push((pipeline::clean_file_name(&format!("{}_setup.html", self.name), ""), html.into_bytes()));
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -3164,7 +3234,7 @@ impl App {
     }
 
     /// a cloud save was answered, `at` = the version it is now. True = Save was pressed again meanwhile.
-    fn cloud_landed(&mut self, id: &str, name: &str, at_rev: i64) -> bool {
+    fn cloud_landed(&mut self, ctx: &egui::Context, id: &str, name: &str, at_rev: i64) -> bool {
         // (two saves can be on their way: the one with this id, else the new project of this name)
         let at = self.cloud_saving.iter().position(|s| s.id == id).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty() && s.name == name)).or_else(|| self.cloud_saving.iter().position(|s| s.id.is_empty()));
         let (doc, rev, again) = at.map(|i| self.cloud_saving.remove(i)).map_or((0, 0, false), |s| (s.doc, s.rev, s.again));
@@ -3178,6 +3248,12 @@ impl App {
             d.cloud_rev = at_rev;
             d.name = name.into();
             d.canvas.dirty &= d.canvas.rev != rev;
+            if again && d.canvas.dirty {
+                // Save was pressed twice, then another tab picked: the second one goes out from where it is
+                let (json, rev) = (project::save_project(&d.canvas.doc), d.canvas.rev);
+                self.cloud_saving.push(CloudSave { id: id.into(), name: name.into(), doc, rev, again: false });
+                self.cloud.save_version(ctx, id, name, None, &json, at_rev, false);
+            }
         }
         again && doc == self.doc_id && self.canvas.dirty
     }
@@ -3236,11 +3312,12 @@ impl App {
 
     fn save_to_cloud(&mut self, ctx: &egui::Context) {
         if !self.cloud.signed_in() {
+            self.account.reason = i18n::t("Sign in (free) to save this drawing to your account. To keep it on this computer instead, close this and use File › Download Project.").into();
             self.account.open = true;
             return;
         }
         if self.cloud_id.is_empty() {
-            self.projects.show(&self.name.clone());
+            self.projects.show_save(&self.name.clone());
             self.cloud.refresh(ctx);
         } else if let Some(s) = self.cloud_saving.iter_mut().find(|s| s.doc == self.doc_id).filter(|_| self.cloud.busy > 0) {
             s.again = true; // goes out when the one on its way is answered: until then this drawing's version isn't known
@@ -3258,10 +3335,12 @@ impl App {
     fn sync_library(&mut self, ctx: &egui::Context) {
         if !self.cloud.signed_in() {
             self.lib_ready = false;
+            self.shares.clear(); // the names and senders are the account's, not the next person's
             return;
         }
         if self.lib_ready && crate::library::rev() != self.lib_pushed {
             self.lib_pushed = crate::library::rev();
+            self.lib_taken = 0;
             self.cloud.push_library(ctx, "bits", crate::library::bits_json(&crate::toollib::load()));
             self.cloud.push_library(ctx, "machines", serde_json::to_value(crate::library::machines()).unwrap_or_default());
         }
@@ -3299,6 +3378,16 @@ impl App {
         }
     }
 
+    /// What was shared is here: only now it goes off the list (it was gone when the download broke).
+    fn share_arrived(&mut self, ctx: &egui::Context) {
+        let message = self.message.clone();
+        match std::mem::take(&mut self.share_taking) {
+            0 => self.cloud.fetch_shares(ctx),
+            id => self.cloud.take_share(ctx, id, false),
+        }
+        self.message = message;
+    }
+
     fn shares_ui(&mut self, ctx: &egui::Context) {
         if !self.shares_open {
             return;
@@ -3314,11 +3403,19 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&s.name).family(crate::widgets::bold_family()));
                         let what = match s.kind.as_str() { "machines" => i18n::t("Machine"), "project" => i18n::t("Project"), _ => i18n::t("Bits") };
-                        ui.label(RichText::new(format!("{what} from {}", s.from)).small().color(theme::text_dim()));
+                        ui.label(RichText::new(i18n::tf("{what} from {sender}", &[("what", &what), ("sender", &s.from)])).small().color(theme::text_dim()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.share_no == s.id {
+                            match crate::widgets::sure(ui, i18n::t("Remove it for good?"), i18n::t("Remove")) {
+                                Some(true) => take = Some((s.id, false)),
+                                Some(false) => self.share_no = 0,
+                                None => {}
+                            }
+                            return;
+                        }
                         if ui.button(i18n::t("No thanks")).clicked() {
-                            take = Some((s.id, false));
+                            self.share_no = s.id;
                         }
                         if ui.add(egui::Button::new(egui::RichText::new(if s.kind == "project" { i18n::t("Open") } else { i18n::t("Add to my library") }).color(theme::ON_ACCENT)).fill(theme::accent())).clicked() {
                             take = Some((s.id, true));
@@ -3330,6 +3427,7 @@ impl App {
         });
         if let Some((id, accept)) = take {
             self.shares.retain(|s| s.id != id);
+            self.share_taking = if accept { id } else { 0 };
             self.cloud.take_share(ctx, id, accept);
         }
         if !open {
@@ -3690,7 +3788,7 @@ impl App {
         self.cloud_saving.splice(0..0, on_their_way);
     }
     pub(crate) fn test_cloud_landed(&mut self, id: &str, name: &str) {
-        self.cloud_landed(id, name, 1);
+        self.cloud_landed(&egui::Context::default(), id, name, 1);
     }
     /// review_1224_tests.rs: this drawing as opened from the account at `base`, signed in there
     pub(crate) fn test_from_account(&mut self, base: &str, id: &str, name: &str, rev: i64) {
@@ -3735,6 +3833,9 @@ mod review_1223_tests;
 #[cfg(test)]
 #[path = "v1_1225_tests.rs"]
 mod v1_1225_tests;
+#[cfg(test)]
+#[path = "v1_1225b_tests.rs"]
+mod v1_1225b_tests;
 
 #[cfg(test)]
 mod demo_tests {

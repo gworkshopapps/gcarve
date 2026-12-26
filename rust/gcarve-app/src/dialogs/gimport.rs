@@ -71,7 +71,7 @@ impl GcodeImportDialog {
 
     /// false = closed
     pub fn ui(&mut self, ctx: &egui::Context, host: &mut Host) -> bool {
-        let (mut ok, mut keep) = (false, true);
+        let (mut ok, mut keep, mut mm) = (false, true, false);
         let doc = &host.canvas.doc;
         let n = self.prog.sections.len();
         crate::widgets::Dialog::new(i18n::tf("Import G-code: {name}", &[("name", &self.name)])).id("gimport").width(620.0).show(ctx, |ui| {
@@ -79,6 +79,12 @@ impl GcodeImportDialog {
                 ui.label(RichText::new(i18n::t("No cutting moves found in this file.")).color(crate::theme::orange()));
             } else {
                 hint(ui, i18n::t("Each tool in the file becomes an imported toolpath you can simulate, check and post for any machine. Pick the bit each one used: GCarve shows what the file says about it."));
+            }
+            if self.prog.no_unit && n > 0 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(i18n::t("This file doesn't say whether it is in inches or mm. It is read as inches.")).color(crate::theme::orange()));
+                    mm = ui.button(i18n::t("Read it as mm")).clicked();
+                });
             }
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(ctx.input(|i| i.content_rect().height()) - 260.0).show(ui, |ui| {
@@ -136,6 +142,10 @@ impl GcodeImportDialog {
             ok = o && n > 0;
             keep = !c;
         });
+        if mm {
+            *self = Self::new(&self.name, format!("G21\n{}", self.text), &host.canvas.doc);
+            return true;
+        }
         if ok {
             let doc = &mut host.canvas.doc;
             doc.checkpoint();

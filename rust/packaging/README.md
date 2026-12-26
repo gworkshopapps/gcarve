@@ -59,6 +59,12 @@ macOS dmg 35 MB · Windows setup 58 MB · x64 zip 46 MB (Mesa is about 29 of it)
 Linux arm64 18 MB · x86_64 19 MB. Most of a binary is the embedded bit and machine database (`data/`).
 
 ## What was tested how
+- 0.1.85 (2026-12-25): release suite, both UI sweeps (desktop and phone size), export audit: all passed. The seven new engine
+  tests were run once against the old code: six fail, the bit-without-diameter one hangs (stopped at 7 GB). Packages: Mac on
+  both processor kinds (notarized), Windows on the PC (setup, x64, both win7 builds: start, save, a job can't be closed, files
+  signed), Linux machine (ARM .deb, x86_64 archive: install, save, job, restore after a kill, remove). The same G-code from
+  every one. Self-update from 0.1.84: Mac 10 s (signature valid), Windows 4 s. Not tried: the update on Linux, a full disk
+  during an export, a failed restore of a safety copy (both fixes have no test), anything on a real machine.
 - 0.1.84 (2026-12-24): suite 576 passed, 0 failed, both UI sweeps, export audit. Account saves: two computers, two browser tabs, offline, the same
   instant 100 times, the 0.1.83 client against the new server, a copy of the live database (4,349 documents unchanged). Browser safety
   copy: Chrome killed 6 times, 6 copies back. Packages as 0.1.83, the same G-code from every one. Self-update: Windows 0.1.83 to 0.1.84 in

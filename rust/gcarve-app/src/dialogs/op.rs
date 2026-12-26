@@ -22,6 +22,8 @@ pub struct OpDialog {
     pub want_outline: bool,
     pub op: Op,
     pub index: Option<usize>,
+    /// the toolpath as it was when the form opened: the list can move under an open form (`find_again`)
+    orig: Option<Op>,
     f: Fields,
     flat: bool,
     peck: bool,
@@ -149,6 +151,24 @@ impl OpDialog {
     pub fn edit(doc: &Document, i: usize, selected: &[i32]) -> Self {
         Self::from_op(doc, doc.ops[i].clone(), Some(i), selected)
     }
+    /// The list changed while the form is open (a shape deleted took its toolpath along, a row moved or was copied): find
+    /// the edited toolpath again; OK wrote over the one that had come into its place. False = it is gone.
+    pub fn find_again(&mut self, doc: &Document) -> bool {
+        let (Some(i), Some(o)) = (self.index, &self.orig) else { return true };
+        if doc.ops.get(i) == Some(o) {
+            return true;
+        }
+        let like = |x: &Op| x.name == o.name && x.kind == o.kind;
+        let at = doc.ops.iter().position(|x| x == o).or_else(|| doc.ops.get(i).filter(|x| like(x)).map(|_| i)).or_else(|| doc.ops.iter().position(like));
+        let Some(k) = at else { return false };
+        self.index = Some(k);
+        if doc.ops[k].shape_ids != o.shape_ids {
+            self.op.shape_ids = doc.ops[k].shape_ids.clone(); // its vectors were welded, trimmed or deleted meanwhile
+        }
+        self.orig = Some(doc.ops[k].clone());
+        true
+    }
+
     fn from_op(doc: &Document, op: Op, index: Option<usize>, selected: &[i32]) -> Self {
         let sel = selected.first().and_then(|&id| doc.find(id));
         let mut f = Fields::new(doc);
@@ -197,6 +217,7 @@ impl OpDialog {
             place_tabs: false,
             drag_tab: None,
             dock: None,
+            orig: index.and_then(|i| doc.ops.get(i).cloned()),
             tools_before: None,
             f,
             op,

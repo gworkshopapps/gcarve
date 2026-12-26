@@ -120,8 +120,17 @@ impl<'o> Dialog<'o> {
                     };
                     // sideways only in a narrow window: a sideways scroll keeps an auto-sized dialog from growing to its
                     // content (Job Setup's right column collapsed on the desktop)
-                    let narrow = ui.ctx().content_rect().width() < 760.0;
-                    let r = egui::ScrollArea::new([narrow, true]).content_margin(egui::Margin { right: pad, ..Default::default() }).max_width(max_w.max(120.0) + pad as f32).max_height(max_h.max(120.0)).min_scrolled_height(max_h.max(120.0)).show(ui, add).inner;
+                    // (or one wider than this window: the machine browser's right half was cut off on a tablet)
+                    // or an auto-sized one whose content came out wider last time (Job Setup in German on a small laptop: cut
+                    // off on both sides, its OK out of reach)
+                    let too_wide = id.with("too-wide");
+                    let narrow = ui.ctx().content_rect().width() < 760.0 || width.is_some_and(|w| w > max_w) || ui.data(|d| d.get_temp::<bool>(too_wide)).unwrap_or(false);
+                    let r = egui::ScrollArea::new([narrow, true]).content_margin(egui::Margin { right: pad, ..Default::default() }).max_width(max_w.max(120.0) + pad as f32).max_height(max_h.max(120.0)).min_scrolled_height(max_h.max(120.0)).show(ui, add);
+                    let (over, r) = (r.content_size.x > max_w + pad as f32 + 1.0, r.inner);
+                    if ui.data(|d| d.get_temp::<bool>(too_wide)).unwrap_or(false) != over {
+                        ui.data_mut(|d| d.insert_temp(too_wide, over));
+                        ui.ctx().request_repaint();
+                    }
                     if close {
                         let hit = if flush {
                             egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 19, top: 2, bottom: 11 }).show(ui, |ui| {
@@ -183,6 +192,25 @@ impl<'o> Dialog<'o> {
     }
 }
 
+/// A row or tile an app paints by hand: its name for screen readers, and an outline while the keyboard is on it (Tab
+/// reached it, Space picked it, and nothing showed where one was).
+pub fn painted_row(ui: &Ui, r: &Response, selected: bool, name: &str) {
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name));
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect.shrink(1.0), 4.0, Stroke::new(1.0, crate::theme::accent()), egui::StrokeKind::Inside);
+    }
+}
+
+/// "Delete “X”?" in the row itself, for a delete that no Undo brings back: Some(true) = yes, Some(false) = keep it.
+pub fn sure(ui: &mut Ui, question: &str, yes: &str) -> Option<bool> {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(question).color(crate::theme::danger()));
+        let (y, n) = (ui.button(yes).clicked(), ui.button(crate::i18n::t("Keep")).clicked());
+        if y { Some(true) } else if n { Some(false) } else { None }
+    })
+    .inner
+}
+
 /// DialogButtonBox: right-aligned buttons in the given order (min 84 px, `true` = the blue primary one), 26 px above.
 /// Returns the index clicked.
 pub fn buttons(ui: &mut Ui, list: &[(&str, bool)]) -> Option<usize> {
@@ -194,7 +222,9 @@ pub fn buttons(ui: &mut Ui, list: &[(&str, bool)]) -> Option<usize> {
     let right = ui.min_rect().right().min(clip.right());
     if at.y + CONTROL_HEIGHT > clip.bottom() + 0.5 && clip.height() > 3.0 * CONTROL_HEIGHT {
         ui.allocate_exact_size(vec2(1.0, CONTROL_HEIGHT), Sense::hover());
-        let strip = Rect::from_min_max(pos2(clip.left(), clip.bottom() - CONTROL_HEIGHT - 12.0), clip.right_bottom());
+        // (inside the dialog: an area that scrolls only up and down clips at the window's edge sideways)
+        let own = ui.min_rect();
+        let strip = Rect::from_min_max(pos2(clip.left().max(own.left()), clip.bottom() - CONTROL_HEIGHT - 12.0), pos2(clip.right().min(own.right() + 18.0), clip.bottom()));
         ui.painter().rect_filled(strip, 0.0, panel());
         ui.painter().hline(strip.x_range(), strip.top(), Stroke::new(1.0, border()));
         let mut pinned = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(at.x, strip.top() + 8.0), pos2(right, clip.bottom()))));
@@ -278,6 +308,8 @@ pub fn list_row(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui)) -> Respo
     let id = ui.next_auto_id().with("row");
     let early = ui.data(|d| d.get_temp::<egui::Rect>(id)).map(|rect| ui.interact(rect, id, Sense::click()));
     let inner = ui.scope(|ui| {
+        // text that can be marked with the mouse lies over the click area and took the click: only a row's empty part worked
+        ui.style_mut().interaction.selectable_labels = false;
         if selected {
             ui.visuals_mut().override_text_color = Some(Color32::WHITE);
         }
@@ -413,7 +445,14 @@ pub fn list_height(ui: &Ui, above: f32) -> f32 {
 /// A dialog's search box takes the keyboard as soon as the dialog shows (nothing else focused yet), so typing
 /// filters straight away.
 pub fn focus_first(ui: &Ui, r: &egui::Response) {
-    if ui.memory(|m| m.focused().is_none()) {
+    // once, as it opens: asked for again at every frame, the field took the focus back before Enter or Esc could count
+    let (id, now) = (r.id.with("focus_first"), ui.ctx().cumulative_pass_nr());
+    let before = ui.data_mut(|d| {
+        let b = d.get_temp::<u64>(id);
+        d.insert_temp(id, now);
+        b
+    });
+    if before.is_none_or(|b| b + 1 < now) {
         r.request_focus();
     }
 }
@@ -664,9 +703,9 @@ impl<N: egui::emath::Numeric> Widget for SpinBox<'_, N> {
             ui.data_mut(|d| d.insert_temp(edit_id, text.clone()));
         }
         select_on_focus(ui, &te, &text);
-        let unreadable = !text.trim().is_empty() && text.trim().parse::<f64>().is_err();
+        let unreadable = !text.trim().is_empty() && gcarve_core::expr::typed_number(&text).is_none();
         if te.lost_focus() && !unreadable {
-            if let Ok(v) = text.trim().parse::<f64>() {
+            if let Some(v) = gcarve_core::expr::typed_number(&text) {
                 set(self.v, v, &mut resp);
             }
             ui.data_mut(|d| d.remove::<String>(edit_id));
@@ -1068,6 +1107,33 @@ mod list_row_tests {
         assert_eq!(frame(click(btn_rect.center())), (false, true), "the button gets the click");
         frame(vec![]);
         assert_eq!(frame(click(egui::pos2(row_rect.right() - 4.0, row_rect.center().y))), (true, false), "the row gets a click beside it");
+        frame(vec![]);
+        // a_click_on_its_words: the text could be marked with the mouse and took the click (Choose your machine did nothing)
+        assert_eq!(frame(click(egui::pos2(row_rect.left() + 20.0, row_rect.center().y))), (true, false), "the row gets a click on its words");
+    }
+
+    /// Enter in a dialog's first field is its lost focus, and Esc leaves it: the field took the focus back at once.
+    #[test]
+    fn the_first_field_lets_enter_and_esc_through() {
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            let ctx = egui::Context::default();
+            let mut text = String::new();
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut lost = false;
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let r = ui.text_edit_singleline(&mut text);
+                    super::focus_first(ui, &r);
+                    lost = r.lost_focus();
+                })
+                .textures_delta
+                .clear();
+                (lost, ctx.memory(|m| m.focused().is_some()))
+            };
+            frame(vec![]);
+            assert!(frame(vec![]).1, "the field has the keyboard as the dialog opens");
+            assert_eq!(frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]), (true, false), "{key:?}");
+            assert!(!frame(vec![]).1, "{key:?}: it stays free");
+        }
     }
 }
 

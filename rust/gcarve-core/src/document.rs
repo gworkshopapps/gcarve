@@ -1031,6 +1031,8 @@ pub fn default_tools() -> Vec<Tool> {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Snap {
+    /// what a bare number means (inches per unit): a unit change is one step with the board it re-read
+    bare_unit_in: f64,
     shapes: Vec<Shape>,
     layers: Vec<Layer>,
     active_layer: i32,
@@ -1713,6 +1715,7 @@ impl Document {
             active_sheet: self.active_sheet,
             reliefs: self.reliefs.clone(),
             texts: self.texts.clone(),
+            bare_unit_in: self.bare_unit_in,
             pictures: None,
             size: 0,
         };
@@ -1733,6 +1736,7 @@ impl Document {
         self.active_sheet = s.active_sheet;
         self.reliefs = s.reliefs;
         self.texts = s.texts;
+        self.bare_unit_in = s.bare_unit_in;
     }
 
     /// Call once before each user-level mutation.

@@ -45,7 +45,9 @@ const open = then => {
 export function gc_copies_open(name) {
   on = true; app = name;
   return new Promise(done => {
-    const ready = () => { claim().then(done, done); };
+    // once: a second claim (the 3 s timer, on every normal start) moved this tab off the copy it had offered
+    let asked = false;
+    const ready = () => { if (!asked) { asked = true; claim().then(done, done); } };
     if (typeof indexedDB === "undefined") return ready();
     setTimeout(ready, 3000);
     open(() => {

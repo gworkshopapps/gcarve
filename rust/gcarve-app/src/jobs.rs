@@ -85,6 +85,11 @@ pub fn archive_revision(path: &Path, text: &str) -> i32 {
     prev + 2
 }
 
+/// a typed job or project name as a file name: no folders in it
+fn clean_name(name: &str) -> String {
+    name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c }).collect()
+}
+
 impl Jobs {
     /// Screenshot sample (Qt `--dialog jobs`): a fresh root in the temp dir with one job holding the showcase
     /// project, exported once. Never persisted as the user's root.
@@ -170,8 +175,26 @@ impl Jobs {
         }
     }
 
+    /// An empty project in a job folder; one of that name stays as it is (it was replaced by the empty one, unasked).
+    pub fn new_project(&mut self, job: &Path, name: &str) -> Option<PathBuf> {
+        let name = clean_name(name);
+        let path = job.join(format!("{name}.tlp"));
+        if !job.is_dir() || path.exists() {
+            self.status = if path.exists() { i18n::tf("{name} is already in this job", &[("name", &name)]) } else { i18n::t("Choose a job first").into() };
+            return None;
+        }
+        let mut doc = gcarve_core::document::Document::default();
+        doc.tools = crate::toollib::load();
+        if let Err(e) = gcarve_ui::store::write_file(&path, &crate::files::project_file(&doc)) {
+            self.status = i18n::tf("Cannot save {path}: {e}", &[("path", &(path.display())), ("e", &e)]);
+            return None;
+        }
+        self.refresh();
+        Some(path)
+    }
+
     pub fn create(&mut self, name: &str) -> Option<PathBuf> {
-        let clean: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
+        let clean = clean_name(name);
         if clean.is_empty() {
             self.status = i18n::t("Give the job a name").into();
             return None;

@@ -146,6 +146,7 @@ pub struct ControlApp {
     mdi: String,
     port_text: String,
     serial_ports: Vec<String>,
+    ports_at: f64,
     queue: Vec<(String, String)>,
     queue_scan: f64,
     start: Option<StartDialog>,
@@ -260,6 +261,7 @@ impl ControlApp {
             jog_feed: format!("{:.0}", cfg.jog_feed * if cfg.mm { MM } else { 1.0 }),
             port_text: cfg.port.to_string(),
             serial_ports: Link::serial_ports(),
+            ports_at: 2.0,
             link,
             keeper: Keeper::new(),
             cfg,
@@ -432,6 +434,16 @@ impl ControlApp {
                     ui.add(crate::widgets::field(&mut self.port_text).desired_width(60.0));
                 }
                 if self.cfg.transport == 2 && !cfg!(target_arch = "wasm32") {
+                    // looked up again while it waits: a machine plugged in after the start never showed
+                    let now = ui.input(|i| i.time);
+                    if !connected && now >= self.ports_at {
+                        self.ports_at = now + 2.0;
+                        self.serial_ports = Link::serial_ports();
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                    }
+                    if self.serial_ports.is_empty() && !connected {
+                        ui.label(RichText::new(i18n::t("No machine found on USB: plug it in and switch it on")).color(theme::warning()));
+                    }
                     crate::widgets::combo_box("serial").width(240.0).selected_text(self.cfg.serial_port.clone()).show_ui(ui, |ui| {
                         for p in &self.serial_ports {
                             ui.selectable_value(&mut self.cfg.serial_port, p.clone(), p);
@@ -462,7 +474,7 @@ impl ControlApp {
             let col = state_color(&state);
             let g = ui.painter().layout_no_wrap(state, egui::FontId::proportional(theme::FONT_SIZE), col);
             let (r, _) = ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 24.0), egui::Sense::hover());
-            ui.painter().rect(r, 10.0, Color32::from_black_alpha(64), egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
+            ui.painter().rect(r, 10.0, if theme::is_light() { Color32::TRANSPARENT } else { Color32::from_black_alpha(64) }, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
             ui.painter().galley(r.center() - g.size() / 2.0, g, col);
             dim(ui, self.link.transport());
             if connected && self.cfg.key_jog {
@@ -506,7 +518,7 @@ impl ControlApp {
         let (w, m) = (l.st.wpos(), l.st.mpos);
         for (i, a) in ["X", "Y", "Z"].into_iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.add_sized([22.0, 30.0], egui::Label::new(RichText::new(a).size(22.0).family(crate::widgets::bold_family()).color(AXIS[i])));
+                ui.add_sized([22.0, 30.0], egui::Label::new(RichText::new(a).size(22.0).family(crate::widgets::bold_family()).color(theme::ink(AXIS[i]))));
                 ui.vertical(|ui| {
                     ui.set_width(104.0);
                     ui.spacing_mut().item_spacing.y = 0.0;

@@ -43,7 +43,7 @@ fn system_symbols() -> Option<Vec<u8>> {
 /// has no system fonts and fetches its own (`fetch_cjk`). (collection index 0 everywhere; Noto Sans CJK and the
 /// Hiragino / YaHei fallbacks also hold Hangul)
 #[cfg(not(target_arch = "wasm32"))]
-fn system_cjk(lang: &str) -> Option<Vec<u8>> {
+pub fn system_cjk(lang: &str) -> Option<Vec<u8>> {
     let (ja, zh): (&[&str], &[&str]) = (
         &["/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\msgothic.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"],
         &["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\simhei.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"],

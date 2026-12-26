@@ -22,6 +22,8 @@ pub struct ProjectsDialog {
     confirm_delete: Option<String>,
     /// "Earlier versions…" of this project (None = on its way)
     versions: Option<(String, Option<Vec<VersionInfo>>)>,
+    /// opened by Save: the name waits to be typed, Enter saves, and the window goes once it is sent
+    saving: bool,
     /// clicked project (Open button)
     picked: Option<String>,
 }
@@ -64,6 +66,12 @@ impl ProjectsDialog {
     pub fn show(&mut self, name: &str) {
         self.open = true;
         self.name = name.to_string();
+        self.saving = false;
+    }
+
+    pub fn show_save(&mut self, name: &str) {
+        self.show(name);
+        self.saving = true;
     }
 
     pub fn on_versions(&mut self, id: String, list: Vec<VersionInfo>) {
@@ -89,12 +97,12 @@ impl ProjectsDialog {
         if !self.folder.is_empty() && !folders.contains(&self.folder) {
             self.folder.clear(); // its last project moved away
         }
-        crate::widgets::Dialog::new(i18n::t("Open or save")).open(&mut open).close_footer().width(620.0).show(ctx, |ui| {
+        crate::widgets::Dialog::new(if self.saving { i18n::t("Save to your account") } else { i18n::t("Open or save") }).id("projects").open(&mut open).close_footer().width(620.0).show(ctx, |ui| {
             // a file from this computer first: people coming from VCarve have their .crv files there
             egui::Frame::new().fill(theme::text().gamma_multiply(0.05)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    if ui.add(crate::widgets::Button::new(i18n::t("Open a file from this computer…")).primary(true).min_width(250.0)).clicked() {
+                    if ui.add(crate::widgets::Button::new(i18n::t("Open a file from this computer…")).primary(!self.saving).min_width(250.0)).clicked() {
                         act = Some(Action::FromComputer);
                     }
                     ui.label(RichText::new(i18n::t("or drop it anywhere on the window")).color(theme::text_dim()));
@@ -152,7 +160,7 @@ impl ProjectsDialog {
                 // what the plan allows, so a full account is no surprise
                 let mb = |b: u64| format!("{:.1} MB", b as f64 / 1_048_576.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::ProgressBar::new((used as f32 / max as f32).clamp(0.0, 1.0)).desired_width(160.0).fill(if used * 10 >= max * 9 { theme::warning() } else { theme::accent() }));
+                    ui.add(egui::ProgressBar::new((used as f32 / max as f32).clamp(0.0, 1.0)).desired_width(160.0).desired_height(8.0).corner_radius(2.0).fill(if used * 10 >= max * 9 { theme::warning() } else { theme::accent() }));
                     ui.label(RichText::new(format!("{} of {} · {n} of {max_n} projects", mb(used), mb(max))).small().color(theme::text_dim()));
                 });
             }
@@ -164,7 +172,7 @@ impl ProjectsDialog {
                 let here: Vec<ProjectInfo> = cloud.projects.iter().filter(|p| p.folder == self.folder).cloned().collect();
                 if subs.is_empty() && here.is_empty() {
                     let r = ui.max_rect();
-                    let msg = if cloud.busy > 0 { i18n::t("Loading…") } else if self.folder.is_empty() { i18n::t("No cloud projects yet") } else { i18n::t("Empty folder: save a project here") };
+                    let msg = if cloud.busy > 0 { i18n::t("Loading…") } else if self.folder.is_empty() { if self.saving { i18n::t("No projects in your account yet. Type a name below and press Save here.") } else { i18n::t("No cloud projects yet") } } else { i18n::t("Empty folder: save a project here") };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 130.0), egui::Align2::CENTER_CENTER, msg, theme::font(theme::FONT_SIZE), theme::text_dim());
                 }
                 if !self.folder.is_empty() && row(ui, "open", "..", i18n::t("Up one folder"), theme::text_dim()).clicked() {
@@ -293,7 +301,12 @@ impl ProjectsDialog {
             // save the current document into this folder (same name here = replace it)
             ui.horizontal(|ui| {
                 ui.label(i18n::t("Save as"));
-                ui.add(crate::widgets::field(&mut self.name).desired_width(ui.available_width() - 180.0));
+                let r = ui.add(crate::widgets::field(&mut self.name).desired_width(ui.available_width() - 180.0));
+                if self.saving {
+                    crate::widgets::focus_first(ui, &r);
+                }
+                crate::widgets::select_on_focus(ui, &r, &self.name); // (after it: the keyboard has to have come)
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let pick = self.picked.clone().filter(|id| cloud.projects.iter().any(|p| p.id == *id && p.folder == self.folder));
                 if ui.add_enabled(pick.is_some(), egui::Button::new(i18n::t("Open"))).clicked() {
                     act = pick.map(Action::Open);
@@ -301,7 +314,9 @@ impl ProjectsDialog {
                 let name = self.name.trim().to_string();
                 let same = cloud.projects.iter().find(|p| p.folder == self.folder && p.name.eq_ignore_ascii_case(&name));
                 let label = if same.is_some() { i18n::t("Replace") } else { i18n::t("Save here") };
-                if ui.add_enabled(!name.is_empty() && cloud.busy == 0, egui::Button::new(label)).clicked() {
+                let can = !name.is_empty() && cloud.busy == 0;
+                // (Enter never replaces a project: that is pressed)
+                if ui.add_enabled(can, crate::widgets::Button::new(label).primary(self.saving)).clicked() || (enter && can && same.is_none()) {
                     act = Some(match same {
                         Some(p) => Action::Replace(p.id.clone()),
                         None => Action::SaveNew(name, self.folder.clone()),
@@ -321,7 +336,7 @@ impl ProjectsDialog {
         if !open {
             self.open = false;
         }
-        if matches!(act, Some(Action::Open(_) | Action::FromComputer)) {
+        if matches!(act, Some(Action::Open(_) | Action::FromComputer)) || (self.saving && matches!(act, Some(Action::SaveNew(..) | Action::Replace(_)))) {
             self.open = false;
             self.versions = None;
         }
@@ -344,6 +359,7 @@ fn row(ui: &mut egui::Ui, icon: &str, name: &str, detail: &str, col: egui::Color
     if resp.hovered() {
         ui.painter().rect_filled(rect, 4.0, theme::row_hover());
     }
+    crate::widgets::painted_row(ui, &resp, false, name);
     crate::icons::paint(ui, icon, egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 7.0), egui::vec2(16.0, 16.0)), 16.0, theme::text_dim());
     ui.painter().text(egui::pos2(rect.left() + 32.0, rect.center().y), egui::Align2::LEFT_CENTER, name, theme::font(13.0), col);
     ui.painter().text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, detail, theme::font(11.0), theme::text_dim());

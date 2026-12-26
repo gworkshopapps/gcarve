@@ -97,7 +97,7 @@ pub fn open(project: &str, html: &str) -> String {
 pub fn open_page(name: &str, html: &str, what: &str) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let path = std::env::temp_dir().join(name);
+        let path = std::env::temp_dir().join(gcarve_core::pipeline::clean_file_name(name, "page.html")); // ("A/C Repair_setup.html")
         match std::fs::write(&path, html) {
             Ok(()) => {
                 crate::files::open_with_os(&path);
