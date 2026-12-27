@@ -3234,7 +3234,6 @@
 "Gap between the boards": "板と板の隙間",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "選択した図形をここで平底までVカービングします。プラグは新しいシートに鏡像で作られ、しっかりくさび状にはまります。接着隙間はプラグの下に残す空間、板と板の隙間は鋸のためのものです。1/4 inエンドミルが底をさらいます。プラグは形に沿ってタブ付きで切り離されます。プラグの余白はデザインの周りに残す木の幅です：離れた文字を1つのプラグにまとめるには大きくしてください。",
 "Pick the parts to nest first: click them on the drawing": "先にネストする部品を選んでください：図面上でクリックします",
-"Nesting…": "ネスト中…",
 "Looking for this computer's fonts…": "このコンピューターのフォントを検索中…",
 "On this computer": "このコンピューター内",
 "The server didn't answer properly ({status}). Try again in a minute.": "サーバーが正しく応答しませんでした（{status}）。しばらくしてからもう一度お試しください。",
@@ -3243,5 +3242,10 @@
 "Top-right": "右上",
 "Save to your account": "アカウントに保存",
 "No projects in your account yet. Type a name below and press Save here.": "アカウントにはまだプロジェクトがありません。下に名前を入力して「ここに保存」を押してください。",
-"Not a number": "数値ではありません"
+"Not a number": "数値ではありません",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "一覧を読み込めませんでした。何も失われていません。このウィンドウを閉じ、オンラインになってからもう一度お試しください。",
+"Nesting… {done} of {all} parts": "ネスト中… {all} 個中 {done} 個",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "形の異なる曲線の部品が多いと時間がかかります。回転を減らすと速くなります。キャンセルするとすべて元の位置のままです。",
+"Nesting cancelled: nothing was moved": "ネストを中止しました。何も移動していません",
+"15° steps (slower)": "15°刻み（低速）"
 }

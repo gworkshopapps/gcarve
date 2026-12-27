@@ -414,3 +414,130 @@ fn windows_fit_a_small_screen() {
     }
     assert!(left >= 0.0, "it starts at {left}");
 }
+
+/// After one of three projects was deleted the window said "No cloud projects yet" (the delete's answer, an empty list,
+/// came after the new list), and offline it said the same: a person reads that everything is gone. (GSketch's find)
+#[test]
+fn an_account_is_only_called_empty_when_it_is() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let left = std::sync::Arc::new(std::sync::Mutex::new(vec!["a", "b", "c"]));
+    std::thread::spawn(move || {
+        for mut c in server.incoming().flatten() {
+            let left = left.clone();
+            std::thread::spawn(move || {
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let head = String::from_utf8_lossy(&b[..n]).to_string();
+                let body = if head.starts_with("DELETE") {
+                    std::thread::sleep(std::time::Duration::from_millis(400)); // the slowest answer of all
+                    left.lock().unwrap().retain(|i| !head.contains(&format!("/projects/{i} ")));
+                    "{}".to_string()
+                } else if head.contains("/api/projects ") {
+                    let l: Vec<_> = left.lock().unwrap().iter().map(|i| serde_json::json!({"id": i, "name": i})).collect();
+                    serde_json::json!({ "projects": l }).to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    let a = h.state_mut();
+    a.cloud.base = base;
+    a.cloud.user = Some(serde_json::from_str(r#"{"email":"a@example.com"}"#).unwrap());
+    a.run(&ctx, "cloud");
+    wait(&mut h, |a| a.cloud.projects.len() == 3 && a.cloud.busy == 0);
+    h.state_mut().cloud.delete_project(&ctx, "b");
+    for _ in 0..200 {
+        h.run_steps(1);
+        assert!(!h.state().cloud.projects.is_empty() && !h.state().cloud.no_projects(), "two are left");
+        if h.state().cloud.busy == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.state().cloud.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+    // no connection: not "none"
+    let mut h = app();
+    let a = h.state_mut();
+    a.cloud.base = "http://127.0.0.1:9".into();
+    a.cloud.user = Some(serde_json::from_str(r#"{"email":"a@example.com"}"#).unwrap());
+    a.run(&ctx, "cloud");
+    assert!(!a.cloud.no_projects(), "not known yet");
+    wait(&mut h, |a| a.cloud.busy == 0);
+    assert!(!h.state().cloud.no_projects() && h.state().projects.open);
+}
+
+/// A window of parts: `n` different curved ones, in a row above the board.
+fn curved(c: &mut Canvas, n: usize) -> Vec<i32> {
+    (0..n).map(|i| {
+        let p: Vec<_> = (0..32).map(|k| { let t = k as f64 * std::f64::consts::TAU / 32.0; let r = 1.4 + 0.02 * i as f64 + 0.35 * (t * (2 + i % 5) as f64).sin(); pt(i as f64 * 5.0 + 3.0 + r * t.cos(), 60.0 + r * t.sin()) }).collect();
+        c.doc.add(gcarve_core::geom::make_polyline(&p, true), None)
+    }).collect()
+}
+
+/// Nesting in steps gives what the command gives at once (several sheets, mirrored, any corner, one undo step), and
+/// Cancel leaves everything. (GBurn's ticket 515: the window stood still for minutes)
+#[test]
+fn nesting_in_steps_is_the_same_and_can_be_stopped() {
+    use crate::edit_ops::{NestAsk, NestRun};
+    let board = |sheets: bool| {
+        let mut c = Canvas::default();
+        (c.doc.material.w, c.doc.material.h) = (10.0, 8.0);
+        c.doc.sync_sheet();
+        c.sel = curved(&mut c, 9).into_iter().collect();
+        c.sel_changed();
+        c.nest_mirror = sheets;
+        c
+    };
+    for (sheets, corner, rot) in [(true, 0, 90), (true, 3, 0), (false, 1, 90)] {
+        let ask = NestAsk { gap: 0.25, margin: 0.25, rot, corner, sheets };
+        let mut at_once = board(sheets);
+        if sheets { at_once.nest_selection_sheets(0.25, 0.25, rot, corner); } else { at_once.nest_selection(0.25, 0.25, rot, corner); }
+        let mut c = board(sheets);
+        let (before, rev) = (c.doc.shapes.clone(), c.rev);
+        let mut run = NestRun::new(&c, ask);
+        let mut last = 0;
+        while !run.work(&c, 0) {
+            let (done, all) = run.progress();
+            assert!(done >= last && done <= all && all == 9, "{done} of {all}, {last} before");
+            last = done;
+            assert!(c.doc.shapes == before && c.rev == rev && !c.doc.can_undo(), "nothing moves before the end");
+        }
+        run.finish(&mut c);
+        assert_eq!((c.doc.sheets.len(), &c.doc.shapes, &c.status), (at_once.doc.sheets.len(), &at_once.doc.shapes, &at_once.status));
+        assert!(sheets == (c.doc.sheets.len() > 1) && c.nest_known.is_none());
+    }
+    // in the window: a bar and Cancel, Esc too; then through to the end
+    let mut h = app();
+    let ids = curved(&mut h.state_mut().canvas, 12);
+    let t = std::time::Instant::now();
+    h.state_mut().canvas.sel = ids.into_iter().collect();
+    h.state_mut().canvas.mutated();
+    let before = h.state().canvas.doc.shapes.clone();
+    h.state_mut().shell.push("nest");
+    h.run_steps(4);
+    for cancel in ["button", "esc"] {
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("of 12 parts").is_some(), "the window says how far it is");
+        if cancel == "esc" { h.key_press(egui::Key::Escape) } else { h.get_by_label("Cancel").click() }
+        h.run_steps(3);
+        assert!(h.state().canvas.doc.shapes == before && h.query_by_label("OK").is_some(), "{cancel}: nothing moved, the window is still there");
+    }
+    h.get_by_label("OK").click();
+    while t.elapsed().as_secs() < 240 {
+        h.run_steps(1);
+        if h.query_by_label("Cancel").is_none() {
+            break;
+        }
+    }
+    let a = h.state();
+    let said = format!("{} {} {}", a.canvas.status, a.status, a.message);
+    assert!(a.canvas.doc.shapes != before, "never finished: {said}");
+    assert!(said.contains("Nested 12"), "{said}");
+}

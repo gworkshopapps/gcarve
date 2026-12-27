@@ -46,7 +46,8 @@ impl TemplatesDialog {
             }
             crate::theme::hline(ui);
             if host.templates.items.is_empty() {
-                hint(ui, i18n::t("No templates yet. Templates keep toolpaths, their bits and variables; applied to another design, each toolpath uses the shapes on the layer of the same name."));
+                let failed = host.templates.account && !host.cloud.error.is_empty();
+                hint(ui, if failed { i18n::t(super::NOT_LOADED) } else { i18n::t("No templates yet. Templates keep toolpaths, their bits and variables; applied to another design, each toolpath uses the shapes on the layer of the same name.") });
             }
             egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                 ui.set_width(600.0);

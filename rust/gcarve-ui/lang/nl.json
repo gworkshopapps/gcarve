@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Spleet tussen de platen",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "De geselecteerde vormen worden hier geV-carved tot een vlakke bodem; de plug komt op een nieuw blad, gespiegeld, zodat hij er strak in klemt. Lijmspleet is de ruimte onder de plug; de spleet tussen de platen is voor de zaag. Een 1/4 in vingerfrees ruimt de bodems uit. De plug wordt rond zijn vorm vrijgesneden met brugjes. Rand van de plug is het hout dat rond het ontwerp blijft: verhoog die om losse letters op één plug te houden.",
 "Pick the parts to nest first: click them on the drawing": "Kies eerst de onderdelen om te nesten: klik ze aan op de tekening",
-"Nesting…": "Nesten…",
 "Looking for this computer's fonts…": "Lettertypen van deze computer zoeken…",
 "On this computer": "Op deze computer",
 "The server didn't answer properly ({status}). Try again in a minute.": "De server antwoordde niet goed ({status}). Probeer het over een minuut opnieuw.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Rechtsboven",
 "Save to your account": "Opslaan in je account",
 "No projects in your account yet. Type a name below and press Save here.": "Nog geen projecten in je account. Typ hieronder een naam en druk op Hier opslaan.",
-"Not a number": "Geen getal"
+"Not a number": "Geen getal",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "De lijst kon niet worden geladen. Er is niets verloren: sluit dit venster en probeer het opnieuw als je online bent.",
+"Nesting… {done} of {all} parts": "Nesten… {done} van {all} onderdelen",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Veel verschillende gebogen onderdelen duren even; minder draaiingen gaan sneller. Annuleren laat alles op zijn plaats.",
+"Nesting cancelled: nothing was moved": "Nesten geannuleerd: niets is verplaatst",
+"15° steps (slower)": "Stappen van 15° (langzamer)"
 }

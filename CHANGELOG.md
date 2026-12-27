@@ -2,6 +2,14 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.87 (2026-12-26)
+
+- **Nesting no longer freezes the program.** A few curved parts could stop it for minutes, above all with 45° or 15° turns or mirroring. Copies of the same part now take a second or less. Many different curved parts still take a while (about 20 seconds for 20 of them), but the window shows how far it is, and Cancel leaves everything where it was.
+- **Nested parts no longer overlap.** In some mixes of shapes one part could be laid on top of another. Parts keep at least the gap you set now; parts with very fine edges lie a little wider apart than asked.
+- Known limit: when you nest inside a curved offcut with a gap of 0, a part can still end up over the offcut's edge. Set a gap (your bit's width) and it does not happen.
+- After deleting one of your account's projects, or without a connection, the project list could say "No cloud projects yet". Nothing was lost. It now says so only when your account is really empty, and otherwise that the list could not be loaded.
+- Messages such as "saved", "shared" or an error also show while Simulate is open.
+
 ## 0.1.86 (2026-12-25)
 
 A second full check before version 1.0, this time by doing the everyday things and looking for anything that loses work or cuts wrong. Please update.

@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Khe giữa hai tấm phôi",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "Các hình đã chọn được khắc V đến đáy phẳng tại đây; miếng chèn nằm trên một tấm mới, lật gương, nên chèn vào thật chặt. Khe keo là khoảng trống dưới miếng chèn; khe giữa hai tấm phôi là cho lưỡi cưa. Dao phay ngón 1/4 in dọn đáy. Miếng chèn được cắt rời theo hình dạng, có cầu giữ. Lề miếng chèn là phần gỗ giữ quanh thiết kế: tăng nó để các chữ rời nằm chung một miếng chèn.",
 "Pick the parts to nest first: click them on the drawing": "Trước tiên hãy chọn các chi tiết cần xếp phôi: nhấp vào chúng trên bản vẽ",
-"Nesting…": "Đang xếp phôi…",
 "Looking for this computer's fonts…": "Đang tìm phông của máy tính này…",
 "On this computer": "Trên máy tính này",
 "The server didn't answer properly ({status}). Try again in a minute.": "Máy chủ không trả lời đúng ({status}). Hãy thử lại sau một phút.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Trên bên phải",
 "Save to your account": "Lưu vào tài khoản của bạn",
 "No projects in your account yet. Type a name below and press Save here.": "Chưa có dự án nào trong tài khoản. Nhập tên bên dưới rồi nhấn Lưu tại đây.",
-"Not a number": "Không phải là số"
+"Not a number": "Không phải là số",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "Không tải được danh sách. Không có gì bị mất: hãy đóng cửa sổ này và thử lại khi có mạng.",
+"Nesting… {done} of {all} parts": "Đang xếp… {done} trên {all} chi tiết",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Nhiều chi tiết cong khác nhau sẽ mất một lúc; ít góc xoay hơn thì nhanh hơn. Hủy sẽ giữ mọi thứ nguyên chỗ.",
+"Nesting cancelled: nothing was moved": "Đã hủy xếp: không có gì bị di chuyển",
+"15° steps (slower)": "Bước 15° (chậm hơn)"
 }

@@ -8,7 +8,7 @@ use crate::units;
 use eframe::egui;
 use gcarve_core::document::Shape;
 use gcarve_core::geom::{bounds, flatten, make_rect, pt, transformed, Affine, Contour, Pt, Rect};
-use gcarve_core::nest::NestPart;
+use gcarve_core::nest::{nest_shapes_with, NestPart, NestPlacement, Nester};
 use gcarve_core::project::{load_clip, save_clip};
 use gcarve_core::vecops::{boolean_op, close_contour, dogbone, fillet_contours, join_open, offset_contours, simplify_contours, BoolOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,82 @@ fn contour_area(c: &Contour) -> f64 {
         a += p[j].x * p[i].y - p[i].x * p[j].y;
     }
     a.abs() / 2.0
+}
+
+/// What the Nest window asks for
+#[derive(Clone, Copy, PartialEq)]
+pub struct NestAsk {
+    pub gap: f64,
+    pub margin: f64,
+    pub rot: i32,
+    pub corner: u8,
+    /// leftovers go on to further sheets
+    pub sheets: bool,
+}
+
+/// Nesting in small steps: many different curved parts take a minute, and the window stood still. The nest command is tried
+/// on a copy of the drawing until every sheet's answer is worked out; only then it runs on the drawing itself, once (one
+/// undo step). Dropped half way, nothing has happened.
+pub struct NestRun {
+    ask: NestAsk,
+    /// `Canvas::rev` it began with
+    pub rev: u64,
+    known: Vec<Vec<NestPlacement>>,
+    now: Option<Nester>,
+    /// parts on the first sheet's list, and placed on the finished ones
+    total: usize,
+    placed: usize,
+}
+
+impl NestRun {
+    pub fn new(c: &Canvas, ask: NestAsk) -> Self {
+        NestRun { ask, rev: c.rev, known: Vec::new(), now: None, total: 0, placed: 0 }
+    }
+    fn command(ask: NestAsk, c: &mut Canvas) {
+        if ask.sheets {
+            c.nest_selection_sheets(ask.gap, ask.margin, ask.rot, ask.corner);
+        } else {
+            c.nest_selection(ask.gap, ask.margin, ask.rot, ask.corner);
+        }
+    }
+    /// Works for about `ms` milliseconds (one step can take a tenth of a second); true = everything is known, `finish` it.
+    pub fn work(&mut self, c: &Canvas, ms: i64) -> bool {
+        let start = chrono::Utc::now();
+        loop {
+            if let Some(n) = &mut self.now {
+                if n.step() {
+                    self.placed += n.placements().iter().filter(|p| p.placed).count();
+                    self.known.push(n.placements().to_vec());
+                    self.now = None;
+                }
+            } else {
+                let mut copy = Canvas::with_doc(c.doc.clone());
+                (copy.nest_mirror, copy.nest_boundary, copy.nest_filler) = (c.nest_mirror, c.nest_boundary, c.nest_filler);
+                copy.sel = c.sel.clone();
+                copy.sel_changed();
+                copy.nest_known = Some((std::mem::take(&mut self.known), 0));
+                Self::command(self.ask, &mut copy);
+                self.known = copy.nest_known.take().unwrap_or_default().0;
+                self.now = copy.nest_need.take();
+                match &self.now {
+                    None => return true,
+                    Some(n) => self.total = self.total.max(n.progress().1),
+                }
+            }
+            if (chrono::Utc::now() - start).num_milliseconds() >= ms {
+                return false;
+            }
+        }
+    }
+    /// parts laid down so far, and how many there are
+    pub fn progress(&self) -> (usize, usize) {
+        (self.placed + self.now.as_ref().map_or(0, |n| n.placements().iter().filter(|p| p.placed).count()), self.total)
+    }
+    pub fn finish(self, c: &mut Canvas) {
+        c.nest_known = Some((self.known, 0));
+        Self::command(self.ask, c);
+        (c.nest_known, c.nest_need) = (None, None);
+    }
 }
 
 impl Canvas {
@@ -1704,7 +1780,7 @@ impl Canvas {
             }
             family = ids.iter().enumerate().filter(|(i, _)| top(*i) == roots[k]).filter_map(|(_, id)| self.doc.find(*id).cloned()).collect();
         }
-        let places = gcarve_core::nest::nest_shapes_with(&parts, self.doc.material.w, self.doc.material.h, gap, margin, rot_step_deg, mirror, fence.as_deref());
+        let places = self.nest_answer(&parts, gap, margin, rot_step_deg, mirror, fence.as_deref());
         let mut fillers = 0;
         for p in places.iter().skip(n_parts).filter(|p| p.placed) {
             let m = flip * Affine::translate(p.offset.x, p.offset.y) * Affine::rotate(p.rotation) * Affine::scale(if p.mirror { -1.0 } else { 1.0 }, 1.0);
@@ -1747,6 +1823,21 @@ impl Canvas {
         }
         self.mutated();
         (placed, unplaced)
+    }
+
+    /// The nester's answer for these parts: worked out on the spot, or (`NestRun`) the one it already has. One it hasn't is
+    /// noted in `nest_need`, and "nothing placed" stands in for it on the copy that is thrown away.
+    fn nest_answer(&mut self, parts: &[NestPart], gap: f64, margin: f64, rot: i32, mirror: bool, fence: Option<&[Pt]>) -> Vec<NestPlacement> {
+        let (w, h) = (self.doc.material.w, self.doc.material.h);
+        let Some((known, at)) = self.nest_known.as_mut() else { return nest_shapes_with(parts, w, h, gap, margin, rot, mirror, fence) };
+        *at += 1;
+        if let Some(a) = known.get(*at - 1).filter(|a| a.len() == parts.len()) {
+            return a.clone();
+        }
+        if self.nest_need.is_none() {
+            self.nest_need = Some(Nester::new(parts, w, h, gap, margin, rot, mirror, fence));
+        }
+        vec![NestPlacement::default(); parts.len()]
     }
 
     /// Two-sided jobs: the vectors on this sheet's back side (Vectors › New Back Side) that lie under a nested part

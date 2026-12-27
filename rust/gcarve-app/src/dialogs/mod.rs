@@ -53,6 +53,9 @@ pub struct Host<'a> {
     pub jobs: &'a mut crate::jobs::Jobs,
 }
 
+/// an account's list (projects, templates) that did not come: "none yet" would read as if they were gone
+pub const NOT_LOADED: &str = "The list could not be loaded. Nothing is lost: close this window and try again when you are online."; // i18n
+
 #[derive(Default)]
 pub struct Dialogs {
     pub op: Option<op::OpDialog>,

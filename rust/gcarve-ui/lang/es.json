@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Separación entre las tablas",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "Las formas seleccionadas se tallan en V aquí hasta un fondo plano; el tapón va en una hoja nueva, reflejado, para que entre a cuña y quede apretado. El Hueco de cola es el espacio que queda bajo el tapón; la separación entre las tablas es para la sierra. Una fresa recta de 1/4 in vacía los fondos. El tapón se recorta siguiendo su forma con pestañas. El Margen del tapón es la madera que se conserva alrededor del diseño: auméntalo para mantener letras separadas en un solo tapón.",
 "Pick the parts to nest first: click them on the drawing": "Elige primero las piezas que anidar: haz clic en ellas en el dibujo",
-"Nesting…": "Anidando…",
 "Looking for this computer's fonts…": "Buscando las fuentes de este ordenador…",
 "On this computer": "En este ordenador",
 "The server didn't answer properly ({status}). Try again in a minute.": "El servidor no respondió correctamente ({status}). Inténtalo de nuevo en un minuto.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Arriba a la derecha",
 "Save to your account": "Guardar en tu cuenta",
 "No projects in your account yet. Type a name below and press Save here.": "Aún no hay proyectos en tu cuenta. Escribe un nombre abajo y pulsa Guardar aquí.",
-"Not a number": "No es un número"
+"Not a number": "No es un número",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "No se pudo cargar la lista. No se ha perdido nada: cierra esta ventana e inténtalo de nuevo cuando tengas conexión.",
+"Nesting… {done} of {all} parts": "Anidando… {done} de {all} piezas",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Muchas piezas curvas distintas tardan un rato; con menos rotaciones es más rápido. Cancelar deja todo donde está.",
+"Nesting cancelled: nothing was moved": "Anidado cancelado: no se ha movido nada",
+"15° steps (slower)": "pasos de 15° (más lento)"
 }

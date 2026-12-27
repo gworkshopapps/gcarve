@@ -210,6 +210,9 @@ pub struct Cloud {
     pub user: Option<User>,
     pub ent: Entitlements,
     pub projects: Vec<ProjectInfo>,
+    /// the list has been answered since the sign-in; until then, or with an `error`, an empty one means nothing
+    /// (`no_projects`)
+    pub listed: bool,
     pub error: String,
     /// the person asked for something (open, share, send) and waits: an `error` that comes back is for them to see
     pub asked: bool,
@@ -257,7 +260,7 @@ impl Cloud {
         let base = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let base = std::env::var("GCARVE_CLOUD_URL").unwrap_or_else(|_| "https://gcarve.app".into());
-        let mut c = Cloud { base, user: None, ent: Entitlements::default(), projects: Vec::new(), error: String::new(), asked: false, busy: 0, writes: Default::default(), auth_gen: Default::default(), need_code: false, checked: false, require_signin: false, expired: false, storage: None, docs: "projects", device: None, token: String::new(), tx, rx };
+        let mut c = Cloud { base, user: None, ent: Entitlements::default(), projects: Vec::new(), listed: false, error: String::new(), asked: false, busy: 0, writes: Default::default(), auth_gen: Default::default(), need_code: false, checked: false, require_signin: false, expired: false, storage: None, docs: "projects", device: None, token: String::new(), tx, rx };
         c.token = c.load_token();
         c
     }
@@ -478,8 +481,15 @@ impl Cloud {
         crate::store::save(VERIFIED_KEY, "");
         self.user = None;
         self.projects.clear();
+        self.listed = false;
         self.token.clear();
         self.store_token();
+    }
+
+    /// The account really holds nothing: only then may an app say so. Offline, or before the answer, "no projects yet"
+    /// reads as if everything were gone.
+    pub fn no_projects(&self) -> bool {
+        self.projects.is_empty() && self.listed && self.error.is_empty()
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context) {
@@ -599,7 +609,8 @@ impl Cloud {
 
     pub fn delete_project(&mut self, ctx: &egui::Context, id: &str) {
         self.request(ctx, "DELETE", &format!("/api/{}/{id}", self.docs), None, |status, text| {
-            if status < 400 { Reply::Projects(Vec::new()) } else { Reply::Error(error_of(status, text)) }
+            // then the list is asked for again (an empty list stood for "done": arriving last it read "no projects yet")
+            if status < 400 { Reply::Moved } else { Reply::Error(error_of(status, text)) }
         });
     }
 
@@ -893,11 +904,8 @@ impl Cloud {
                 }
                 Reply::SignedOut => self.signed_out(),
                 Reply::Projects(p) => {
-                    if p.is_empty() && self.user.is_some() {
-                        // a delete answered: reload the list
-                        self.projects.clear();
-                    }
                     self.projects = p;
+                    self.listed = true;
                     self.error.clear();
                 }
                 Reply::Error(e) => {

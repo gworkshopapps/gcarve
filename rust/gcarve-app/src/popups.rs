@@ -501,8 +501,8 @@ pub struct Dialogs {
     nest: Option<[String; 2]>,
     nest_rot: usize,
     nest_overflow: bool,
-    /// OK was pressed: this frame shows "Nesting…", the next one does it
-    nest_wait: bool,
+    /// OK was pressed: worked out a little in every frame, with a bar and Cancel
+    nest_run: Option<crate::edit_ops::NestRun>,
     /// 0 bottom-left, 1 bottom-right, 2 top-left, 3 top-right
     nest_corner: u8,
     nest_mirror: bool,
@@ -1363,8 +1363,18 @@ impl Dialogs {
         if let Some(mut f) = self.nest.take() {
             let mut keep = true;
             let mut ok = false;
+            let mut stop = false;
+            let running = self.nest_run.as_ref().map(|r| r.progress());
             W::Dialog::new(i18n::t("Nest on Board")).show(ctx, |ui| {
                 ui.set_max_width(400.0);
+                if let Some((done, all)) = running {
+                    ui.set_min_width(360.0);
+                    ui.label(i18n::tf("Nesting… {done} of {all} parts", &[("done", &done), ("all", &all)]));
+                    ui.add(egui::ProgressBar::new(done as f32 / all.max(1) as f32).desired_height(8.0).corner_radius(2.0).fill(crate::theme::accent()));
+                    ui.label(RichText::new(i18n::t("Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.")).size(11.0).color(crate::theme::text_dim()));
+                    stop = W::buttons(ui, &[(i18n::t("Cancel"), false)]).is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    return;
+                }
                 ui.add(egui::Label::new(RichText::new(i18n::t("True-shape nesting: parts are packed by their real outlines from the chosen corner, largest first, so curved and angled parts interlock. Shapes inside another selected shape (holes, inner cuts) move with it.")).color(crate::theme::text().gamma_multiply(0.6))).wrap());
                 egui::Grid::new("nest").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                     ui.label(i18n::tf("Gap between parts ({doc_unit})", &[("doc_unit", &doc_unit)]));
@@ -1374,7 +1384,7 @@ impl Dialogs {
                     units::num_field(ui, "margin", &mut f[1], &canvas.doc, true, 110.0);
                     ui.end_row();
                     ui.label(i18n::t("Rotations to try"));
-                    let items = ["None", i18n::t("90° steps"), i18n::t("45° steps"), "15° steps (slower)"];
+                    let items = [i18n::t("None"), i18n::t("90° steps"), i18n::t("45° steps"), i18n::t("15° steps (slower)")];
                     W::combo_box("rot").selected_text(items[self.nest_rot]).width(200.0).show_ui(ui, |ui| {
                         for (i, l) in items.iter().enumerate() {
                             ui.selectable_value(&mut self.nest_rot, i, *l);
@@ -1382,7 +1392,7 @@ impl Dialogs {
                     });
                     ui.end_row();
                     ui.label(i18n::t("Nest from"));
-                    let corners = ["Bottom-left", i18n::t("Bottom-right"), i18n::t("Top-left"), "Top-right"];
+                    let corners = [i18n::t("Bottom-left"), i18n::t("Bottom-right"), i18n::t("Top-left"), i18n::t("Top-right")];
                     W::combo_box("corner").selected_text(corners[self.nest_corner as usize]).width(200.0).show_ui(ui, |ui| {
                         for (i, l) in corners.iter().enumerate() {
                             ui.selectable_value(&mut self.nest_corner, i as u8, *l);
@@ -1401,17 +1411,20 @@ impl Dialogs {
                 }
                 ok |= o && !canvas.sel.is_empty();
                 keep &= !c;
-                if self.nest_wait {
-                    ui.label(i18n::t("Nesting…"));
-                }
             });
-            // one frame with the words on it, then the work: many parts take a while and the window stands still
-            if ok && !self.nest_wait {
-                self.nest_wait = true;
+            if stop {
+                self.nest_run = None; // the window stays, to try something else
+                canvas.status = i18n::t("Nesting cancelled: nothing was moved").into();
+            } else if let Some(mut run) = self.nest_run.take_if(|r| r.rev == canvas.rev) {
                 ctx.request_repaint();
-                ok = false;
-            } else if std::mem::take(&mut self.nest_wait) {
-                ok = keep;
+                if run.work(canvas, 30) {
+                    run.finish(canvas);
+                    keep = false;
+                } else {
+                    self.nest_run = Some(run);
+                }
+            } else {
+                self.nest_run = None; // the drawing was changed meanwhile (an assistant): the answers are for another one
             }
             if ok {
                 match (units::get(&canvas.doc, &f[0], true), units::get(&canvas.doc, &f[1], true)) {
@@ -1420,12 +1433,9 @@ impl Dialogs {
                         canvas.nest_mirror = self.nest_mirror;
                         canvas.nest_boundary = self.nest_boundary;
                         canvas.nest_filler = self.nest_filler;
-                        if self.nest_overflow {
-                            canvas.nest_selection_sheets(g, m, rot, self.nest_corner);
-                        } else {
-                            canvas.nest_selection(g, m, rot, self.nest_corner);
-                        }
-                        keep = false;
+                        let ask = crate::edit_ops::NestAsk { gap: g, margin: m, rot, corner: self.nest_corner, sheets: self.nest_overflow };
+                        self.nest_run = Some(crate::edit_ops::NestRun::new(canvas, ask));
+                        ctx.request_repaint();
                     }
                     (Err(e), _) | (_, Err(e)) => canvas.status = e,
                 }

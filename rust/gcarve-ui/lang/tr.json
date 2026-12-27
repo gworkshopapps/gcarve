@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Plakalar arasındaki boşluk",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "Seçili şekiller burada düz tabana kadar V-oyma ile işlenir; tıpa sıkıca oturması için yeni bir levhaya, aynalanmış olarak gelir. Tutkal boşluğu tıpanın altında bırakılan paydır; plakalar arasındaki boşluk testere içindir. 1/4 in düz freze tabanları temizler. Tıpa, şeklinin çevresinden tutucu köprülerle kesilir. Tıpa payı tasarımın çevresinde bırakılan ahşaptır: ayrı harfleri tek tıpada tutmak için artırın.",
 "Pick the parts to nest first: click them on the drawing": "Önce yerleştirilecek parçaları seçin: çizimde üzerlerine tıklayın",
-"Nesting…": "Yerleştiriliyor…",
 "Looking for this computer's fonts…": "Bu bilgisayarın yazı tipleri aranıyor…",
 "On this computer": "Bu bilgisayarda",
 "The server didn't answer properly ({status}). Try again in a minute.": "Sunucu düzgün yanıt vermedi ({status}). Bir dakika sonra yeniden deneyin.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Sağ üst",
 "Save to your account": "Hesabına kaydet",
 "No projects in your account yet. Type a name below and press Save here.": "Hesabında henüz proje yok. Aşağıya bir ad yaz ve Buraya kaydet düğmesine bas.",
-"Not a number": "Sayı değil"
+"Not a number": "Sayı değil",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "Liste yüklenemedi. Hiçbir şey kaybolmadı: bu pencereyi kapat ve çevrimiçi olduğunda yeniden dene.",
+"Nesting… {done} of {all} parts": "Yerleştiriliyor… {done} / {all} parça",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Çok sayıda farklı kavisli parça biraz sürer; daha az dönüş daha hızlıdır. İptal her şeyi yerinde bırakır.",
+"Nesting cancelled: nothing was moved": "Yerleştirme iptal edildi: hiçbir şey taşınmadı",
+"15° steps (slower)": "15° adımlar (daha yavaş)"
 }

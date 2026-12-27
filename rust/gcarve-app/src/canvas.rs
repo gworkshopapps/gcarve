@@ -257,6 +257,10 @@ pub struct Canvas {
     pub nest_boundary: bool,
     /// Nest dialog "Fill the rest with copies of the smallest part"
     pub nest_filler: bool,
+    /// answers worked out beforehand for the nester's calls, one per sheet, and the next one's number (`NestRun`)
+    pub(crate) nest_known: Option<(Vec<Vec<gcarve_core::nest::NestPlacement>>, usize)>,
+    /// the first call that had no answer yet, ready to be worked out in steps
+    pub(crate) nest_need: Option<gcarve_core::nest::Nester>,
     pub(crate) measure: Vec<Pt>,
     pub(crate) measure_text: String,
     /// the measured segment now (second point = the click, or the pointer before it): the Properties panel shows it
@@ -419,6 +423,8 @@ impl Default for Canvas {
             nest_mirror: false,
             nest_boundary: false,
             nest_filler: false,
+            nest_known: None,
+            nest_need: None,
             measure: Vec::new(),
             measure_text: String::new(),
             measure_seg: None,

@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Vão entre as chapas",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "As formas selecionadas são esculpidas em V aqui até um fundo plano; o tampão vai para uma nova folha, espelhado, para encaixar apertado. Folga de cola é o espaço deixado sob o tampão; o vão entre as chapas é para a serra. Uma fresa de topo de 1/4 in limpa os fundos. O tampão é recortado em volta da sua forma com abas. Margem do tampão é a madeira mantida em volta do design: aumente-a para manter letras separadas em um só tampão.",
 "Pick the parts to nest first: click them on the drawing": "Escolha primeiro as peças para o nesting: clique nelas no desenho",
-"Nesting…": "Fazendo nesting…",
 "Looking for this computer's fonts…": "Procurando as fontes deste computador…",
 "On this computer": "Neste computador",
 "The server didn't answer properly ({status}). Try again in a minute.": "O servidor não respondeu corretamente ({status}). Tente de novo em um minuto.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Superior direito",
 "Save to your account": "Salvar na sua conta",
 "No projects in your account yet. Type a name below and press Save here.": "Ainda não há projetos na sua conta. Digite um nome abaixo e pressione Salvar aqui.",
-"Not a number": "Não é um número"
+"Not a number": "Não é um número",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "Não foi possível carregar a lista. Nada foi perdido: feche esta janela e tente de novo quando estiver online.",
+"Nesting… {done} of {all} parts": "Nesting… {done} de {all} peças",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Muitas peças curvas diferentes demoram um pouco; menos rotações são mais rápidas. Cancelar deixa tudo onde está.",
+"Nesting cancelled: nothing was moved": "Nesting cancelado: nada foi movido",
+"15° steps (slower)": "passos de 15° (mais lento)"
 }

@@ -3234,7 +3234,6 @@
 "Gap between the boards": "판재 사이 간격",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "선택한 도형을 여기에 평평한 바닥까지 V-카빙합니다. 플러그는 새 시트에 미러로 만들어지며 꽉 끼게 들어갑니다. 접착 간격은 플러그 아래에 남는 공간이고, 판재 사이 간격은 톱을 위한 것입니다. 1/4 in 엔드밀이 바닥을 정리합니다. 플러그는 모양을 따라 탭을 남기고 잘라냅니다. 플러그 여유는 디자인 둘레에 남기는 나무입니다: 떨어진 글자를 한 플러그에 유지하려면 값을 키우세요.",
 "Pick the parts to nest first: click them on the drawing": "먼저 네스팅할 부품을 고르세요: 도면에서 클릭합니다",
-"Nesting…": "네스팅 중…",
 "Looking for this computer's fonts…": "이 컴퓨터의 글꼴을 찾는 중…",
 "On this computer": "이 컴퓨터에 있는 글꼴",
 "The server didn't answer properly ({status}). Try again in a minute.": "서버가 올바르게 응답하지 않았습니다({status}). 잠시 후 다시 시도하세요.",
@@ -3243,5 +3242,10 @@
 "Top-right": "오른쪽 위",
 "Save to your account": "내 계정에 저장",
 "No projects in your account yet. Type a name below and press Save here.": "계정에 아직 프로젝트가 없습니다. 아래에 이름을 입력하고 여기에 저장을 누르세요.",
-"Not a number": "숫자가 아닙니다"
+"Not a number": "숫자가 아닙니다",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "목록을 불러오지 못했습니다. 사라진 것은 없습니다. 이 창을 닫고 온라인 상태에서 다시 시도하세요.",
+"Nesting… {done} of {all} parts": "네스팅 중… {all}개 중 {done}개",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "모양이 다른 곡선 부품이 많으면 시간이 걸립니다. 회전을 줄이면 빨라집니다. 취소하면 모두 제자리에 남습니다.",
+"Nesting cancelled: nothing was moved": "네스팅 취소됨: 아무것도 옮기지 않았습니다",
+"15° steps (slower)": "15° 단위(느림)"
 }

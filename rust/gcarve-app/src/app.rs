@@ -122,6 +122,8 @@ pub struct App {
     lib_pushed: u64,
     /// the shared item whose "No thanks" waits for a yes (0 = none)
     share_no: i64,
+    /// the status line's message and since when (egui seconds)
+    message_seen: (String, f64),
     /// the shared item being fetched: taken off the account's list once it is here
     share_taking: i64,
     /// answers to that upload so far (`Reply::LibrarySaved`)
@@ -291,7 +293,7 @@ impl App {
         }
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
-        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, share_taking: 0, lib_taken: 0, shares: Vec::new(), shares_open: false,
+        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, message_seen: Default::default(), share_taking: 0, lib_taken: 0, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
             cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, recover_took: 0.0, recover_kept: 0, last_dirty: false, last_open: false,
@@ -2246,7 +2248,17 @@ impl eframe::App for App {
         shell::mode_bar(ui, &mut self.shell, self.mode, &title, &self.canvas, can_export, &self.cloud);
 
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::bg())).show(ui, |ui| {
-            let message = if self.simulating() && self.player.ready() { self.player.info.clone() } else { self.message.clone() };
+            // Simulate has its own line there; what just happened (sent, saved, failed) comes first for 8 s
+            let now = ui.input(|i| i.time);
+            if self.message != self.message_seen.0 {
+                self.message_seen = (self.message.clone(), now);
+            }
+            let fresh = 8.0 - (now - self.message_seen.1);
+            let sim = self.simulating() && self.player.ready();
+            if sim && fresh > 0.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(fresh + 0.05));
+            }
+            let message = if sim && fresh <= 0.0 { self.player.info.clone() } else { self.message.clone() };
             shell::status_bar(ui, &mut self.shell, &mut self.canvas, &mut self.cam.prefs.synced, &message, &self.status, has_ops);
         });
 

@@ -3234,7 +3234,6 @@
 "Gap between the boards": "Odstęp między płytami",
 "The selected shapes are V-carved here to a flat floor; the plug goes on a new sheet, mirrored, so it wedges in tight. Glue gap is the room left under the plug; the gap between the boards is for the saw. A 1/4 in end mill clears the floors. The plug is cut free round its shape with tabs. Plug margin is the wood kept round the design: raise it to keep separate letters on one plug.": "Zaznaczone kształty są tu wycinane V-Carve do płaskiego dna; wkładka trafia na nowy arkusz, odbita, aby ciasno się zaklinowała. Szczelina na klej to miejsce zostawione pod wkładką; odstęp między płytami jest na piłę. Frez walcowy 1/4 in czyści dna. Wkładka jest wycinana wokół kształtu z mostkami. Margines wkładki to drewno zostawione wokół projektu: zwiększ go, aby osobne litery zostały na jednej wkładce.",
 "Pick the parts to nest first: click them on the drawing": "Najpierw wybierz części do rozmieszczenia: kliknij je na rysunku",
-"Nesting…": "Rozmieszczanie…",
 "Looking for this computer's fonts…": "Wyszukiwanie czcionek na tym komputerze…",
 "On this computer": "Na tym komputerze",
 "The server didn't answer properly ({status}). Try again in a minute.": "Serwer nie odpowiedział prawidłowo ({status}). Spróbuj ponownie za minutę.",
@@ -3243,5 +3242,10 @@
 "Top-right": "Prawy górny",
 "Save to your account": "Zapisz na swoim koncie",
 "No projects in your account yet. Type a name below and press Save here.": "Na Twoim koncie nie ma jeszcze projektów. Wpisz nazwę poniżej i naciśnij Zapisz tutaj.",
-"Not a number": "To nie jest liczba"
+"Not a number": "To nie jest liczba",
+"The list could not be loaded. Nothing is lost: close this window and try again when you are online.": "Nie udało się wczytać listy. Nic nie zginęło: zamknij to okno i spróbuj ponownie, gdy będziesz online.",
+"Nesting… {done} of {all} parts": "Rozmieszczanie… {done} z {all} części",
+"Many different curved parts take a while; fewer rotations are faster. Cancel leaves everything where it is.": "Wiele różnych zaokrąglonych części zajmuje chwilę; mniej obrotów to szybsza praca. Anuluj pozostawia wszystko na miejscu.",
+"Nesting cancelled: nothing was moved": "Rozmieszczanie anulowane: nic nie przesunięto",
+"15° steps (slower)": "Co 15° (wolniej)"
 }

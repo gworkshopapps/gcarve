@@ -172,7 +172,7 @@ impl ProjectsDialog {
                 let here: Vec<ProjectInfo> = cloud.projects.iter().filter(|p| p.folder == self.folder).cloned().collect();
                 if subs.is_empty() && here.is_empty() {
                     let r = ui.max_rect();
-                    let msg = if cloud.busy > 0 { i18n::t("Loading…") } else if self.folder.is_empty() { if self.saving { i18n::t("No projects in your account yet. Type a name below and press Save here.") } else { i18n::t("No cloud projects yet") } } else { i18n::t("Empty folder: save a project here") };
+                    let msg = if cloud.busy > 0 { i18n::t("Loading…") } else if cloud.projects.is_empty() && !cloud.no_projects() { i18n::t(crate::dialogs::NOT_LOADED) } else if self.folder.is_empty() { if self.saving { i18n::t("No projects in your account yet. Type a name below and press Save here.") } else { i18n::t("No cloud projects yet") } } else { i18n::t("Empty folder: save a project here") };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 130.0), egui::Align2::CENTER_CENTER, msg, theme::font(theme::FONT_SIZE), theme::text_dim());
                 }
                 if !self.folder.is_empty() && row(ui, "open", "..", i18n::t("Up one folder"), theme::text_dim()).clicked() {
@@ -286,8 +286,7 @@ impl ProjectsDialog {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(i18n::tf("Delete “{name}” from the cloud?", &[("name", &p.name)])).color(theme::danger()));
                             if ui.button(i18n::t("Delete")).clicked() {
-                                cloud.delete_project(ctx, &p.id);
-                                cloud.refresh(ctx);
+                                cloud.delete_project(ctx, &p.id); // (its answer asks for the list)
                                 self.confirm_delete = None;
                             }
                             if ui.button(i18n::t("Keep")).clicked() {
