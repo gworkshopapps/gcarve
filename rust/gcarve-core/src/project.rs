@@ -573,6 +573,9 @@ fn material_json(m: &Material) -> Value {
     if m.fixture != 0 {
         o.as_object_mut().unwrap().insert("fixture".into(), json!(m.fixture));
     }
+    if m.table_at != [0.0; 2] {
+        o.as_object_mut().unwrap().insert("tableAt".into(), json!(m.table_at));
+    }
     if m.merge {
         o.as_object_mut().unwrap().insert("merge".into(), json!(true));
     }
@@ -629,6 +632,7 @@ fn material_from(o: &Value) -> Material {
         spoil: num(o, "spoil", 0.0625).max(0.0),
         home: get(o, "home").as_array().filter(|a| a.len() == 2).and_then(|a| Some([a[0].as_f64()?, a[1].as_f64()?])),
         fixture: get(o, "fixture").as_u64().filter(|f| (54..=59).contains(f)).map_or(0, |f| f as u8),
+        table_at: get(o, "tableAt").as_array().filter(|a| a.len() == 2).and_then(|a| Some([a[0].as_f64()?, a[1].as_f64()?])).unwrap_or_default(),
     }
 }
 

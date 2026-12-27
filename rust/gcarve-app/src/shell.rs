@@ -185,6 +185,12 @@ pub fn origin_name(o: i32) -> &'static str {
     [i18n::t("the bottom-left corner"), i18n::t("the bottom-right corner"), i18n::t("the top-left corner"), i18n::t("the top-right corner"), i18n::t("the center")][(o.max(0) as usize).min(4)]
 }
 
+/// what "On the table at" means at the machine (Job Setup, the export window)
+pub fn table_zero(doc: &Document, at: [f64; 2]) -> String {
+    let [x, y] = at.map(|v| format!("{} {}", crate::units::text(doc, v), crate::units::name(doc)));
+    i18n::tf("The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.", &[("x", &x), ("y", &y)])
+}
+
 pub fn board_summary(doc: &Document) -> String {
     let m = &doc.material;
     let (name, u, dt) = unit(doc);
@@ -196,7 +202,10 @@ pub fn board_summary(doc: &Document) -> String {
         m.w * u,
         m.h * u,
         m.t * u,
-        i18n::tf("zero at {corner}", &[("corner", &origin_name(m.origin))]),
+        match m.table_shift() {
+            Some([x, y]) => i18n::tf("zero on the table, board at X {x}, Y {y}", &[("x", &crate::units::text(doc, x)), ("y", &crate::units::text(doc, y))]),
+            None => i18n::tf("zero at {corner}", &[("corner", &origin_name(m.origin))]),
+        },
         if m.z_bottom { i18n::t("bit touched off on the table") } else { i18n::t("bit touched off on top") }
     ) + &m.machine.as_ref().map(|x| format!("  ·  {}", x.name)).unwrap_or_default()
 }

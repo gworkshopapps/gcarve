@@ -512,9 +512,18 @@ fn nesting_in_steps_is_the_same_and_can_be_stopped() {
         assert_eq!((c.doc.sheets.len(), &c.doc.shapes, &c.status), (at_once.doc.sheets.len(), &at_once.doc.shapes, &at_once.status));
         assert!(sheets == (c.doc.sheets.len() > 1) && c.nest_known.is_none());
     }
+    // copies go through several plans: the bar does not stand at the end after the first one
+    let mut c = Canvas::default();
+    let ell: Vec<_> = [(0., 0.), (5., 0.), (5., 1.), (1., 1.), (1., 4.), (0., 4.)].iter().map(|&(x, y)| pt(x, y)).collect();
+    c.sel = (0..20).map(|_| c.doc.add(gcarve_core::geom::make_polyline(&ell, true), None)).collect();
+    c.sel_changed();
+    let mut run = NestRun::new(&c, NestAsk { gap: 0.25, margin: 0.25, rot: 90, corner: 0, sheets: false });
+    let mut seen = Vec::new();
+    while !run.work(&c, 0) { seen.push(run.progress().0); }
+    assert!(seen.is_sorted() && seen[seen.len() / 2] < 16 && *seen.last().unwrap() >= 19, "{seen:?}");
     // in the window: a bar and Cancel, Esc too; then through to the end
     let mut h = app();
-    let ids = curved(&mut h.state_mut().canvas, 12);
+    let ids = curved(&mut h.state_mut().canvas, 90);
     let t = std::time::Instant::now();
     h.state_mut().canvas.sel = ids.into_iter().collect();
     h.state_mut().canvas.mutated();
@@ -524,7 +533,7 @@ fn nesting_in_steps_is_the_same_and_can_be_stopped() {
     for cancel in ["button", "esc"] {
         h.get_by_label("OK").click();
         h.run_steps(3);
-        assert!(h.query_by_label_contains("of 12 parts").is_some(), "the window says how far it is");
+        assert!(h.query_by_label_contains("of 90 parts").is_some(), "the window says how far it is");
         if cancel == "esc" { h.key_press(egui::Key::Escape) } else { h.get_by_label("Cancel").click() }
         h.run_steps(3);
         assert!(h.state().canvas.doc.shapes == before && h.query_by_label("OK").is_some(), "{cancel}: nothing moved, the window is still there");
@@ -539,5 +548,5 @@ fn nesting_in_steps_is_the_same_and_can_be_stopped() {
     let a = h.state();
     let said = format!("{} {} {}", a.canvas.status, a.status, a.message);
     assert!(a.canvas.doc.shapes != before, "never finished: {said}");
-    assert!(said.contains("Nested 12"), "{said}");
+    assert!(said.contains("Nested 90"), "{said}");
 }

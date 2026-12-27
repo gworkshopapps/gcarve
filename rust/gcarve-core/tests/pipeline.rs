@@ -401,3 +401,42 @@ fn raised_runs_and_merged_files_go_by_each_sheets_own_thickness() {
         assert!(deepest(&f.text) > 0.0, "{}: down to {}", f.filename, deepest(&f.text));
     }
 }
+
+/// Ticket #519: on a router without home switches machine zero is wherever Z stood. The generic machines' style never goes
+/// there: not in the job, not in the air cut (which stays over the board to its last line), with Z zero on either face.
+/// Their machine with a style that does go there gets a warning.
+#[test]
+fn a_router_without_home_switches_never_goes_to_machine_zero() {
+    let list: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root().join("data/machines/generic-china.json")).unwrap()).unwrap();
+    for m in list["machines"].as_array().unwrap() {
+        assert_eq!(m["controllers"][0]["gcarve_post"], "mach3-nohome-mm", "{}", m["id"]);
+    }
+    for table in [false, true] {
+        let mut doc = load_project(&std::fs::read_to_string(root().join("samples/showcase.tlp")).unwrap()).unwrap();
+        for i in 0..doc.sheets.len() as i32 {
+            doc.set_active_sheet(i);
+            doc.material.z_bottom = table;
+            doc.material.machine = Some(gcarve_core::document::MachineLimits { id: "generic-6040z-s65j".into(), name: "6040Z".into(), ..Default::default() });
+            doc.sync_sheet();
+        }
+        let gen = pipeline::regenerate(&doc);
+        let top = if table { doc.sheets.iter().map(|s| s.t).fold(0.0, f64::max) } else { 0.0 };
+        for (id, unit) in [("mach3-nohome-in", 1.0), ("mach3-nohome-mm", 25.4)] {
+            let post = gcarve_core::find_post(id).unwrap();
+            for raise in [0.0, pipeline::air_cut_raise(&doc)] {
+                let r = pipeline::export(&doc, &gen, "p", "t", raise, post);
+                assert!(!r.files.is_empty() && !r.safety.iter().any(|s| s.contains("home switches")), "{:?}", r.safety);
+                for f in &r.files {
+                    assert!(!f.text.contains("G53") && !f.text.contains("G28"), "{}", f.filename);
+                    let zs: Vec<f64> = f.text.lines().filter(|l| l.starts_with('G')).flat_map(|l| l.split_whitespace().filter_map(|w| w.strip_prefix('Z')?.parse().ok())).map(|z: f64| z / unit).collect();
+                    assert!(*zs.last().unwrap() >= top + 0.5, "{id} {}: ends at {:?} over a board {top} high", f.filename, zs.last());
+                    assert!(raise == 0.0 || zs.iter().all(|z| *z > top), "{id} {}: the air cut touches the board", f.filename);
+                }
+            }
+        }
+        for (id, warns) in [("mach3-mm", true), ("mach3-in", true), ("grbl-mm", false)] {
+            let r = pipeline::export(&doc, &gen, "p", "t", 0.0, gcarve_core::find_post(id).unwrap());
+            assert_eq!(r.safety.iter().filter(|s| s.contains("no home switches")).count(), warns as usize, "{id}: {:?}", r.safety);
+        }
+    }
+}

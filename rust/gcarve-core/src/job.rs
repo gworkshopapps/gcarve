@@ -88,6 +88,8 @@ pub struct Job {
     pub board_id: [i32; 3],
     /// work offset 54..=59 (Material::fixture), 0 = as the post writes it
     pub fixture: u8,
+    /// where the board lies on the table (Material::table_shift): added to the moves once, by `cam::lay_on_table`
+    pub table_at: Option<[f64; 2]>,
 }
 
 impl Default for Job {
@@ -111,6 +113,7 @@ impl Default for Job {
             kerf: 0.0,
             torch_off: false,
             fixture: 0,
+            table_at: None,
             board_id: [0; 3],
         }
     }

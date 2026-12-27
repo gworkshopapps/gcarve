@@ -876,7 +876,12 @@ impl Canvas {
         painter.circle_stroke(o, 6.0, st);
         let font = theme::font(theme::FONT_SIZE);
         let base = o + egui::vec2(10.0, -8.0 - painter.fonts_mut(|f| f.row_height(&font)) * 0.8); // Qt drawText: y is the baseline
-        painter.text(base, egui::Align2::LEFT_TOP, if m.z_bottom { i18n::t("XY0 · Z0 bed") } else { i18n::t("XY0 · Z0 top") }, font, HIGHLIGHT);
+        let mut tag = if m.z_bottom { i18n::t("XY0 · Z0 bed") } else { i18n::t("XY0 · Z0 top") }.to_string();
+        if let Some(at) = m.table_shift() {
+            let [x, y] = at.map(|v| units::text(&self.doc, v));
+            tag = tag.replace("XY0", &format!("X{x} Y{y}")); // the zero itself is on the table
+        }
+        painter.text(base, egui::Align2::LEFT_TOP, tag, font, HIGHLIGHT);
     }
 
     /// dashed links for the constraints touching the selection, labelled with their type and expression

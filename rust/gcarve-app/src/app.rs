@@ -3061,6 +3061,12 @@ impl App {
                     replan = units::num_field(ui, "raise", &mut d.raise, &self.canvas.doc, true, 110.0).is_some();
                 });
             }
+            let sheets = &self.canvas.doc.sheets;
+            let same = sheets.iter().all(|m| m.table_shift() == sheets[0].table_shift());
+            for (j, at) in sheets.iter().enumerate().filter_map(|(j, m)| Some((j, m.table_shift()?))).take(if same { 1 } else { 6 }) {
+                let who = if !same { format!("{}: ", shell::sheet_name(&self.canvas.doc, j)) } else { String::new() };
+                ui.add(egui::Label::new(RichText::new(who + &shell::table_zero(&self.canvas.doc, at)).color(theme::text_strong())).wrap());
+            }
             let head = if d.names.len() == 1 { i18n::t("File").to_string() } else { i18n::tf("{n} files, in cutting order (change the names if you like)", &[("n", &d.names.len())]) };
             ui.label(RichText::new(head).size(11.0).font(crate::widgets::bold(11.0)).color(theme::text_dim()));
             // many files (several bits × sheets × tiles): the list scrolls, the buttons stay in view

@@ -1004,8 +1004,13 @@ fn build_library() -> Vec<PostDef> {
     grbl_like(&mut v, "smartbench-mm", "Yeti SmartBench (mm, .gcode)", "GRBL", "YetiTool SmartBench", false, "gcode");
     grbl_like(&mut v, "fluidnc-mm", "FluidNC (mm, .nc)", "FluidNC", "custom ESP32 builds", false, "nc");
     // ---- Mach / LinuxCNC family
-    mach_like(&mut v, "mach3-in", "Mach3 / Mach4 (inch, .tap)", "Mach3/Mach4", "generic routers", true, false, "tap", G53);
-    mach_like(&mut v, "mach3-mm", "Mach3 / Mach4 (mm, .tap)", "Mach3/Mach4", "generic routers", false, false, "tap", G53);
+    mach_like(&mut v, "mach3-in", "Mach3 / Mach4 (inch, .tap)", "Mach3/Mach4", "routers with home switches (the file ends at the machine's Z zero)", true, false, "tap", G53);
+    mach_like(&mut v, "mach3-mm", "Mach3 / Mach4 (mm, .tap)", "Mach3/Mach4", "routers with home switches (the file ends at the machine's Z zero)", false, false, "tap", G53);
+    // no G53: without a homing run machine zero is wherever Z stood when Mach3 was reset, and the bit went down into the
+    // work at the end of the file (ticket #519, older Chinese 3020 / 6040)
+    const LIFT: &str = "G0 Z{SAFEZ}";
+    mach_like(&mut v, "mach3-nohome-in", "Mach3 without home switches (inch, .tap)", "Mach3/Mach4", "routers without home switches, generic 3020 / 6040 (the file ends at the job's lift height)", true, false, "tap", LIFT);
+    mach_like(&mut v, "mach3-nohome-mm", "Mach3 without home switches (mm, .tap)", "Mach3/Mach4", "routers without home switches, generic 3020 / 6040 (the file ends at the job's lift height)", false, false, "tap", LIFT);
     mach_like(&mut v, "mach3-atc-in", "Mach3 / Mach4 with tool changer (inch, .tap)", "Mach3/Mach4", "ATC routers", true, true, "tap", G53);
     mach_like(&mut v, "avid-in", "Avid CNC / CNC Router Parts (inch, .tap)", "Mach4", "Avid PRO, Benchtop PRO, CRP", true, true, "tap", G53);
     mach_like(&mut v, "avid-mm", "Avid CNC / CNC Router Parts (mm, .tap)", "Mach4", "Avid PRO, Benchtop PRO", false, true, "tap", G53);
@@ -1909,6 +1914,20 @@ mod tests {
             assert!(l.contains('Z') && !l.contains('X'), "{id}: first move {l:?} should lift Z only");
         }
         assert!(lifts_z("G90 G20\nG53 Z0\n") && !lifts_z("(Tool: {TOOLNAME})\n[Z Zero: {ZZERO}]\nG90\nM03 S{RPM}\n"));
+    }
+
+    /// Without home switches machine zero means nothing: the file never goes there, and ends at the lift height (over the
+    /// table when Z zero is the table). The normal style still ends at machine zero.
+    #[test]
+    fn mach3_without_home_switches_ends_at_the_lift_height() {
+        let tp = crate::job::Toolpath { name: "Cut".into(), feed_xy: 100.0, feed_z: 30.0, moves: vec![Move::rapid(Some(1.0), Some(1.0), None), Move::rapid(None, None, Some(0.2)), Move::linear(None, None, Some(-0.1)), Move::rapid(None, None, Some(0.2))], ..Default::default() };
+        let job = Job { filename: "k".into(), tool: "Bit".into(), rpm: 18000, slot: 1, safe_z: 0.8, toolpaths: vec![tp], ..Default::default() };
+        for (id, up) in [("mach3-nohome-in", "G0 Z0.8000"), ("mach3-nohome-mm", "G0 Z20.320")] {
+            let text = &post_jobs(std::slice::from_ref(&job), find_post(id).unwrap())[0].text;
+            assert!(!text.contains("G53") && !text.contains("G28"), "{id}:\n{text}");
+            assert_eq!(text.lines().rev().take(3).collect::<Vec<_>>(), ["M30", up, "M5"], "{id}");
+        }
+        assert!(post_jobs(&[job], find_post("mach3-mm").unwrap())[0].text.ends_with("G53 G0 Z0\nM30\n"));
     }
 
     /// gSender (and Carbide Motion) stop at M6 and measure the new bit: the job is one file, every bit has its M6

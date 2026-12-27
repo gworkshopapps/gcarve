@@ -3322,6 +3322,11 @@ pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &M
         j.board = [m.w, m.h, m.t];
         j.home = m.home;
         j.fixture = m.fixture;
+        j.table_at = m.table_shift();
+        if let Some([x, y]) = j.table_at {
+            let corner = ["bottom-left corner", "bottom-right corner", "top-left corner", "top-right corner", "center"][m.origin.clamp(0, 4) as usize];
+            j.notes.push(format!("ZERO IS ON THE TABLE, not on the board: the board's {corner} lies at X {x:.3} Y {y:.3} in from it"));
+        }
         if m.z_bottom {
             // heights count up from the spoilboard: a thicker board than entered puts rapids into it
             j.notes.push(format!("Z zero = TABLE (spoilboard). This file assumes the board is {:.3} in thick: measure it.", m.t));
@@ -3507,6 +3512,17 @@ pub fn go_home(jobs: &mut [Job]) {
         if let Some(tp) = j.toolpaths.last_mut().filter(|_| top > f64::MIN) {
             tp.moves.push(crate::job::Move::rapid(None, None, Some(top)));
             tp.moves.push(crate::job::Move::rapid(Some(home[0]), Some(home[1]), None));
+        }
+    }
+}
+
+/// Boards at a fixed spot of the table (`Material::table_at`): every move counts from the table's zero. After tiling (each
+/// tile is laid at that spot) and before `go_home` (the park position counts from the machine's zero already).
+pub fn lay_on_table(jobs: &mut [Job]) {
+    for j in jobs {
+        let Some([dx, dy]) = j.table_at.take() else { continue };
+        for m in j.toolpaths.iter_mut().flat_map(|t| &mut t.moves) {
+            (m.x, m.y) = (m.x.map(|v| v + dx), m.y.map(|v| v + dy));
         }
     }
 }

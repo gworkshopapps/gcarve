@@ -169,7 +169,15 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
     let b = &doc.material;
     if m.travel_x > 0.0 && m.travel_y > 0.0 {
         let fits = |w: f64, h: f64| w <= m.travel_x + 1e-6 && h <= m.travel_y + 1e-6;
-        if !fits(b.w, b.h) && !fits(b.h, b.w) {
+        if let Some([x, y]) = b.table_shift() {
+            // from the zero to the board's far side, not turned: it lies where it lies
+            let (ox, oy, _) = cam::origin_shift(b);
+            let span = |lo: f64, len: f64| (lo + len).max(0.0) - lo.min(0.0);
+            let (w, h) = (span(x + ox, b.w), span(y + oy, b.h));
+            if !fits(w, h) {
+                out.push(format!("The board at X {x:.2}, Y {y:.2} in on the table needs {w:.2} × {h:.2} in, more than the {} travel ({:.1} × {:.1} in).", m.name, m.travel_x, m.travel_y));
+            }
+        } else if !fits(b.w, b.h) && !fits(b.h, b.w) {
             out.push(format!("Board {:.2} × {:.2} in is bigger than the {} travel ({:.1} × {:.1} in).", b.w, b.h, m.name, m.travel_x, m.travel_y));
         }
     }
@@ -541,6 +549,13 @@ pub fn keep_out_issues(doc: &Document, tools: &[Tool], paths: &[Vec<Toolpath>]) 
     out
 }
 
+/// The unbranded machines often have no home switches; a style that goes to machine zero can run the bit into the work there.
+fn home_issue(doc: &Document, post: &PostDef) -> Option<String> {
+    let m = doc.material.machine.as_ref()?;
+    let goes_home = post.header.contains("G53") || post.tool_change.contains("G53") || post.footer.contains("G53");
+    (m.id.starts_with("generic-") && goes_home).then(|| format!("The G-code style \"{}\" ends at the machine's own Z zero. Many {} machines have no home switches: raise Z all the way before you set machine zero, or choose \"Mach3 without home switches\".", post.name, m.name))
+}
+
 /// Export option: cut a board longer than the machine in sections (`cam::tile_jobs`), lengths in inches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tiling {
@@ -562,6 +577,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
         let eff = cut_tools(d);
         let mut v = cam::safety_issues(&d.ops, &eff, &g.paths, &d.material);
         v.extend(machine_issues(d, &eff));
+        v.extend(home_issue(d, post));
         v.extend(order_issues(d));
         v.extend(keep_out_issues(d, &eff, &g.paths));
         v
@@ -613,6 +629,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
             jobs = cam::tile_jobs(&jobs, t.along_x, t.len, t.overlap, if t.along_x { doc.material.w } else { doc.material.h });
         }
     }
+    cam::lay_on_table(&mut jobs);
     cam::go_home(&mut jobs);
     let mo = motion(doc);
     cam::start_sideways(&mut jobs);

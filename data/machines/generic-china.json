@@ -47,7 +47,7 @@
    "controllers": [
     {
      "name": "Mach3 through the parallel port (blue control box)",
-     "gcarve_post": "mach3-mm",
+     "gcarve_post": "mach3-nohome-mm",
      "default": true
     }
    ],
@@ -80,6 +80,85 @@
     "drive": "ballscrews on the Z versions per sellers; check yours"
    },
    "notes": "Unbranded Chinese 3020 engraver sold by many sellers under names like 3020Z-D52, 3020Z-DQ, 3020T. Usually a Mach3 parallel-port control box, metric. Measure your travel and check the spindle label: sellers' figures differ."
+  },
+  {
+   "id": "generic-6040z-s65j",
+   "maker": "Generic (China)",
+   "model": "6040Z-S65J router",
+   "variant": "600x400",
+   "years": null,
+   "class": "desktop",
+   "work_area_in": {
+    "x": 22.05,
+    "y": 13.98,
+    "z": 2.95
+   },
+   "work_area_mm": {
+    "x": 560,
+    "y": 355,
+    "z": 75
+   },
+   "gantry_clearance_in": null,
+   "spindles": [
+    {
+     "type": "spindle",
+     "name": "65 mm water-cooled spindle, 800 W or 1.5 kW (ER11)",
+     "power_kw": 0.8,
+     "power_hp": null,
+     "rpm_min": null,
+     "rpm_max": 24000,
+     "collet": "ER11",
+     "cooling": "water",
+     "vfd": true,
+     "default": true
+    }
+   ],
+   "max_feed_ipm": null,
+   "max_feed_mm_min": null,
+   "rapid_ipm": null,
+   "rapid_mm_min": null,
+   "accel": null,
+   "drive": {
+    "xy": "ballscrew",
+    "z": "ballscrew"
+   },
+   "motors": "stepper",
+   "controllers": [
+    {
+     "name": "Mach3 through the parallel port or USB (control box)",
+     "gcarve_post": "mach3-nohome-mm",
+     "default": true
+    }
+   ],
+   "tool_change": {
+    "kind": "manual",
+    "slots": null,
+    "notes": null
+   },
+   "tool_setter": {
+    "available": false,
+    "type": null
+   },
+   "z_zero": [
+    "top of material"
+   ],
+   "table": {
+    "hold_down": [
+     "T-slots",
+     "clamps"
+    ],
+    "max_material_thickness_in": null
+   },
+   "sources": [
+    "https://cdn.hackaday.io/files/255641093730176/CNC%206040%20Manual%20and%20Mach3%20Guide%202015120416433598141.pdf",
+    "https://www.ebay.com/itm/173723418924"
+   ],
+   "estimated": {
+    "work_area_mm": "on the careful side: sellers say 575-600 x 380-400 x 75-80 mm for the same frame, owners measure about 560 x 355 x 75",
+    "spindles": "800 W or 1500 W per the V2 manual; 24,000 RPM and ER11 per sellers",
+    "work_area_in": "converted from mm"
+   },
+   "notes": "Unbranded Chinese 6040 router sold by many sellers (6040Z, 6040Z-S65J, 6040T). Metric, ball screws, Mach3. On many the spindle speed is set by hand with the knob on the control box, not by the file. Older ones have no limit / home switches, so the G-code style for them ends at the job's lift height instead of machine Z zero. Measure your travel: sellers' figures differ."
   }
  ]
 }

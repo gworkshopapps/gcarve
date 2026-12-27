@@ -326,6 +326,8 @@ fn has_letter(code: &str, letter: u8) -> bool {
 pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
     let mut p = ImportedProgram::default();
     let (dx, dy, dz) = origin_shift(m);
+    let [tx, ty] = m.table_shift().unwrap_or_default(); // our own files of a board at a fixed spot of the table
+    let (dx, dy) = (dx + tx, dy + ty);
     let mut st = GState::default();
     let (mut fxy, mut fz) = (0.0, 0.0);
     let mut tool_table: Vec<(i32, String)> = Vec::new();

@@ -53,11 +53,12 @@ pub struct NestRun {
     /// parts on the first sheet's list, and placed on the finished ones
     total: usize,
     placed: usize,
+    seen: usize,
 }
 
 impl NestRun {
     pub fn new(c: &Canvas, ask: NestAsk) -> Self {
-        NestRun { ask, rev: c.rev, known: Vec::new(), now: None, total: 0, placed: 0 }
+        NestRun { ask, rev: c.rev, known: Vec::new(), now: None, total: 0, placed: 0, seen: 0 }
     }
     fn command(ask: NestAsk, c: &mut Canvas) {
         if ask.sheets {
@@ -91,13 +92,22 @@ impl NestRun {
                 }
             }
             if (chrono::Utc::now() - start).num_milliseconds() >= ms {
+                self.look();
                 return false;
             }
         }
     }
-    /// parts laid down so far, and how many there are
+    /// Parts laid down so far, and how many there are; never goes back. Of the sheet being worked on they count as far as
+    /// it is worked out: the nester tries several plans, and all parts lie there after the first one.
     pub fn progress(&self) -> (usize, usize) {
-        (self.placed + self.now.as_ref().map_or(0, |n| n.placements().iter().filter(|p| p.placed).count()), self.total)
+        (self.seen, self.total)
+    }
+    fn look(&mut self) {
+        let now = self.now.as_ref().map_or(0, |n| {
+            let (done, all) = n.progress();
+            n.placements().iter().filter(|p| p.placed).count() * done / all.max(1)
+        });
+        self.seen = self.seen.max(self.placed + now);
     }
     pub fn finish(self, c: &mut Canvas) {
         c.nest_known = Some((self.known, 0));

@@ -211,10 +211,16 @@ impl JobDialog {
         let home = m.home.unwrap_or([0.0, 0.0]);
         f.set("homeX", home[0]);
         f.set("homeY", home[1]);
+        f.set("atX", m.table_at[0]);
+        f.set("atY", m.table_at[1]);
         f.set("rotDia", m.rotary.unwrap_or(3.0));
         f.set("chuck", m.chuck);
         f.set("tail", m.tail);
         JobDialog { home_on: m.home.is_some(), merge: m.merge, fixture: m.fixture, rotary_on: m.rotary.is_some(), rotary_y: m.rotary_y, price: money(m.price), rate: money(m.rate), kind: m.kind.clone(), f, origin: m.origin, z_bottom: m.z_bottom, auto_feeds: m.auto_feeds, machine: m.machine.clone(), post: None, browser: Default::default(), machine_only: false, mine: crate::library::machines(), editing: None, share: Default::default(), applied: 0, sure: None, #[cfg(test)] test_sheet: None }
+    }
+
+    fn table_at(&self, doc: &Document) -> [f64; 2] {
+        if self.rotary_on { [0.0; 2] } else { ["atX", "atY"].map(|k| self.f.get_or(k, doc, 0.0)) }
     }
 
     fn apply(&self, m: &mut Material, doc: &Document) {
@@ -229,6 +235,7 @@ impl JobDialog {
         m.bind = self.f.bindings(&["w", "h", "t", "safeZ", "retractZ"]);
         m.merge = self.merge;
         m.fixture = self.fixture;
+        m.table_at = self.table_at(doc);
         m.rotary = self.rotary_on.then(|| self.f.get_or("rotDia", doc, 3.0).max(0.05));
         m.rotary_y = self.rotary_on && self.rotary_y;
         m.chuck = if self.rotary_on { self.f.get_or("chuck", doc, 0.0).max(0.0) } else { 0.0 };
@@ -385,6 +392,16 @@ impl JobDialog {
                     ui.label(RichText::new(i18n::tr(ORIGIN_NAMES[self.origin.clamp(0, 4) as usize])).color(crate::theme::text_dim()));
                 });
                 ui.end_row();
+                if !self.rotary_on {
+                    ui.label(i18n::t("On the table at")).on_hover_text(i18n::t("Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way."));
+                    ui.horizontal(|ui| {
+                        ui.label("X");
+                        self.f.ui(ui, "atX", doc);
+                        ui.label("Y");
+                        self.f.ui(ui, "atY", doc);
+                    });
+                    ui.end_row();
+                }
                 ui.label(i18n::t("Z (bit height)")).on_hover_text(i18n::t("Z zero: where you touch the bit off"));
                 ui.vertical(|ui| {
                     crate::widgets::radio_value(ui, &mut self.z_bottom, false, i18n::t("Touch off on top of the board"));
@@ -440,6 +457,11 @@ impl JobDialog {
                     let corner = crate::shell::origin_name(self.origin);
                     let z = if self.z_bottom { i18n::t("on the spoilboard under it") } else { i18n::t("on its top") };
                     let lift = self.f.get_or("safeZ", doc, doc.material.safe_z);
+                    let at = self.table_at(doc);
+                    if at != [0.0; 2] {
+                        ui.label(RichText::new(crate::shell::table_zero(doc, at)).color(crate::theme::text_strong()));
+                        return;
+                    }
                     hint(ui, &i18n::tf("At the machine: lay down a {w} × {h} board, {u} thick, of {kind}. Zero X and Y at {corner} and touch the bit off {z}. Between parts the bit lifts {lift} above the board. The yellow marker on the drawing shows your X/Y zero.", &[("w", &(u(w))), ("h", &(u(h))), ("u", &(u(t))), ("kind", &(i18n::tr(&self.kind).to_lowercase())), ("corner", &corner), ("z", &z), ("lift", &(u(lift)))]));
                 });
                 ui.end_row();
@@ -600,6 +622,26 @@ pub fn sheet_add(doc: &mut Document) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// typed in the project's unit; a rotary blank has no spot on the table
+    #[test]
+    fn the_boards_spot_on_the_table_is_taken_from_the_form() {
+        let mut doc = Document::default();
+        doc.bare_unit_in = 1.0 / 25.4;
+        let mut d = JobDialog::new(&doc);
+        assert_eq!(d.table_at(&doc), [0.0; 2]);
+        d.f.map.insert("atX".into(), "254".into());
+        d.f.map.insert("atY".into(), "-2 in".into());
+        let mut m = doc.material.clone();
+        d.apply(&mut m, &doc);
+        assert!((m.table_at[0] - 10.0).abs() < 1e-9 && m.table_at[1] == -2.0, "{:?}", m.table_at);
+        let mut again = doc.clone();
+        again.material = m.clone();
+        assert!(crate::shell::board_summary(&again).contains("zero on the table, board at X 254") && crate::shell::table_zero(&again, m.table_at).contains("X 254"), "{}", crate::shell::board_summary(&again));
+        d.rotary_on = true;
+        d.apply(&mut m, &again);
+        assert_eq!(m.table_at, [0.0; 2]);
+    }
 
     #[test]
     fn sheets_add_switch_remove() {

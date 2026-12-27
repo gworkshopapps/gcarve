@@ -2,6 +2,16 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.88 (2026-12-27)
+
+- **A board at a fixed spot of the table.** Board / Job Setup has a new line "On the table at": type how far the board's corner is from the zero set on the machine, and every file starts from that zero. Each sheet has its own numbers. The export window, the file and the setup sheet say so. At 0 and 0 nothing changes.
+- **Mach3 without home switches.** Two new G-code styles (mm and inch) end at the job's lift height. The normal Mach3 styles end at the machine's own Z zero, and on a router without home switches that can be down in the work. The generic 3020 and 6040 machines use the new style; with another one the export warns.
+- New machine in the list: the generic 6040 router with Mach3 (6040Z-S65J).
+- **Nesting fits more.** Copies of a part hook into each other, and many different curved parts take about a second instead of a minute.
+- Nesting inside a curved offcut with a gap of 0 no longer puts a part over its edge.
+
+If you use "On the table at", open the project only with 0.1.88 or newer: older versions don't know the numbers and leave them out.
+
 ## 0.1.87 (2026-12-26)
 
 - **Nesting no longer freezes the program.** A few curved parts could stop it for minutes, above all with 45° or 15° turns or mirroring. Copies of the same part now take a second or less. Many different curved parts still take a while (about 20 seconds for 20 of them), but the window shows how far it is, and Cancel leaves everything where it was.

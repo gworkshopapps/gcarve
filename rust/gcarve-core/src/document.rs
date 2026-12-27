@@ -244,9 +244,16 @@ pub struct Material {
     /// the machine's work offset the files use: 54..=59 = G54..G59, 0 = what the post writes (Job Setup "Work
     /// offset", JSON "fixture" when set, Rust only; ticket #269)
     pub fixture: u8,
+    /// where the board lies on the machine's table: X / Y from the zero set on the machine to the board's XY-zero point
+    /// (`origin`), added to every move at export; 0, 0 = the zero is set on the board (JSON "tableAt" when set, Rust
+    /// only; ticket #415). Read it through `table_shift`: a rotary job has none
+    pub table_at: [f64; 2],
 }
 
 impl Material {
+    pub fn table_shift(&self) -> Option<[f64; 2]> {
+        Some(self.table_at).filter(|a| self.rotary.is_none() && *a != [0.0; 2])
+    }
     /// board price + machine time at the shop rate; None when neither is set
     pub fn cost(&self, minutes: f64) -> Option<f64> {
         (self.price > 0.0 || self.rate > 0.0).then(|| self.price + self.rate * minutes / 60.0)
@@ -304,6 +311,7 @@ impl Default for Material {
             rate: 0.0,
             spoil: 0.0625,
             fixture: 0,
+            table_at: [0.0; 2],
         }
     }
 }

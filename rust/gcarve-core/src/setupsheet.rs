@@ -274,6 +274,9 @@ pub fn setup_sheet_html(s: &SetupSheet) -> String {
         o += &format!("<tr><th>Material</th><td>{}</td></tr>\n", esc(&m.kind));
         o += &format!("<tr><th>Board</th><td>{} &times; {} &times; {} {u} <small>(W &times; H &times; T)</small></td></tr>\n", f.bare(m.w), f.bare(m.h), f.bare(m.t));
         o += &format!("<tr><th>XY zero</th><td>{}{}</td></tr>\n", datum_svg(m), ORIGIN[origin(m)]);
+        if let Some([x, y]) = m.table_shift() {
+            o += &format!("<tr><th>On the table</th><td><b>X {}, Y {}</b> from the machine's zero to that point. Set X0 Y0 on the table, <b>not on the board</b>.</td></tr>\n", f.len(x), f.len(y));
+        }
         o += &format!("<tr><th>Z zero</th><td>{}{}</td></tr>\n", zero_svg(m), if m.z_bottom { "Machine bed (spoilboard): measure the board" } else { "Top of the material" });
         o += &format!("<tr><th>Safe Z</th><td>{}</td></tr>\n", f.len(m.safe_z));
         o += &format!("<tr><th>Post</th><td>{}</td></tr>\n", esc(&s.post));

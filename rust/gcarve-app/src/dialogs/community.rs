@@ -59,6 +59,7 @@ pub fn use_my_machine(doc: &mut Document) {
     if let Some((machine, post)) = super::prefs::last_machine() {
         for m in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)) {
             m.machine = Some(machine.clone());
+            m.table_at = [0.0; 2]; // a spot on somebody else's table
             if !post.is_empty() {
                 m.post = post.clone();
             }
