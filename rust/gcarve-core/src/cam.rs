@@ -2974,6 +2974,9 @@ pub fn generate_texture(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         }
         v += spacing;
         row += 1;
+        if too_many(tp.moves.len()) {
+            break;
+        }
     }
     if tp.moves.is_empty() {
         res.warnings.push(format!("{}: the shapes are too small for this texture", op.name));
@@ -3080,6 +3083,9 @@ pub fn generate_photo(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
             }
             v += spacing;
             row += 1;
+            if too_many(tp.moves.len()) {
+                break;
+            }
         }
     }
     if tp.moves.is_empty() {
@@ -3088,6 +3094,27 @@ pub fn generate_photo(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
         res.paths.push(tp);
     }
     res
+}
+
+/// Most moves one toolpath may have (`usize::MAX` = no limit, the desktop). A browser tab has 4 GB at most: a 3D pass with
+/// a 1/32 in ball over a 4 x 8 ft board is 8.7 million moves, and its list alone asked for 1.1 GB in one piece: the web app
+/// ended there (error log 2026-12-27). All toolpaths of a sheet together: 8/5 of it.
+pub static MOVE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(if cfg!(target_arch = "wasm32") { 5_000_000 } else { usize::MAX });
+/// in the warning of a toolpath left empty for that (export looks for it)
+pub const TOO_MANY: &str = "too many moves for the online app";
+thread_local!(static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Ask while a toolpath grows: true = stop here, what there is gets thrown away (`stopped`, pipeline::regenerate_some).
+pub(crate) fn too_many(moves: usize) -> bool {
+    let over = moves > MOVE_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    if over {
+        STOPPED.set(true);
+    }
+    over
+}
+/// was `too_many` true since the last call?
+pub(crate) fn stopped() -> bool {
+    STOPPED.replace(false)
 }
 
 /// Dispatch on op.kind (not Relief: see relief.rs), then shortest travel order, the safe-rapid net and naming.

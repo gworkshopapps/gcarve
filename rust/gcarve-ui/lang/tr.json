@@ -1570,6 +1570,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "Dosyalar plakadan değil, tablanın sıfırından sayar: X0 Y0'ı orada ayarlayın. Çizimdeki sarı işaret oradan X {x}, Y {y} uzaktadır.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "Yalnızca tablada her zaman aynı yerde duran bir plaka için: sarı işaretin (yukarıda seçilen nokta) makinede ayarladığınız sıfırdan uzaklığı. Dosyalar o zaman bu sıfırdan başlar. 0 ve 0 = sıfırı her zamanki gibi plakanın üzerinde ayarlarsınız.",
 "On the table at": "Tabladaki yeri",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: çevrimiçi uygulama için çok fazla hareket. Daha büyük bir yana kayma ya da daha büyük bir uç seçin ya da projeyi böyle bir sınırı olmayan ücretsiz masaüstü uygulamasında açın.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} RPM, iş milinin en fazla {max} değerinin üstünde.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} RPM, iş milinin en az {min} değerinin altında.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: ilerleme {feed} in/min, makinenin {max} in/min değerinin üstünde.",

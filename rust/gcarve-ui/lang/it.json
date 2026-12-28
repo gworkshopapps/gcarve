@@ -2179,6 +2179,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "I file contano dallo zero del piano, non dalla tavola: imposta lì X0 Y0. Il segno giallo sul disegno si trova a X {x}, Y {y} da quello zero.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "Solo per una tavola che sta sempre nello stesso punto del piano: quanto dista il segno giallo (il punto scelto sopra) dallo zero che imposti sulla macchina. I file partono allora da quello zero. 0 e 0 = imposti lo zero sulla tavola, come al solito.",
 "On the table at": "Sul piano a",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: troppi movimenti per l'app online. Usa un passo laterale maggiore o una fresa più grande, oppure apri il progetto nell'app desktop gratuita, che non ha questo limite.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} giri sono sopra il massimo del mandrino di {max}.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} giri sono sotto il minimo del mandrino di {min}.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: l'avanzamento {feed} in/min supera quello della macchina, {max} in/min.",

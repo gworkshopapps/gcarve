@@ -1909,6 +1909,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "Các tệp tính từ điểm 0 của bàn, không phải từ phôi: hãy đặt X0 Y0 ở đó. Dấu vàng trên bản vẽ cách điểm đó X {x}, Y {y}.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "Chỉ dành cho phôi luôn nằm ở cùng một chỗ trên bàn: khoảng cách từ dấu vàng (điểm đã chọn ở trên) đến điểm 0 bạn đặt trên máy. Khi đó các tệp tính từ điểm 0 này. 0 và 0 = bạn đặt điểm 0 trên phôi như thường lệ.",
 "On the table at": "Vị trí trên bàn",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: quá nhiều chuyển động cho ứng dụng trực tuyến. Hãy chọn bước ngang lớn hơn hoặc dao lớn hơn, hoặc mở dự án trong ứng dụng máy tính miễn phí, không có giới hạn này.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} vòng/phút vượt mức tối đa {max} của trục chính.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} vòng/phút thấp hơn mức tối thiểu {min} của trục chính.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: tốc độ tiến dao {feed} in/min vượt mức {max} in/min của máy.",

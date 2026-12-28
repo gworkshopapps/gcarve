@@ -240,6 +240,12 @@ pub fn regenerate(doc: &Document) -> Generated {
 /// Only the toolpaths `want` picks (by op index); the others come back empty with no time (the app works out just
 /// what is on screen while drawing).
 pub fn regenerate_some(doc: &Document, want: &dyn Fn(usize) -> bool) -> Generated {
+    regenerate_beside(doc, want, 0)
+}
+
+/// `regenerate_some` when `held` moves of the same sheet's other toolpaths are kept already (the online app works them
+/// out one at a time): together they stay under `cam::MOVE_LIMIT`.
+pub fn regenerate_beside(doc: &Document, want: &dyn Fn(usize) -> bool, held: usize) -> Generated {
     let mut g = Generated { paths: Vec::new(), warnings: Vec::new(), minutes: Vec::new(), draft_tool: -1 };
     let mo = motion(doc);
     for (i, op) in doc.ops.iter().enumerate() {
@@ -310,11 +316,21 @@ pub fn regenerate_some(doc: &Document, want: &dyn Fn(usize) -> bool) -> Generate
                 cam::generate_with(op, &tool, &cs, &doc.material, &more.iter().map(|(i, t)| (*i, t)).collect::<Vec<_>>())
             }
         };
-        cam::array_copies(op, &mut r.paths);
+        let len = |p: &[Toolpath]| p.iter().map(|t| t.moves.len()).sum::<usize>();
+        if !cam::too_many(len(&r.paths).saturating_mul((op.array_rows.clamp(1, 500) * op.array_cols.clamp(1, 500)) as usize)) {
+            cam::array_copies(op, &mut r.paths);
+        }
         if let Some(rl) = (op.project_on > 0 && op.kind != OpType::Relief).then(|| crate::relief::model_for(doc, op.project_on)).flatten() {
             crate::relief::project_paths(&mut r.paths, &rl);
         }
-        g.minutes.push(r.paths.iter().map(|tp| crate::order::estimate_minutes_with(tp, tp.feed_xy, tp.feed_z, mo)).sum());
+        // the online app's memory: this toolpath alone, or with the ones before it
+        let before: usize = held + g.paths.iter().map(|p| len(p)).sum::<usize>();
+        cam::too_many(len(&r.paths));
+        cam::too_many((before + len(&r.paths)) / 8 * 5);
+        if cam::stopped() {
+            r = cam::CamResult { paths: Vec::new(), warnings: vec![format!("{}: {}. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.", op.name, cam::TOO_MANY)] };
+        }
+        g.minutes.push(r.paths.iter().map(|tp| crate::order::estimate_minutes_with(tp, tp.feed_xy, tp.feed_z, mo)).sum::<f64>() + 0.0); // (an empty sum is -0: "about -0 min")
         g.paths.push(r.paths);
         // one line per problem, not one per shape (ticket #83: 40 open lines filled the side panel)
         for w in r.warnings {
@@ -579,6 +595,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
         v.extend(machine_issues(d, &eff));
         v.extend(home_issue(d, post));
         v.extend(order_issues(d));
+        v.extend(g.warnings.iter().filter(|w| w.contains(cam::TOO_MANY)).cloned()); // left out of the files
         v.extend(keep_out_issues(d, &eff, &g.paths));
         v
     };

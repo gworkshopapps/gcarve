@@ -62,6 +62,70 @@ pub struct Bands {
     built: bool,
 }
 
+/// More points than this in the preview and lines that add nothing on screen are left out (`Thin`).
+pub const MANY_POINTS: usize = 300_000;
+
+/// Which spots of the view (2 x 2 px) a colour's lines have reached already. Every line of a fine 3D or photo toolpath
+/// (millions, far closer together than the pixels) became triangles on every frame: a second gigabyte beside the
+/// toolpath itself. Drawn are the pieces that reach a new spot, so at most as many as there are spots.
+pub struct Thin {
+    rect: egui::Rect,
+    nx: usize,
+    seen: Vec<bool>,
+}
+
+impl Thin {
+    pub fn new(rect: egui::Rect) -> Self {
+        let (nx, ny) = ((rect.width() / 2.0).ceil().max(1.0) as usize, (rect.height() / 2.0).ceil().max(1.0) as usize);
+        Thin { rect, nx, seen: vec![false; nx * ny] }
+    }
+    /// the next colour lies on top of this one
+    pub fn clear(&mut self) {
+        self.seen.fill(false);
+    }
+    /// does the line from `a` to `p` come to a spot no line was at yet?
+    pub fn reaches(&mut self, a: egui::Pos2, p: egui::Pos2) -> bool {
+        let mut new = false;
+        if self.rect.intersects(egui::Rect::from_two_pos(a, p)) {
+            let d = p - a;
+            // (a long line off the view costs no more than one across it)
+            let n = (d.length() / 2.0).ceil().clamp(1.0, 20_000.0) as usize;
+            for k in 0..=n {
+                let q = a + d * (k as f32 / n as f32);
+                if self.rect.contains(q) {
+                    let c = (((q.y - self.rect.top()) / 2.0) as usize * self.nx + ((q.x - self.rect.left()) / 2.0) as usize).min(self.seen.len() - 1);
+                    new |= !std::mem::replace(&mut self.seen[c], true);
+                }
+            }
+        }
+        new
+    }
+    /// the pieces of `pts` worth drawing
+    pub fn pieces(&mut self, pts: impl Iterator<Item = egui::Pos2>, mut draw: impl FnMut(Vec<egui::Pos2>)) {
+        let mut out: Vec<egui::Pos2> = Vec::new();
+        let mut last: Option<egui::Pos2> = None;
+        for p in pts {
+            let Some(a) = last else { last = Some(p); continue };
+            let d = p - a;
+            if d.length_sq() < 1.0 {
+                continue; // shorter than a pixel: goes with the next one
+            }
+            last = Some(p);
+            if self.reaches(a, p) {
+                if out.is_empty() {
+                    out.push(a);
+                }
+                out.push(p);
+            } else if !out.is_empty() {
+                draw(std::mem::take(&mut out));
+            }
+        }
+        if out.len() > 1 {
+            draw(out);
+        }
+    }
+}
+
 /// segment (a → b) with its bucket and swept radius
 struct Seg {
     a: Pt,
@@ -71,6 +135,11 @@ struct Seg {
 }
 
 impl Bands {
+    /// so many lines that most of them fall on the same pixels?
+    pub fn many(&self) -> bool {
+        self.faint.iter().chain(self.cuts.iter().flatten()).map(Vec::len).sum::<usize>() > MANY_POINTS
+    }
+
     /// `seq`: bumped by the app on every regenerate (live previews change the paths without a document change)
     /// `only`: which toolpaths to draw (by index), None = all
     pub fn update(&mut self, ctx: &egui::Context, doc: &Document, gen: &Generated, rev: u64, seq: u64, only: Option<&[bool]>) {
@@ -244,6 +313,27 @@ mod tests {
         assert_eq!(o[row(0.58) + 50], 4); // inside the radius
         assert_eq!(o[row(0.65) + 50], 0); // outside
         assert_eq!(o[row(0.5) + 95], 0); // past the end cap
+    }
+    #[test]
+    fn millions_of_lines_draw_no_more_than_the_view_has_spots() {
+        let view = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
+        let mut t = Thin::new(view);
+        let (mut lines, mut points) = (0, 0);
+        // 20,000 rows of 400 points over the view and beyond it
+        for r in 0..20_000 {
+            let y = 40.0 + r as f32 * 0.0325;
+            t.pieces((0..400).map(|k| egui::pos2(k as f32 * 2.5, y)), |p| {
+                assert!(p.len() > 1);
+                (lines, points) = (lines + 1, points + p.len());
+            });
+        }
+        assert!(points <= 2 * 400 * 300 && t.seen.iter().all(|s| *s), "every spot is reached: {lines} lines, {points} points");
+        // few lines far apart come out as they went in
+        let mut t = Thin::new(view);
+        let one: Vec<_> = (0..50).map(|k| egui::pos2(110.0 + k as f32 * 9.0, 100.0 + (k % 2) as f32 * 40.0)).collect();
+        let mut got = Vec::new();
+        t.pieces(one.iter().copied(), |p| got.push(p));
+        assert_eq!(got, [one]);
     }
     #[test]
     fn qt_depth_colours() {

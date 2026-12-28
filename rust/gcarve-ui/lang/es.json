@@ -2179,6 +2179,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "Los archivos cuentan desde el cero de la mesa, no desde la tabla: pon X0 Y0 allí. La marca amarilla del dibujo está a X {x}, Y {y} de él.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "Solo para una tabla que siempre está en el mismo sitio de la mesa: a qué distancia está la marca amarilla (el punto elegido arriba) del cero que pones en la máquina. Los archivos parten entonces de ese cero. 0 y 0 = pones el cero en la tabla, lo habitual.",
 "On the table at": "En la mesa en",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: demasiados movimientos para la app en línea. Usa un paso lateral mayor o una fresa mayor, o abre el proyecto en la app de escritorio gratuita, que no tiene ese límite.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} RPM supera el máximo de {max} del husillo.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} RPM está por debajo del mínimo de {min} del husillo.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: el avance de {feed} in/min supera los {max} in/min de la máquina.",

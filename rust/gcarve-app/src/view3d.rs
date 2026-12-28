@@ -252,6 +252,7 @@ pub fn draw_moves(painter: &egui::Painter, p: &Player, show: SimShow, project: i
         return;
     }
     let trail = show.paths == ShowPaths::Trail;
+    let mut thin = (p.segs.len() > crate::bands::MANY_POINTS).then(|| crate::bands::Thin::new(painter.clip_rect()));
     let mut run: Vec<Pos2> = Vec::new();
     let mut run_col = Color32::TRANSPARENT;
     let flush = |run: &mut Vec<Pos2>, col: Color32| {
@@ -285,8 +286,13 @@ pub fn draw_moves(painter: &egui::Painter, p: &Player, show: SimShow, project: i
             run_col = col;
             run.push(a);
         }
-        if run.last().is_some_and(|l| l.distance(b) >= 0.5) {
-            run.push(b);
+        if let Some(l) = run.last().copied().filter(|l| l.distance(b) >= 0.5) {
+            if thin.as_mut().is_none_or(|t| t.reaches(l, b)) {
+                run.push(b);
+            } else {
+                flush(&mut run, run_col);
+                run.push(b); // the line goes on from here
+            }
         }
     }
     flush(&mut run, run_col);

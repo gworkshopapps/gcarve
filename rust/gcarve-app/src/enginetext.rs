@@ -95,6 +95,7 @@ pub const ENGINE_TEXT: &[&str] = &[ // i18n
     "{bit}: slot {slot} is beyond the {slots}-slot tool changer.",
     "{a} and {b} are both in slot {slot}.",
     "The G-code style \"{post}\" ends at the machine's own Z zero. Many {machine} machines have no home switches: raise Z all the way before you set machine zero, or choose \"Mach3 without home switches\".",
+    "{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.",
     "{bit}: {rpm} RPM is above the spindle's {max} max.",
     "{bit}: {rpm} RPM is below the spindle's {min} minimum.",
     "{bit}: feed {feed} in/min is above the machine's {max} in/min.",

@@ -460,7 +460,11 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
         first = false;
         pts.clear();
     };
+    let mut looked = 0; // points along the rows (24 bytes each until the rows are joined): five to a move
     for row in 0..=rows {
+        if crate::cam::too_many(looked / 5) {
+            return;
+        }
         let v = v0 + (v1 - v0) * row as f64 / rows as f64;
         let fwd = row % 2 == 0;
         let mut pts: Vec<[f64; 3]> = Vec::new();
@@ -480,6 +484,7 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
                 z = floor_z;
             }
             pts.push([x, y, z]);
+            looked += 1;
         }
         flush(row, &mut pts, tp);
     }
@@ -518,6 +523,9 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
             pts.reverse();
         }
         go(tp, m, cur.map(|c| c.1), link, &pts);
+        if crate::cam::too_many(tp.moves.len()) {
+            return;
+        }
         cur = Some((row, pts[pts.len() - 1]));
     }
     if let Some((_, c)) = cur {
@@ -611,6 +619,9 @@ fn cut_laps(way: &Way, m: &Material, laps: impl Iterator<Item = Vec<Pt>>, tp: &m
         }
         pts.push(pts[0]);
         go(tp, m, cur, cur.and_then(|c| way.down(c, pts[0])), &pts);
+        if crate::cam::too_many(tp.moves.len()) {
+            return;
+        }
         cur = Some(pts[0]);
     }
     if let Some(c) = cur {
@@ -970,6 +981,9 @@ pub fn project_paths(paths: &mut [crate::job::Toolpath], r: &Relief) {
         let (mut x, mut y, mut z) = (0.0, 0.0, f64::MAX);
         let mut out = Vec::with_capacity(tp.moves.len() * 2);
         for m in &tp.moves {
+            if crate::cam::too_many(out.len()) {
+                break;
+            }
             let (nx, ny, nz) = (m.x.unwrap_or(x), m.y.unwrap_or(y), m.z.unwrap_or(z));
             let cutting = m.kind == MoveType::Linear && (nz < 0.0 || z < 0.0) && z != f64::MAX;
             if cutting {

@@ -659,10 +659,34 @@ impl App {
         files::save(&format!("{}.tlp", self.name), bytes, self.files.msg_tx.clone()); // browser download
     }
 
+    /// The document is about to live in the file `to`. Another file than before is a copy: it leaves the account project of
+    /// the one it was made from, or the next Save to Cloud would write over that. (The first file of a drawing from the
+    /// account, under its own name, is still the same project.)
+    fn moves_to(&mut self, doc: u64, to: &std::path::Path) {
+        let (was, name, id, rev) = if doc == self.doc_id {
+            (&self.project_path, &self.name, &mut self.cloud_id, &mut self.cloud_rev)
+        } else {
+            let Some(d) = self.tabs.iter_mut().flatten().find(|d| d.id == doc) else { return };
+            (&d.path, &d.name, &mut d.cloud_id, &mut d.cloud_rev)
+        };
+        let same = match was {
+            Some(p) => p == to,
+            None => to.file_stem().is_some_and(|s| s.to_string_lossy() == name.as_str()),
+        };
+        if same {
+            return;
+        }
+        id.clear();
+        *rev = 0;
+        self.refused.retain(|r| r.doc != doc);
+        self.cloud_saving.iter_mut().filter(|s| s.doc == doc).for_each(|s| s.doc = 0); // its answer is no longer about this one
+    }
+
     /// A Save As was answered: that document now lives at `path` (as it was at `rev`), or None: nothing was saved.
     fn saved_as(&mut self, doc: u64, rev: u64, path: Option<PathBuf>, ctx: &egui::Context) {
         let waiting = self.after_save.take_if(|(d, _)| *d == doc);
         let Some(path) = path else { return }; // cancelled: what waited for it (closing the tab, quitting) is off too
+        self.moves_to(doc, &path);
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3282,6 +3306,9 @@ impl App {
         let s = self.cloud_saving.remove(i);
         let base = if s.doc == self.doc_id { self.cloud_rev } else { self.tabs.iter().flatten().find(|d| d.id == s.doc).map_or(0, |d| d.cloud_rev) };
         self.message = i18n::t("Not saved yet: the project was changed somewhere else").into();
+        if self.tab_index(s.doc).is_none() {
+            return; // closed, or a copy by now (`moves_to`): nothing left to ask about
+        }
         self.refused.retain(|r| r.doc != s.doc);
         self.refused.push(Refused { doc: s.doc, base, c: gcarve_ui::conflict::Conflict { id: id.into(), name: s.name, rev, updated, gone } });
     }
@@ -3570,7 +3597,8 @@ impl GenStep {
             return;
         }
         let i = self.next;
-        let one = pipeline::regenerate_some(&self.doc, &|j| j == i);
+        let held = self.acc.paths.iter().flatten().map(|t| t.moves.len()).sum();
+        let one = pipeline::regenerate_beside(&self.doc, &|j| j == i, held);
         self.acc.paths.push(one.paths.into_iter().nth(i).unwrap_or_default());
         self.acc.minutes.push(one.minutes.get(i).copied().unwrap_or(0.0));
         self.acc.warnings.extend(one.warnings);
@@ -3682,6 +3710,8 @@ impl crate::mcp::McpApp for McpHost<'_> {
             return Err(format!("{} is another file already: choose a new name, or open that file first", p.display()));
         }
         gcarve_ui::store::write_file(&p, &files::project_file(&self.0.canvas.doc)).map_err(|e| format!("cannot save {}: {e}", p.display()))?;
+        self.0.moves_to(self.0.doc_id, &p);
+        self.0.name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.0.canvas.dirty = false;
         self.0.recent = files::add_recent(&p);
         self.0.project_path = Some(p.clone());

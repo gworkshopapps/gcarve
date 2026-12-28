@@ -696,13 +696,21 @@ impl Canvas {
                     }
                 }
                 let faint = Stroke::new(1.0, crate::bands::cut_color(0).gamma_multiply(0.16 * fade));
+                let mut thin = self.bands.many().then(|| crate::bands::Thin::new(painter.clip_rect()));
+                let line = |thin: &mut Option<crate::bands::Thin>, ch: &Vec<Pt>, stroke: Stroke| match thin {
+                    Some(t) => t.pieces(ch.iter().map(|p| view.to_screen(*p)), |p| { painter.add(Shape::line(p, stroke)); }),
+                    None => { painter.add(Shape::line(to(ch), stroke)); }
+                };
                 for ch in &self.bands.faint {
-                    painter.add(Shape::line(to(ch), faint));
+                    line(&mut thin, ch, faint);
                 }
                 for (b, chains) in self.bands.cuts.iter().enumerate() {
                     let stroke = Stroke::new(1.0, crate::bands::cut_color(b).gamma_multiply(fade));
+                    if let Some(t) = &mut thin {
+                        t.clear(); // the deeper cuts lie on top
+                    }
                     for ch in chains {
-                        painter.add(Shape::line(to(ch), stroke));
+                        line(&mut thin, ch, stroke);
                     }
                 }
             }

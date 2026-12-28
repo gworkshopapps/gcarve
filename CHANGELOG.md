@@ -2,6 +2,11 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.89 (2026-12-28)
+
+- **Save As makes a real copy now, also for your account.** After File › Save As with a new name, File › Save to Cloud still saved into the project the copy was made from and replaced it there. Now the copy has no place in your account until you pick one, and the original stays as it is. If a project was replaced this way: the account keeps earlier versions of it (File › Cloud Projects).
+- Drawings with millions of toolpath lines show and simulate faster and with much less memory: lines too close together to tell apart are drawn once. The G-code is not changed.
+
 ## 0.1.88 (2026-12-27)
 
 - **A board at a fixed spot of the table.** Board / Job Setup has a new line "On the table at": type how far the board's corner is from the zero set on the machine, and every file starts from that zero. Each sheet has its own numbers. The export window, the file and the setup sheet say so. At 0 and 0 nothing changes.

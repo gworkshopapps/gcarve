@@ -2179,6 +2179,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "ファイルは板ではなくテーブルの原点から数えます。X0 Y0はそこに設定してください。図面の黄色のマーカーは、そこからX {x}、Y {y}の位置にあります。",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "板をいつもテーブルの同じ場所に置く場合だけ使います。黄色のマーカー(上で選んだ点)が、機械で設定する原点からどれだけ離れているかを入力します。ファイルはその原点から始まります。0と0 = 通常どおり板の上に原点を設定します。",
 "On the table at": "テーブル上の位置",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: オンライン版には動きの数が多すぎます。ステップオーバーかビットを大きくするか、この制限のない無料のデスクトップ版でプロジェクトを開いてください。",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} RPMはスピンドルの最大{max}を超えています。",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} RPMはスピンドルの最小{min}を下回っています。",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: 送り{feed} in/minが機械の{max} in/minを超えています。",

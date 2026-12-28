@@ -1570,6 +1570,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "Pliki liczą od zera stołu, nie od płyty: ustaw tam X0 Y0. Żółty znacznik na rysunku leży w X {x}, Y {y} od niego.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "Tylko dla płyty, która zawsze leży w tym samym miejscu stołu: jak daleko żółty znacznik (punkt wybrany powyżej) jest od zera ustawianego na maszynie. Pliki liczą wtedy od tego zera. 0 i 0 = ustawiasz zero na płycie, jak zwykle.",
 "On the table at": "Na stole w",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: za dużo ruchów dla aplikacji online. Wybierz większy krok boczny albo większy frez, albo otwórz projekt w darmowej aplikacji na komputer, która nie ma tego ograniczenia.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} RPM to więcej niż maksimum wrzeciona {max}.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} RPM to mniej niż minimum wrzeciona {min}.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: posuw {feed} in/min przekracza {max} in/min maszyny.",

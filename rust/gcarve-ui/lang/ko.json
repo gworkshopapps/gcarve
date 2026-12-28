@@ -1570,6 +1570,7 @@
 "The files count from the table's zero, not from the board: set X0 Y0 there. The yellow marker on the drawing lies at X {x}, Y {y} from it.": "파일은 판재가 아니라 테이블의 원점부터 셉니다. X0 Y0을 그곳에 설정하세요. 도면의 노란 표시는 그 원점에서 X {x}, Y {y} 위치에 있습니다.",
 "Only for a board that always lies at the same spot of the table: how far the yellow marker (the point picked above) is from the zero you set on the machine. The files then start from that zero. 0 and 0 = you set the zero on the board, the usual way.": "판재를 항상 테이블의 같은 자리에 놓을 때만 사용합니다. 노란 표시(위에서 고른 점)가 기계에서 설정한 원점에서 얼마나 떨어져 있는지 입력하세요. 그러면 파일이 그 원점에서 시작합니다. 0과 0 = 평소처럼 판재 위에 원점을 설정합니다.",
 "On the table at": "테이블 위 위치",
+"{name}: too many moves for the online app. Take a larger stepover or a larger bit, or open the project in the free desktop app, which has no such limit.": "{name}: 온라인 앱에는 이동이 너무 많습니다. 스텝오버나 비트를 더 크게 하거나, 이런 제한이 없는 무료 데스크톱 앱에서 프로젝트를 여세요.",
 "{bit}: {rpm} RPM is above the spindle's {max} max.": "{bit}: {rpm} RPM이 스핀들 최대 {max}보다 높습니다.",
 "{bit}: {rpm} RPM is below the spindle's {min} minimum.": "{bit}: {rpm} RPM이 스핀들 최소 {min}보다 낮습니다.",
 "{bit}: feed {feed} in/min is above the machine's {max} in/min.": "{bit}: 이송 {feed} in/min이 기계 최대 {max} in/min보다 높습니다.",

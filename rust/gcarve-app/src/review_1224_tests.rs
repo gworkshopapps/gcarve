@@ -270,3 +270,107 @@ fn deleted_on_the_other_computer_it_can_be_saved_again() {
     let s = shelf.lock().unwrap();
     assert!(s.docs.len() == 1 && s.docs[0].1 == "Sign" && at(&s.docs[0].2) == 7.0);
 }
+
+/// "Sign" (its rectangle at 1) open from the account, version 1
+fn from_account(slow_ms: u64) -> (H, Arc<Mutex<Shelf>>) {
+    let (url, shelf) = server();
+    let mut h = app();
+    draw(&mut h, 1.0);
+    shelf.lock().unwrap().docs.push(("id1".into(), "Sign".into(), project::save_project(&h.state().canvas.doc), 1));
+    shelf.lock().unwrap().slow_ms = slow_ms;
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    (h, shelf)
+}
+fn save_as(h: &mut H, doc: u64, path: &str) {
+    let (ctx, rev) = (h.ctx.clone(), h.state().canvas.rev);
+    h.state_mut().saved_as(doc, rev, Some(path.into()), &ctx);
+}
+/// Save to Cloud on the copy: nothing may reach the project it was copied from; the person is asked where it goes
+fn asks_where(h: &mut H, shelf: &Mutex<Shelf>, holds: f64) {
+    let sent = shelf.lock().unwrap().log.len();
+    draw(h, 50.0);
+    save(h);
+    let t = std::time::Instant::now();
+    while t.elapsed().as_millis() < 400 {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let s = shelf.lock().unwrap();
+    assert_eq!((at(&s.docs[0].2), s.log.len()), (holds, sent), "the original was written over: {:?}", s.log);
+    assert!(h.state().projects.open && h.state().test_ids().4.is_empty());
+}
+
+#[test]
+fn a_save_as_copy_never_goes_into_the_original_cloud_project() {
+    // opened from the account, then Save As under another name
+    let (mut h, shelf) = from_account(0);
+    let doc = h.state().test_ids().0;
+    save_as(&mut h, doc, "/x/Sign test.tlp");
+    asks_where(&mut h, &shelf, 1.0);
+    // a file on this computer that is in the account too, then Save As, the same name in another folder included
+    let (mut h, shelf) = from_account(0);
+    let doc = h.state().test_ids().0;
+    h.state_mut().test_file("Sign", Some("/x/Sign.tlp"));
+    save_as(&mut h, doc, "/y/Sign.tlp");
+    asks_where(&mut h, &shelf, 1.0);
+    // answered while another tab is open
+    let (mut h, shelf) = from_account(0);
+    let doc = h.state().test_ids().0;
+    h.state_mut().test_new_tab();
+    save_as(&mut h, doc, "/x/Sign test.tlp");
+    h.state_mut().test_tab(0);
+    asks_where(&mut h, &shelf, 1.0);
+}
+
+#[test]
+fn the_first_file_of_a_cloud_project_and_a_plain_save_keep_its_place_in_the_account() {
+    let (mut h, shelf) = from_account(0);
+    let doc = h.state().test_ids().0;
+    save_as(&mut h, doc, "/x/Sign.tlp"); // Save on a drawing from the account asks for a file: the same project
+    save_as(&mut h, doc, "/x/Sign.tlp"); // Save As over its own file
+    draw(&mut h, 5.0);
+    save(&mut h);
+    saved(&mut h, 2);
+    assert_eq!(at(&shelf.lock().unwrap().docs[0].2), 5.0);
+}
+
+#[test]
+fn a_cloud_save_answered_after_save_as_does_not_tie_the_copy_to_the_original() {
+    let (mut h, shelf) = from_account(300);
+    let doc = h.state().test_ids().0;
+    draw(&mut h, 2.0);
+    save(&mut h);
+    save_as(&mut h, doc, "/x/Sign test.tlp");
+    until(&mut h, "answered", |a| a.test_account_state().3 == 0 && !a.cloud.saving());
+    assert_eq!((h.state().test_ids().2.as_str(), at(&shelf.lock().unwrap().docs[0].2)), ("Sign test", 2.0));
+    asks_where(&mut h, &shelf, 2.0);
+    // refused instead (newer in the account): the question was about the original, not about the copy
+    let (mut h, shelf) = from_account(300);
+    shelf.lock().unwrap().docs[0].3 = 7;
+    draw(&mut h, 2.0);
+    save(&mut h);
+    save_as(&mut h, doc, "/x/Sign test.tlp");
+    until(&mut h, "refused", |a| a.test_account_state().3 == 0 && !a.cloud.saving());
+    assert_eq!(h.state().test_account_state().2, 0);
+    asks_where(&mut h, &shelf, 1.0);
+    // the question was open already
+    let (_, mut two, shelf, _) = two_computers();
+    let doc = two.state().test_ids().0;
+    save_as(&mut two, doc, "/x/Sign test.tlp");
+    two.run_steps(3);
+    assert_eq!(two.state().test_account_state().2, 0);
+    asks_where(&mut two, &shelf, 10.0);
+}
+
+#[test]
+fn an_assistants_save_under_a_new_name_is_a_copy_too() {
+    use crate::mcp::McpApp;
+    let (mut h, shelf) = from_account(0);
+    let dir = std::env::temp_dir().join(format!("gcarve-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join("Sign test.tlp");
+    McpHost(h.state_mut()).save(to.to_str()).unwrap();
+    assert_eq!(h.state().test_ids().2, "Sign test");
+    asks_where(&mut h, &shelf, 1.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
