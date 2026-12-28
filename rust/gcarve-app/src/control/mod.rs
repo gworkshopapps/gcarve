@@ -120,7 +120,11 @@ pub fn prepare(doc: &Document, gen: Option<&Generated>, project: &str) -> Result
     // one-file GRBL style, whose header starts no spindle: with the plain style's header the spindle ran, then
     // stopped, before the first "put in the bit" question
     let post = gcarve_core::find_post("grbl-m6-in").expect("grbl-m6-in post");
-    Ok(pipeline::export(doc, gen, project, &ts, 0.0, post))
+    let r = pipeline::export(doc, gen, project, &ts, 0.0, post);
+    if r.files.is_empty() && !r.left_out.is_empty() {
+        return Err(i18n::t("Every toolpath is switched off in the list: click its eye to switch one on.").into());
+    }
+    Ok(r)
 }
 
 /// The prepared files into the queue, then Control opens on the first. Returns the status message.
@@ -149,7 +153,10 @@ pub fn send(r: &pipeline::ExportResult) -> String {
         r.files.first().map(|f| f.filename.clone())
     };
     open(first.as_ref());
-    let msg = i18n::tf("Sent {n} file(s) to GCarve Control", &[("n", &n)]);
+    let mut msg = i18n::tf("Sent {n} file(s) to GCarve Control", &[("n", &n)]);
+    if !r.left_out.is_empty() {
+        msg += &format!(". {}", i18n::tf("Not in the files ({n}): {names}", &[("n", &r.left_out.len()), ("names", &r.left_out.join(", "))]));
+    }
     if r.safety.is_empty() {
         return msg;
     }

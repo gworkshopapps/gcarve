@@ -414,7 +414,7 @@ pub struct Op {
     /// relief finishing: the most wood the finishing bit takes at once, in depth (inches); where more is left it first
     /// goes down in steps (JSON "finishStepdown"). 0 = in one go
     pub finish_down: f64,
-    /// drawn in the 2D/3D previews (still exported)
+    /// the eye in the toolpath list: off = not drawn, not simulated and not in the G-code (`pipeline::Pick::shown`)
     pub visible: bool,
     /// texture: 0..1 random change of stroke length and depth
     pub vary: f64,

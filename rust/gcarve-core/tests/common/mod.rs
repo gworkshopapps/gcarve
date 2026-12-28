@@ -95,7 +95,7 @@ pub fn fixture_jobs() -> Vec<Job> {
         torch_off: false,
         fixture: 0,
         table_at: None,
-        board_id: [0; 3],
+        board_id: [0; 4],
     };
     vec![a, b]
 }

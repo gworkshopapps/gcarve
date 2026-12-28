@@ -145,6 +145,9 @@ fn export(a: &Args) -> Answer {
     let gen = pipeline::regenerate(&doc);
     let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
     let r = pipeline::export_tiled_with(&doc, &gen, &name, &ts, raise, &post, None, false);
+    if r.files.is_empty() && !r.left_out.is_empty() {
+        return Err((FAILED, format!("Nothing written: every toolpath of {path} is switched off in GCarve's list.")));
+    }
     if !r.safety.is_empty() && !a.flag("anyway") {
         let v = json!({"written": [], "safety": r.safety, "refused": true});
         if a.json() {
@@ -160,8 +163,9 @@ fn export(a: &Args) -> Answer {
         gcarve_ui::store::write_file(&p, f.text.as_bytes()).map_err(|e| (FAILED, format!("{}: {e}", p.display())))?;
         written.push(p.display().to_string());
     }
-    let h = format!("{} file(s) with the {} post:\n  {}{}", written.len(), post.name, written.join("\n  "), if r.safety.is_empty() { String::new() } else { format!("\nSafety (written anyway):\n  {}", r.safety.join("\n  ")) });
-    Ok((h, json!({"written": written, "post": post.id, "safety": r.safety, "minutes": gen.minutes.iter().sum::<f64>()})))
+    let out = if r.left_out.is_empty() { String::new() } else { format!("\nSwitched off in GCarve, not in the files: {}", r.left_out.join(", ")) };
+    let h = format!("{} file(s) with the {} post:\n  {}{out}{}", written.len(), post.name, written.join("\n  "), if r.safety.is_empty() { String::new() } else { format!("\nSafety (written anyway):\n  {}", r.safety.join("\n  ")) });
+    Ok((h, json!({"written": written, "post": post.id, "safety": r.safety, "left_out": r.left_out, "minutes": gen.minutes.iter().zip(&doc.ops).filter(|(_, o)| o.visible).map(|(m, _)| m).sum::<f64>()})))
 }
 
 fn convert(from: &str, to: &str) -> Answer {

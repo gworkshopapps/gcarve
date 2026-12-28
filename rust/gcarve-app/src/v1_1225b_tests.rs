@@ -550,3 +550,214 @@ fn nesting_in_steps_is_the_same_and_can_be_stopped() {
     assert!(a.canvas.doc.shapes != before, "never finished: {said}");
     assert!(said.contains("Nested 90"), "{said}");
 }
+
+// ---- ticket #415 (2026-12-28) ----
+
+/// right or left click at a place, as a mouse does it
+fn mouse(h: &mut H, at: egui::Pos2, button: egui::PointerButton) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+    h.run_steps(3);
+}
+fn typed(h: &mut H, text: &str) {
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+/// Corner + Trough with one bit, Lettering + Gingerbread with another, the Toolpaths tab open
+fn cutting_board() -> H {
+    let mut h = app();
+    let a = h.state_mut();
+    a.canvas.doc.tools = ["Mill", "Ball"].iter().map(|n| gcarve_core::document::Tool { name: (*n).into(), diameter: 0.25, feed_xy: 100.0, feed_z: 30.0, stepdown: 0.25, ..Default::default() }).collect();
+    for (i, n) in ["Corner", "Trough", "Lettering", "Gingerbread"].into_iter().enumerate() {
+        let id = a.canvas.doc.add(make_rect(1.0 + 5.0 * i as f64, 1.0, 4.0 + 5.0 * i as f64, 4.0), None);
+        a.canvas.doc.ops.push(Op { tool: (i / 2) as i32, ..profile(n, &[id]) });
+    }
+    a.canvas.mutated();
+    a.run(&egui::Context::default(), "toolpaths");
+    h.run_steps(4);
+    let tab = h.query_all_by_label("Toolpaths").map(|n| n.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    mouse(&mut h, tab.center(), egui::PointerButton::Primary);
+    h
+}
+
+#[test]
+fn the_name_boxes_in_the_toolpath_menus_take_a_click_and_the_keyboard() {
+    for click in [true, false] {
+        let mut h = cutting_board();
+        let link = h.get_by_label("+ New folder").rect();
+        // the four rows (36 high) stand just above the link
+        let row = |k: f32| egui::pos2(link.left() + 60.0, link.top() - 6.0 - 36.0 * (4.0 - k) + 18.0);
+        mouse(&mut h, row(1.0), egui::PointerButton::Secondary);
+        assert!(h.query_by_label("Edit…").is_some(), "the menu is up");
+        let boxes = |h: &H| h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())); // (the zoom box is narrow)
+        if click {
+            let at = boxes(&h).unwrap().center();
+            mouse(&mut h, at, egui::PointerButton::Primary);
+            assert!(h.query_by_label("Edit…").is_some(), "a click into the box shut the menu");
+        }
+        typed(&mut h, "Second");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        let folders = |h: &H| h.state().canvas.doc.ops.iter().map(|o| o.op_group.clone()).collect::<Vec<_>>();
+        assert_eq!(folders(&h), ["", "Second", "", ""], "click {click}");
+        assert!(h.query_by_label("Edit…").is_none(), "and the menu is gone");
+        // the folder's own menu: its name
+        let head = h.get_by_label("Second (1)").rect();
+        mouse(&mut h, egui::pos2(head.left() + 60.0, head.center().y), egui::PointerButton::Secondary);
+        assert!(h.query_by_label("Rename folder").is_some());
+        if click {
+            let at = boxes(&h).unwrap().center();
+            mouse(&mut h, at, egui::PointerButton::Primary);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run_steps(2);
+        }
+        typed(&mut h, "Juice groove");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(folders(&h), ["", "Juice groove", "", ""], "click {click}");
+    }
+}
+
+/// what the open export window would write: (file name, toolpaths in it)
+fn planned(h: &H) -> Vec<(String, String)> {
+    let d = h.state().export.as_ref().expect("the export window");
+    d.names.iter().cloned().zip(d.plan.iter().map(|p| p.1.split("  ·  ").next().unwrap().to_string())).collect()
+}
+fn inside(h: &H) -> Vec<String> {
+    planned(h).into_iter().map(|p| p.1).collect()
+}
+fn command(h: &mut H, id: &str) {
+    h.state_mut().run(&egui::Context::default(), id);
+    h.run_steps(4);
+}
+
+#[test]
+fn a_toolpath_switched_off_is_not_ticked_in_the_export_window_and_its_eye_is_saved() {
+    let mut h = cutting_board();
+    h.state_mut().canvas.dirty = false;
+    let link = h.get_by_label("+ New folder").rect();
+    // the eyes of the last three rows, with the mouse
+    for k in 1..4 {
+        mouse(&mut h, egui::pos2(1400.0 - 24.0, link.top() - 6.0 - 36.0 * (4 - k) as f32 + 18.0), egui::PointerButton::Primary);
+    }
+    let a = h.state();
+    assert_eq!(a.canvas.doc.ops.iter().map(|o| o.visible).collect::<Vec<_>>(), [true, false, false, false]);
+    assert!(a.canvas.dirty, "what is cut has changed: closing asks to save it");
+    command(&mut h, "export");
+    assert_eq!(inside(&h), ["Corner"]);
+    assert!(planned(&h)[0].0.contains("_Corner_"), "the name says it is a part of the job: {:?}", planned(&h));
+    assert!(h.query_by_label_contains("Not in the files (3): Trough, Lettering, Gingerbread").is_some());
+    // ticked by hand: in, whatever its eye says
+    h.get_by_label_contains("Lettering  ·  Ball").click();
+    h.run_steps(3);
+    assert_eq!(inside(&h), ["Corner", "Lettering"]);
+    h.get_by_label("Tick all").click();
+    h.run_steps(3);
+    assert_eq!(inside(&h), ["Corner, Trough", "Lettering, Gingerbread"]);
+    assert!(h.query_by_label_contains("Not in the files").is_none());
+    assert!(!h.state().canvas.doc.ops[1].visible, "the ticks don't touch the list");
+    // every box stays under the mouse, however many files a tick adds or takes away
+    let places = |h: &H| ["Corner  ·  Mill", "Gingerbread  ·  Ball", "One file per toolpath"].map(|n| h.get_by_label_contains(n).rect());
+    h.run_steps(8);
+    let at = places(&h);
+    for press in ["Tick none", "Tick all", "One file per toolpath", "Tick none", "One file per toolpath", "Tick all"] {
+        h.get_by_label(press).click();
+        h.run_steps(6);
+        assert_eq!(places(&h), at, "after {press}");
+    }
+    h.get_by_label("One file per toolpath").click();
+    h.run_steps(3);
+    assert_eq!(inside(&h), ["Corner", "Trough", "Lettering", "Gingerbread"]);
+    for (f, n) in planned(&h) {
+        assert!(f.contains(&n), "{f}");
+    }
+    h.get_by_label("One file per toolpath").click();
+    h.get_by_label("Tick none").click();
+    h.run_steps(3);
+    assert!(planned(&h).is_empty() && h.query_by_label("No file: tick a toolpath").is_some());
+    h.get_by_label("Export").click();
+    h.run_steps(3);
+    assert!(h.state().export.is_some(), "nothing to write: the window stays");
+    // the air cut and the ghost run follow the same ticks
+    h.state_mut().export = None;
+    command(&mut h, "aircut");
+    assert_eq!(inside(&h), ["Corner"]);
+    // everything switched off: no file, and no silent whole job either
+    h.state_mut().export = None;
+    command(&mut h, "ops:hideall");
+    command(&mut h, "export");
+    assert!(planned(&h).is_empty());
+}
+
+#[test]
+fn one_toolpath_or_one_folder_exports_alone_and_no_file_writes_over_another() {
+    let mut h = cutting_board();
+    h.state_mut().canvas.doc.ops[1].visible = false;
+    let link = h.get_by_label("+ New folder").rect();
+    let mut seen: Vec<String> = Vec::new();
+    for (k, n) in ["Corner", "Trough", "Lettering", "Gingerbread"].into_iter().enumerate() {
+        mouse(&mut h, egui::pos2(link.left() + 60.0, link.top() - 6.0 - 36.0 * (4 - k) as f32 + 18.0), egui::PointerButton::Secondary);
+        h.get_by_label("Export Only This Toolpath…").click();
+        h.run_steps(5);
+        assert_eq!(inside(&h), [n], "asked for by name: in, also when its eye is off");
+        seen.extend(planned(&h).into_iter().map(|p| p.0));
+        // the setup sheet is about this file only (it listed the whole job)
+        let a = h.state();
+        let d = a.export.as_ref().unwrap();
+        let html = a.setup_sheet(0.0, &d.names, &d.pick, &a.export_name(d)).unwrap();
+        for other in ["Corner", "Trough", "Lettering", "Gingerbread"].into_iter().filter(|o| *o != n) {
+            assert!(!html.contains(other), "{n}: the sheet lists {other}");
+        }
+        h.state_mut().export = None;
+        h.run_steps(2);
+    }
+    for f in ["A", "B"] {
+        let at = if f == "A" { 0 } else { 2 };
+        h.state_mut().test_op_folder(at, f);
+        command(&mut h, &format!("exportgroup:{f}"));
+        assert_eq!(planned(&h).len(), 1);
+        seen.extend(planned(&h).into_iter().map(|p| p.0));
+        h.state_mut().export = None;
+    }
+    // a folder with one switched off: without it; wholly switched off: asked for all the same
+    for (off, want) in [(vec![1], vec!["Corner"]), (vec![0, 1], vec!["Corner, Trough"])] {
+        for i in 0..2 {
+            h.state_mut().test_op_folder(i, "Both");
+            h.state_mut().canvas.doc.ops[i].visible = !off.contains(&i);
+        }
+        command(&mut h, "exportgroup:Both");
+        assert_eq!(inside(&h), want);
+        h.state_mut().export = None;
+    }
+    h.state_mut().canvas.doc.ops[0].visible = true;
+    command(&mut h, "export");
+    seen.extend(planned(&h).into_iter().map(|p| p.0));
+    let n = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), n, "{seen:?}");
+}
+
+/// Send to Control, Jobs: nobody ticks a list there, the eyes decide, and what is left out is said.
+#[test]
+fn a_toolpath_switched_off_never_reaches_the_machine_by_another_way() {
+    let mut h = cutting_board();
+    let mut doc = h.state_mut().canvas.doc.clone();
+    doc.ops[1].visible = false;
+    let gen = pipeline::regenerate(&doc);
+    let r = crate::control::prepare(&doc, Some(&gen), "board").unwrap();
+    assert!(!r.files.iter().any(|f| f.text.contains("Trough")) && r.files[0].text.contains("Corner"));
+    assert_eq!(r.left_out, ["Trough"]);
+    let dir = std::env::temp_dir().join(format!("gcarve-left-out-{}", std::process::id()));
+    let said = crate::jobs::export_to_dir(&doc, "board", &dir, &UserPosts::load()).unwrap();
+    assert!(said.contains("Trough"), "{said}");
+    let all: String = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(all.contains("Corner") && !all.contains("Trough"));
+    doc.ops.iter_mut().for_each(|o| o.visible = false);
+    assert!(crate::control::prepare(&doc, Some(&gen), "board").err().unwrap().contains("switched off"));
+}

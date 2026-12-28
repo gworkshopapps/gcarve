@@ -352,11 +352,53 @@ fn cut_tools(doc: &Document) -> Vec<Tool> {
 /// Every sheet's jobs, named "<project>_[SheetN_]NN_<tool>". `gen_active` is the active sheet's generated paths
 /// (reused); other sheets are regenerated here.
 pub fn all_jobs(doc: &Document, gen_active: &Generated, project: &str, timestamp: &str) -> Vec<Job> {
-    all_jobs_each(doc, gen_active, project, timestamp, &mut |_, _, _| {})
+    all_jobs_each(doc, gen_active, project, timestamp, &Pick::default(), &mut |_, _, _| {})
 }
 
-/// `all_jobs`, calling `per_sheet(sheet document, its toolpaths, its jobs)` for every sheet as it goes.
-fn all_jobs_each(doc: &Document, gen_active: &Generated, project: &str, timestamp: &str, per_sheet: &mut dyn FnMut(&Document, &Generated, &[Job])) -> Vec<Job> {
+/// Which toolpaths go into the files, and how.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pick {
+    /// per toolpath of the document; one past the end counts as in, so the default is every toolpath
+    pub keep: Vec<bool>,
+    /// one file per toolpath, even where neighbours share a bit
+    pub each: bool,
+}
+
+impl Pick {
+    /// The rule wherever nobody ticks a list (Send to Control, Jobs, command line, assistants), and the ticks the
+    /// export window starts with: a toolpath switched off in the list (its eye) is not cut, as in the simulation.
+    pub fn shown(doc: &Document) -> Pick {
+        Pick { keep: doc.ops.iter().map(|o| o.visible).collect(), each: false }
+    }
+    pub fn has(&self, i: usize) -> bool {
+        self.keep.get(i).copied().unwrap_or(true)
+    }
+    /// names of the toolpaths left out
+    pub fn left_out(&self, doc: &Document) -> Vec<String> {
+        doc.ops.iter().enumerate().filter(|(i, _)| !self.has(*i)).map(|(_, o)| o.name.clone()).collect()
+    }
+    /// The document and its toolpaths with only the picked ones; None = all are in. Filter AFTER generating: a rest
+    /// pass asks what the toolpaths before it cut, left out of these files or not.
+    fn only(&self, doc: &Document, gen: &Generated) -> Option<(Document, Generated)> {
+        if (0..doc.ops.len()).all(|i| self.has(i)) {
+            return None;
+        }
+        fn some<T: Clone>(p: &Pick, v: &[T]) -> Vec<T> {
+            v.iter().enumerate().filter(|(i, _)| p.has(*i)).map(|(_, x)| x.clone()).collect()
+        }
+        let mut d = doc.clone();
+        d.ops = some(self, &doc.ops);
+        // warnings start with their toolpath's name
+        let about = |w: &str, o: &crate::document::Op| w.strip_prefix(o.name.as_str()).is_some_and(|r| r.starts_with([':', ' ']));
+        let warnings = gen.warnings.iter().filter(|w| d.ops.iter().any(|o| about(w, o)) || !doc.ops.iter().any(|o| about(w, o))).cloned().collect();
+        let g = Generated { paths: some(self, &gen.paths), minutes: some(self, &gen.minutes), warnings, draft_tool: -1 };
+        Some((d, g))
+    }
+}
+
+/// `all_jobs` of the picked toolpaths, calling `per_sheet(sheet document, its toolpaths, its jobs)` for every sheet as
+/// it goes (both with only the picked ones).
+fn all_jobs_each(doc: &Document, gen_active: &Generated, project: &str, timestamp: &str, pick: &Pick, per_sheet: &mut dyn FnMut(&Document, &Generated, &[Job])) -> Vec<Job> {
     let mut jobs = Vec::new();
     let sheets = doc.sheets.len().max(1);
     for si in 0..sheets {
@@ -371,8 +413,10 @@ fn all_jobs_each(doc: &Document, gen_active: &Generated, project: &str, timestam
             other = (d, g);
             (&other.0, &other.1)
         };
+        let only = pick.only(d, g);
+        let (d, g) = only.as_ref().map_or((d, g), |o| (&o.0, &o.1));
         let eff = cut_tools(d); // this sheet's material decides the speeds
-        let mut js = cam::build_jobs(&d.ops, &eff, &g.paths, &d.material, timestamp);
+        let mut js = cam::build_jobs_with(&d.ops, &eff, &g.paths, &d.material, timestamp, pick.each);
         for j in &mut js {
             j.board_id[0] = si as i32;
             if sheets > 1 {
@@ -398,11 +442,19 @@ pub type SheetPicture = Option<(String, [f64; 4])>;
 pub fn setup_sheet(
     doc: &Document, gen: &Generated, project: &str, date: &str, air_cut_raise: f64, post: &PostDef, names: &[String], picture: &mut dyn FnMut(&Document, &Generated) -> SheetPicture,
 ) -> String {
+    setup_sheet_picked(doc, gen, project, date, air_cut_raise, post, names, &Pick::shown(doc), picture)
+}
+
+/// `setup_sheet` for an export of the picked toolpaths
+#[allow(clippy::too_many_arguments)]
+pub fn setup_sheet_picked(
+    doc: &Document, gen: &Generated, project: &str, date: &str, air_cut_raise: f64, post: &PostDef, names: &[String], pick: &Pick, picture: &mut dyn FnMut(&Document, &Generated) -> SheetPicture,
+) -> String {
     use crate::setupsheet::{setup_sheet_html, SetupPage, SetupSheet};
     let tools: Vec<Tool> = (0..doc.tools.len()).map(|i| tool_for_cut(doc, i)).collect();
     let mut pages: Vec<SetupPage> = Vec::new();
     let mut counts = Vec::new();
-    let mut jobs = all_jobs_each(doc, gen, project, "", &mut |d, g, js| {
+    let mut jobs = all_jobs_each(doc, gen, project, "", pick, &mut |d, g, js| {
         let mut p = SetupPage { board: d.material.clone(), ..Default::default() };
         for w in &g.warnings {
             if !p.warnings.contains(w) {
@@ -491,6 +543,8 @@ pub struct ExportResult {
     pub safety: Vec<String>,
     /// per file: (tools, toolpath names) inside it, for the export dialog (Qt Canvas::exportPlan)
     pub plan: Vec<(String, String)>,
+    /// toolpaths of the document that are in none of the files (switched off in the list, or not ticked)
+    pub left_out: Vec<String>,
 }
 
 /// G-code files for the whole project (all sheets), plus the safety findings for the active sheet.
@@ -590,6 +644,12 @@ pub fn export_tiled(doc: &Document, gen: &Generated, project: &str, timestamp: &
 /// `export_tiled`; `ghost` = the raised run with the spindle off (`cam::make_ghost`, `_GHOST` files)
 #[allow(clippy::too_many_arguments)]
 pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timestamp: &str, air_cut_raise: f64, post: &PostDef, tiling: Option<Tiling>, ghost: bool) -> ExportResult {
+    export_picked(doc, gen, project, timestamp, air_cut_raise, post, tiling, ghost, &Pick::shown(doc))
+}
+
+/// `export_tiled_with` of the picked toolpaths. Every G-code file goes through here.
+#[allow(clippy::too_many_arguments)]
+pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: &str, air_cut_raise: f64, post: &PostDef, tiling: Option<Tiling>, ghost: bool, pick: &Pick) -> ExportResult {
     // every sheet that gets files is checked, the open one first; the others' findings name their sheet
     let check = |d: &Document, g: &Generated| {
         let eff = cut_tools(d);
@@ -601,9 +661,12 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
         v.extend(keep_out_issues(d, &eff, &g.paths));
         v
     };
-    let mut safety = check(doc, gen);
+    let mut safety = match pick.only(doc, gen) {
+        Some((d, g)) => check(&d, &g),
+        None => check(doc, gen),
+    };
     let mut others = Vec::new();
-    let mut jobs = all_jobs_each(doc, gen, project, timestamp, &mut |d, g, js| {
+    let mut jobs = all_jobs_each(doc, gen, project, timestamp, pick, &mut |d, g, js| {
         if d.active_sheet != doc.active_sheet && !js.is_empty() {
             others.extend(check(d, g).into_iter().filter(|i| !safety.contains(i)).map(|i| format!("{}: {i}", d.sheet_name(d.active_sheet as usize))));
         }
@@ -614,7 +677,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
         // uploaded before 2026-12-23 the block that does it was left out; some makers' posts really have none
         safety.push(format!("The G-code style \"{}\" never switches the spindle on. Upload its .pp file again, or start the spindle by hand.", post.name));
     }
-    if doc.material.merge {
+    if doc.material.merge && !pick.each {
         cam::merge_jobs(&mut jobs);
     }
     if let Some(dia) = doc.material.rotary {
@@ -669,7 +732,7 @@ pub fn export_tiled_with(doc: &Document, gen: &Generated, project: &str, timesta
             (mine.iter().map(|j| j.tool.as_str()).collect::<Vec<_>>().join(" + "), format!("{}  ·  {time}", paths.join(", ")))
         })
         .collect();
-    ExportResult { files, safety, plan }
+    ExportResult { files, safety, plan, left_out: pick.left_out(doc) }
 }
 
 /// A user-typed export file name (Qt cleanFileName): no folders, the post's extension kept when none is typed.

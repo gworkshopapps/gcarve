@@ -914,7 +914,7 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
             let all_on = !ops.is_empty() && ops.iter().all(|&i| doc.ops[i].visible);
             let br = egui::Rect::from_min_max(egui::pos2(hr.right() - 56.0, hr.top()), hr.right_bottom());
             let mut b = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            if !ops.is_empty() && IconButton::new(if all_on { "eye" } else { "eye-off" }).size(14.0).padding(3.0).tip(if all_on { i18n::t("Hide every toolpath here") } else { i18n::t("Show every toolpath here") }).show(&mut b).clicked() {
+            if !ops.is_empty() && IconButton::new(if all_on { "eye" } else { "eye-off" }).size(14.0).padding(3.0).tip(if all_on { i18n::t("Switch off every toolpath here: not drawn, not simulated, left out of the G-code") } else { i18n::t("Switch on every toolpath here") }).show(&mut b).clicked() {
                 acts.push(TpAct::Show(ops.clone(), !all_on));
             }
             if let Some(f) = folder.as_ref().filter(|f| !f.is_empty()) {
@@ -922,7 +922,7 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
                     sh.push(format!("exportgroup:{f}"));
                 }
                 let f = f.clone();
-                hresp.tip(i18n::t("Click to open or shut · drag toolpaths here · right-click to rename")).context_menu(|ui| {
+                crate::widgets::context_menu_with_box(&hresp.tip(i18n::t("Click to open or shut · drag toolpaths here · right-click to rename")), |ui| {
                     let id = ui.id().with(("rename-op-group", &f));
                     let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| f.clone());
                     ui.label(i18n::t("Rename folder"));
@@ -961,7 +961,7 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
     }
     // the job's time and, with a board price or shop rate (Job Setup), its cost
     if let Some(g) = gen.filter(|_| !doc.ops.is_empty()) {
-        let mins: f64 = g.minutes.iter().sum();
+        let mins: f64 = g.minutes.iter().zip(&doc.ops).filter(|(_, o)| o.visible).map(|(m, _)| m).sum(); // as cut: not the ones switched off
         let t = if mins < 90.0 { format!("{mins:.0} min") } else { format!("{:.1} h", mins / 60.0) };
         let line = match doc.material.cost(mins) {
             Some(c) => i18n::tf("This sheet: about {t} · ${c}", &[("t", &t), ("c", &format!("{:.2}", c))]),
@@ -982,7 +982,8 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
         match a {
             TpAct::Toggle(i) => {
                 canvas.doc.ops[i].visible = !canvas.doc.ops[i].visible;
-                canvas.rev += 1; // preview only; the document itself is unchanged
+                canvas.dirty = true; // no undo step, but what is switched off stays out of the G-code: worth saving
+                canvas.rev += 1;
             }
             TpAct::Edit(i) => sh.push(format!("opedit:{i}")),
             TpAct::Move(i, d) => {
@@ -1035,7 +1036,8 @@ fn toolpaths(ui: &mut egui::Ui, sh: &mut Shell, canvas: &mut Canvas, gen: Option
                 for i in is {
                     canvas.doc.ops[i].visible = on;
                 }
-                canvas.rev += 1; // preview only
+                canvas.dirty = true;
+                canvas.rev += 1;
             }
             TpAct::Rename(old, new) => {
                 canvas.doc.checkpoint();
@@ -1223,7 +1225,7 @@ fn op_row(ui: &mut egui::Ui, sh: &mut Shell, doc: &gcarve_core::document::Docume
     ui.painter().galley(egui::pos2(tx, rect.top() + 19.0), g, tc);
     let eye = egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), egui::vec2(21.0, 21.0));
     let mut e = ui.new_child(egui::UiBuilder::new().max_rect(eye).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight))); // new_child: `put` would advance the row cursor
-    let er = IconButton::new(if op.visible { "eye" } else { "eye-off" }).size(15.0).padding(3.0).tip(if op.visible { i18n::t("Hide this toolpath's preview") } else { i18n::t("Show this toolpath's preview") }).show(&mut e);
+    let er = IconButton::new(if op.visible { "eye" } else { "eye-off" }).size(15.0).padding(3.0).tip(if op.visible { i18n::t("Switch this toolpath off: not drawn, not simulated, left out of the G-code") } else { i18n::t("Switch this toolpath on") }).show(&mut e);
     if er.clicked() {
         acts.push(TpAct::Toggle(i));
     } else if resp.double_clicked() {
@@ -1243,13 +1245,17 @@ fn op_row(ui: &mut egui::Ui, sh: &mut Shell, doc: &gcarve_core::document::Docume
             sh.push(format!("opselect:{i}")); // every shape of the toolpath (layer / group scope too), Qt selectOpShapes
         }
     }
-    resp.context_menu(|ui| {
+    crate::widgets::context_menu_with_box(&resp, |ui| {
         // the list order is the cutting order (per bit): pockets and carving before the cut-out
         for (label, act) in [(i18n::t("Edit…"), TpAct::Edit(i)), (i18n::t("Duplicate"), TpAct::Duplicate(i)), (i18n::t("Cut Earlier (move up)"), TpAct::Move(i, -1)), (i18n::t("Cut Later (move down)"), TpAct::Move(i, 1))] {
             if crate::widgets::menu_item(ui, label, "").clicked() {
                 acts.push(act);
                 ui.close();
             }
+        }
+        if crate::widgets::menu_item(ui, i18n::t("Export Only This Toolpath…"), "").clicked() {
+            sh.push(format!("exportop:{i}"));
+            ui.close();
         }
         // where it cuts: every sheet / this sheet only / its layer everywhere (VCarve makes moving a toolpath to every
         // sheet hard)

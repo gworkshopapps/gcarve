@@ -32,6 +32,10 @@ use eframe::egui::{self, RichText};
 /// Export dialog state (Qt ExportGuard.qml)
 struct ExportDlg {
     air: bool,
+    /// the ticked toolpaths, and one file for each or not
+    pick: pipeline::Pick,
+    /// opened from this folder's Export button: the files are named after it
+    group: Option<String>,
     /// air-cut raise text (project unit)
     raise: String,
     /// editable file names, one per output file
@@ -55,6 +59,37 @@ struct ExportDlg {
     post: String,
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<PathBuf>,
+}
+
+/// The export window's list: which toolpaths go into the files, and one file for each or not. True = changed.
+fn export_ticks(ui: &mut egui::Ui, doc: &gcarve_core::document::Document, pick: &mut pipeline::Pick) -> bool {
+    let before = pick.clone();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(i18n::t("Toolpaths to export")).size(11.0).font(crate::widgets::bold(11.0)).color(theme::text_dim()));
+        for (label, on) in [(i18n::t("Tick all"), true), (i18n::t("Tick none"), false)] {
+            if ui.small_button(label).clicked() {
+                pick.keep.fill(on);
+            }
+        }
+    });
+    egui::ScrollArea::vertical().id_salt("export-ticks").max_height(132.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (on, op) in pick.keep.iter_mut().zip(&doc.ops) {
+            let bit = usize::try_from(op.tool).ok().and_then(|t| doc.tools.get(t)).map_or("?", |t| t.name.as_str());
+            let off = if op.visible { String::new() } else { format!("  ·  {}", i18n::t("switched off in the list")) };
+            crate::widgets::checkbox(ui, on, format!("{}  ·  {bit}{off}", op.name));
+        }
+    });
+    if crate::widgets::checkbox(ui, &mut pick.each, i18n::t("One file per toolpath")).tip(i18n::t("Also where two toolpaths in a row use the same bit. Off: a new file starts when the bit changes")).changed() {
+        crate::store::save("export-each", if pick.each { "1" } else { "0" });
+    }
+    // (under the boxes: they must not move when it comes and goes)
+    let out = pick.left_out(doc);
+    if !out.is_empty() {
+        let names = if out.len() > 6 { format!("{}, …", out[..6].join(", ")) } else { out.join(", ") };
+        ui.add(egui::Label::new(RichText::new(i18n::tf("Not in the files ({n}): {names}", &[("n", &out.len()), ("names", &names)])).size(12.0).color(theme::warning())).wrap());
+    }
+    *pick != before
 }
 
 /// what the safety check found, above "Export anyway" (Export dialog, Send to GCarve Control)
@@ -153,7 +188,6 @@ pub struct App {
     /// the simulation is about to be rebuilt: this frame shows "Preparing the simulation" first
     sim_wait: bool,
     /// a toolpath folder's Export: only its toolpaths are exported (None = all)
-    export_group: Option<String>,
     /// View › All Sheets: every sheet side by side (allsheets.rs), remembered per device
     all_sheets: bool,
     /// files picked / dropped, read one frame after the "Opening…" card is shown (`busy_card`)
@@ -296,7 +330,7 @@ impl App {
         let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, message_seen: Default::default(), share_taking: 0, lib_taken: 0, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
-            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, export_group: None, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, recover_took: 0.0, recover_kept: 0, last_dirty: false, last_open: false,
+            cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, recover_took: 0.0, recover_kept: 0, last_dirty: false, last_open: false,
             project_path: None,
             #[cfg(not(target_arch = "wasm32"))]
             jobs: crate::jobs::Jobs::load(),
@@ -1199,20 +1233,29 @@ impl App {
             }
             ("export", _) => {
                 self.full_gen();
-                self.export_group = None;
-                self.start_export(false);
+                self.start_export(false, pipeline::Pick::shown(&self.canvas.doc).keep, None);
             }
             ("exportgroup", g) => {
                 self.full_gen();
-                // a folder's Export button: only its toolpaths go into the files
-                self.export_group = Some(g.to_string()).filter(|g| self.canvas.doc.ops.iter().any(|o| o.op_group == *g));
-                self.start_export(false);
+                // a folder's Export button: only its toolpaths are ticked, without the ones switched off; all of them when
+                // the whole folder is off (#415 was told: one folder per toolpath, and has them switched off)
+                let ops = &self.canvas.doc.ops;
+                let any = ops.iter().any(|o| o.op_group == g && o.visible);
+                let keep = ops.iter().map(|o| o.op_group == g && (o.visible || !any)).collect();
+                self.start_export(false, keep, Some(g.to_string()));
+            }
+            // a toolpath's own menu: this one, switched off or not
+            ("exportop", i) => {
+                self.full_gen();
+                let i = i.parse().unwrap_or(usize::MAX);
+                if i < self.canvas.doc.ops.len() {
+                    self.start_export(false, (0..self.canvas.doc.ops.len()).map(|k| k == i).collect(), None);
+                }
             }
             // ---- CAM dialogs / simulation ----
             ("aircut", _) => {
                 self.full_gen();
-                self.export_group = None;
-                self.start_export(true);
+                self.start_export(true, pipeline::Pick::shown(&self.canvas.doc).keep, None);
             }
             ("previewimage", _) => {
                 self.full_gen();
@@ -1228,7 +1271,7 @@ impl App {
             }
             ("setupsheet", _) => {
                 self.full_gen();
-                if let Some(html) = self.setup_sheet(0.0, &[]) {
+                if let Some(html) = self.setup_sheet(0.0, &[], &pipeline::Pick::shown(&self.canvas.doc), &self.name) {
                     self.message = crate::setupsheet::open(&self.name, &html);
                 }
             }
@@ -1492,6 +1535,7 @@ impl App {
                 for op in &mut self.canvas.doc.ops {
                     op.visible = v == "showall";
                 }
+                self.canvas.dirty = true; // what is switched off stays out of the G-code: worth saving
                 self.canvas.rev += 1;
             }
             ("delete", _) => self.canvas.delete_selected(),
@@ -2121,14 +2165,14 @@ impl eframe::App for App {
         if self.frame >= 2 && self.pending_dialog == "setupsheet" && self.gen.is_some() {
             self.pending_dialog.clear(); // dev: GCARVE_DIALOG=setupsheet writes the sheet (no browser) and prints its path
             let path = std::env::temp_dir().join("gcarve-shot-setup.html");
-            if let Some(html) = self.setup_sheet(0.0, &[]) {
+            if let Some(html) = self.setup_sheet(0.0, &[], &pipeline::Pick::shown(&self.canvas.doc), &self.name) {
                 let _ = std::fs::write(&path, html);
                 println!("setup sheet: {}", path.display());
             }
         }
         if self.frame >= 2 && matches!(self.pending_dialog.as_str(), "export" | "aircut") && self.gen.is_some() {
             let air = std::mem::take(&mut self.pending_dialog) == "aircut"; // dev: GCARVE_DIALOG=export|aircut, once paths exist
-            self.start_export(air);
+            self.start_export(air, pipeline::Pick::shown(&self.canvas.doc).keep, None);
         }
         // GCARVE_BOARD_PHOTO=photo.png:x1,y1,x2,y2,x3,y3,x4,y4 (corners in photo pixels, BL BR TR TL): dev, screenshots;
         // after the file given on the command line has opened
@@ -2988,38 +3032,45 @@ impl App {
         }
     }
 
-    /// The export files for the current state: (files, safety issues, per-file (tools, toolpaths))
+    /// The export files for the current state, without the toolpaths switched off in the list
+    #[cfg(any(test, target_arch = "wasm32"))] // the web's smoke test and the UI tests
     fn export_files(&self, raise: f64, tiling: Option<pipeline::Tiling>) -> Option<pipeline::ExportResult> {
-        self.export_files_with(raise, tiling, false)
+        self.export_files_with(raise, tiling, false, &pipeline::Pick::shown(&self.canvas.doc), &self.name)
+    }
+
+    /// The export window's files as it is set now
+    fn export_dlg_files(&self, d: &ExportDlg, ghost: bool) -> Option<pipeline::ExportResult> {
+        let raise = if ghost { 0.0 } else { self.export_raise(d) };
+        self.export_files_with(raise, self.export_tiling(d), ghost, &d.pick, &self.export_name(d))
+    }
+
+    /// What the files' names start with. A part of the job says which part: exported one after the other, "01_<bit>"
+    /// of the second toolpath would write over the first one's.
+    fn export_name(&self, d: &ExportDlg) -> String {
+        let ops = &self.canvas.doc.ops;
+        let picked: Vec<&str> = ops.iter().enumerate().filter(|(i, _)| d.pick.has(*i)).map(|(_, o)| o.name.as_str()).collect();
+        let part = match (&d.group, picked.as_slice()) {
+            (_, p) if p.len() == ops.len() => return self.name.clone(),
+            (Some(g), _) if !g.is_empty() && ops.iter().enumerate().all(|(i, o)| d.pick.has(i) == (o.op_group == *g)) => g.clone(),
+            // (one file per toolpath: each file's own name says it)
+            _ if d.pick.each => return self.name.clone(),
+            (_, []) => return self.name.clone(),
+            (_, [one]) => one.to_string(),
+            (_, [first, rest @ ..]) => format!("{first}-and-{}-more", rest.len()),
+        };
+        format!("{}_{}", self.name, part.replace(|c: char| !c.is_alphanumeric() && c != '-' && c != '_', "-"))
     }
 
     /// `ghost`: the raised, spindle-off twin of every file (`_GHOST`)
-    fn export_files_with(&self, raise: f64, tiling: Option<pipeline::Tiling>, ghost: bool) -> Option<pipeline::ExportResult> {
+    fn export_files_with(&self, raise: f64, tiling: Option<pipeline::Tiling>, ghost: bool, pick: &pipeline::Pick, name: &str) -> Option<pipeline::ExportResult> {
         let gen = self.gen.as_ref()?;
         let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
         let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));
         let id = &self.canvas.doc.material.post;
         let missing = (post.id != *id && !id.is_empty()).then(|| i18n::tf("This drawing's G-code style “{name}” is not on this computer. The files would be written as {post}: choose the style for your machine first.", &[("name", id), ("post", &post.name)]));
-        let told = |mut r: pipeline::ExportResult| {
-            r.safety.splice(0..0, missing);
-            Some(r)
-        };
-        if let Some(g) = &self.export_group {
-            // one folder: the document and its toolpaths with only that folder's toolpaths, files named after it
-            let keep: Vec<bool> = self.canvas.doc.ops.iter().map(|o| o.op_group == *g).collect();
-            let mut doc = self.canvas.doc.clone();
-            let mut k = keep.iter();
-            doc.ops.retain(|_| *k.next().unwrap_or(&false));
-            let only = pipeline::Generated {
-                paths: gen.paths.iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| x.clone()).collect(),
-                minutes: gen.minutes.iter().zip(&keep).filter(|(_, k)| **k).map(|(x, _)| *x).collect(),
-                warnings: gen.warnings.clone(),
-                draft_tool: -1,
-            };
-            let name = format!("{}_{}", self.name, g.replace(|c: char| !c.is_alphanumeric() && c != '-' && c != '_', "-"));
-            return told(pipeline::export_tiled_with(&doc, &only, &name, &ts, raise, &post, tiling, ghost));
-        }
-        told(pipeline::export_tiled_with(&self.canvas.doc, gen, &self.name, &ts, raise, &post, tiling, ghost))
+        let mut r = pipeline::export_picked(&self.canvas.doc, gen, name, &ts, raise, &post, tiling, ghost, pick);
+        r.safety.splice(0..0, missing);
+        Some(r)
     }
 
     fn export_tiling(&self, d: &ExportDlg) -> Option<pipeline::Tiling> {
@@ -3028,27 +3079,32 @@ impl App {
     }
 
     /// The setup sheet for an export with these settings (File ▸ Setup Sheet…, the Export dialog's box).
-    fn setup_sheet(&self, raise: f64, names: &[String]) -> Option<String> {
+    fn setup_sheet(&self, raise: f64, names: &[String], pick: &pipeline::Pick, name: &str) -> Option<String> {
         let gen = self.gen.as_ref()?;
         let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));
-        Some(crate::setupsheet::html(&self.canvas.doc, gen, &self.name, raise, &post, names))
+        Some(crate::setupsheet::html(&self.canvas.doc, gen, name, raise, &post, names, pick))
     }
 
     /// Every export opens the Export dialog (Qt ExportGuard.qml): file names, folder, air-cut height, safety check.
-    fn start_export(&mut self, air_cut: bool) {
+    /// `keep`: the toolpaths ticked at the start, `group`: the folder whose Export button it was.
+    fn start_export(&mut self, air_cut: bool, keep: Vec<bool>, group: Option<String>) {
         let raise = if air_cut { pipeline::air_cut_raise(&self.canvas.doc) } else { 0.0 };
-        let Some(r) = self.export_files(raise, None) else { return };
+        if self.gen.is_none() {
+            return;
+        }
         if let Some(g) = self.gen.as_ref().filter(|g| !g.warnings.is_empty()) {
             self.message = format!("⚠ {}", g.warnings.iter().map(|w| i18n::msg(w)).collect::<Vec<_>>().join(" · "));
         }
         #[cfg(not(target_arch = "wasm32"))]
         let folder = self.project_path.as_ref().and_then(|p| self.jobs.job_for(p)).map(|j| j.join("gcode")).or_else(|| crate::store::load(EXPORT_FOLDER_KEY).map(PathBuf::from).filter(|p| p.is_dir()));
-        self.export = Some(ExportDlg {
+        let mut d = ExportDlg {
             air: air_cut,
+            pick: pipeline::Pick { keep, each: crate::store::load("export-each").as_deref() == Some("1") },
+            group,
             raise: units::text(&self.canvas.doc, raise),
-            names: r.files.iter().map(|f| f.filename.clone()).collect(),
-            plan: r.plan,
-            issues: r.safety,
+            names: Vec::new(),
+            plan: Vec::new(),
+            issues: Vec::new(),
             // the boxes keep their last setting (ticket #269); Tile changes the cuts, so it starts off each time
             sheet: crate::store::load("export-sheet").as_deref() != Some("0"),
             zip: crate::store::load("export-zip").as_deref() != Some("0"),
@@ -3060,11 +3116,26 @@ impl App {
             post: self.canvas.doc.material.post.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             folder,
-        });
+        };
+        self.export_replan(&mut d);
+        self.export = Some(d);
+    }
+
+    /// File names, plan and safety list for the export window as it is set now
+    fn export_replan(&self, d: &mut ExportDlg) {
+        if let Some(r) = self.export_dlg_files(d, false) {
+            d.names = r.files.iter().map(|f| f.filename.clone()).collect(); // Qt refreshPlan: names follow the new plan
+            d.plan = r.plan;
+            d.issues = r.safety;
+        }
     }
 
     fn export_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.export.take() else { return };
+        if d.pick.keep.len() != self.canvas.doc.ops.len() {
+            // the list changed under the window (an assistant): the ticks belong to other toolpaths now
+            return self.start_export(d.air, pipeline::Pick::shown(&self.canvas.doc).keep, None);
+        }
         let (mut ok, mut cancel, mut replan, mut choose_post) = (false, false, false, false);
         #[cfg(not(target_arch = "wasm32"))]
         let mut pick = false;
@@ -3075,7 +3146,7 @@ impl App {
         let post_name = self.posts.all().into_iter().find(|(p, _)| p.id == d.post).map_or_else(|| i18n::tf("“{name}” is not on this computer", &[("name", &d.post)]), |(p, _)| p.name);
         let title = if d.air { i18n::t("Export Air-Cut Test") } else { i18n::t("Export G-code") };
         let mut open = true;
-        crate::widgets::Dialog::new(title).id("export").open(&mut open).width(580.0).show(ctx, |ui| {
+        crate::widgets::Dialog::new(title).id("export").steady_top().open(&mut open).width(580.0).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             let dim = |t: String| RichText::new(t).size(11.0).color(theme::text_dim());
             if d.air {
@@ -3091,10 +3162,16 @@ impl App {
                 let who = if !same { format!("{}: ", shell::sheet_name(&self.canvas.doc, j)) } else { String::new() };
                 ui.add(egui::Label::new(RichText::new(who + &shell::table_zero(&self.canvas.doc, at)).color(theme::text_strong())).wrap());
             }
-            let head = if d.names.len() == 1 { i18n::t("File").to_string() } else { i18n::tf("{n} files, in cutting order (change the names if you like)", &[("n", &d.names.len())]) };
+            if self.canvas.doc.ops.len() > 1 {
+                replan |= export_ticks(ui, &self.canvas.doc, &mut d.pick);
+            }
+            let head = if d.names.is_empty() { i18n::t("No file: tick a toolpath").to_string() } else if d.names.len() == 1 { i18n::t("File").to_string() } else { i18n::tf("{n} files, in cutting order (change the names if you like)", &[("n", &d.names.len())]) };
             ui.label(RichText::new(head).size(11.0).font(crate::widgets::bold(11.0)).color(theme::text_dim()));
             // many files (several bits × sheets × tiles): the list scrolls, the buttons stay in view
-            egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+            // (as tall as it can get from the start: with every tick that added a file the window grew and moved)
+            let several = self.canvas.doc.ops.len() > 1;
+            let tall = if several { (52.0 * (self.canvas.doc.ops.len() * self.canvas.doc.sheets.len().max(1)) as f32).min((ctx.content_rect().height() - 790.0).clamp(110.0, 250.0)) } else { 250.0 };
+            egui::ScrollArea::vertical().id_salt("export-files").max_height(tall).auto_shrink([true, !several]).show(ui, |ui| {
                 for (i, n) in d.names.iter_mut().enumerate() {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(crate::widgets::field(n).id(egui::Id::new(("export-name", i))).desired_width(560.0));
@@ -3143,7 +3220,7 @@ impl App {
                     replan |= crate::widgets::combo_box("tile-axis").selected_text(if d.tile_y { i18n::t("along Y") } else { i18n::t("along X") }).width(84.0).show_ui(ui, |ui| ui.selectable_value(&mut d.tile_y, false, i18n::t("along X")).changed() | ui.selectable_value(&mut d.tile_y, true, i18n::t("along Y")).changed()).inner.unwrap_or(false);
                 }
             });
-            if crate::widgets::checkbox(ui, &mut d.sheet, i18n::t("Setup sheet for the operator")).tip(i18n::tf("{name}_setup.html: a printable page per sheet with the bits, depths and zero", &[("name", &self.name)])).changed() {
+            if crate::widgets::checkbox(ui, &mut d.sheet, i18n::t("Setup sheet for the operator")).tip(i18n::tf("{name}_setup.html: a printable page per sheet with the bits, depths and zero", &[("name", &self.export_name(&d))])).changed() {
                 crate::store::save("export-sheet", if d.sheet { "1" } else { "0" });
             }
             if !d.air && crate::widgets::checkbox(ui, &mut d.ghost, i18n::t("Ghost run of each file too")).tip(i18n::tf("A _GHOST copy of each file: spindle off, bit {material} above the board, to watch the moves first", &[("material", &(units::text(&self.canvas.doc, pipeline::air_cut_raise(&self.canvas.doc))))])).changed() {
@@ -3161,14 +3238,15 @@ impl App {
             }
             let go = if !d.issues.is_empty() { i18n::t("Export anyway") } else if cfg!(target_arch = "wasm32") { i18n::t("Download") } else { i18n::t("Export") };
             #[cfg(not(target_arch = "wasm32"))]
-            let can = d.folder.is_some();
+            let can = d.folder.is_some() && !d.names.is_empty();
             #[cfg(target_arch = "wasm32")]
-            let can = true;
+            let can = !d.names.is_empty();
             ui.spacing_mut().item_spacing.y = 6.0;
             // (the shared row: it sticks to the bottom of a small window, where these two were below the edge)
             match crate::widgets::buttons(ui, &[(i18n::t("Cancel"), false), (go, d.issues.is_empty() && can)]) {
                 Some(0) => cancel = true,
                 Some(_) if can => ok = true,
+                Some(_) if d.names.is_empty() => {}
                 #[cfg(not(target_arch = "wasm32"))]
                 Some(_) => pick = true, // no folder yet: ask for it
                 _ => {}
@@ -3194,14 +3272,10 @@ impl App {
             }
         }
         if replan {
-            if let Some(r) = self.export_files(self.export_raise(&d), self.export_tiling(&d)) {
-                d.names = r.files.iter().map(|f| f.filename.clone()).collect(); // Qt refreshPlan: names follow the new plan
-                d.plan = r.plan;
-                d.issues = r.safety;
-            }
+            self.export_replan(&mut d);
         }
         if ok {
-            if let Some(r) = self.export_files(self.export_raise(&d), self.export_tiling(&d)) {
+            if let Some(r) = self.export_dlg_files(&d, false) {
                 if !self.shell.tour.exported {
                     self.shell.tour.exported = true;
                     self.shell.tour.save();
@@ -3212,16 +3286,17 @@ impl App {
                 let mut files: Vec<(String, Vec<u8>)> = r.files.into_iter().enumerate().map(|(i, f)| (pipeline::clean_file_name(d.names.get(i).map(String::as_str).unwrap_or(""), &f.filename), f.text.into_bytes())).collect();
                 if d.ghost && !d.air {
                     // the ghost twins, named after the real files: "<name>_GHOST.<ext>"
-                    if let Some(g) = self.export_files_with(0.0, self.export_tiling(&d), true) {
+                    if let Some(g) = self.export_dlg_files(&d, true) {
                         let twin = |real: &str| real.rsplit_once('.').map_or(format!("{real}_GHOST"), |(stem, ext)| format!("{stem}_GHOST.{ext}"));
                         let named: Vec<(String, Vec<u8>)> = g.files.into_iter().enumerate().map(|(i, f)| (files.get(i).map_or(f.filename.clone(), |(n, _)| twin(n)), f.text.into_bytes())).collect();
                         files.extend(named);
                     }
                 }
                 if d.sheet {
-                    // the sheet describes the whole job (its own file names when the export is tiled)
-                    if let Some(html) = self.setup_sheet(self.export_raise(&d), if d.tile { &[] } else { &d.names }) {
-                        files.push((pipeline::clean_file_name(&format!("{}_setup.html", self.name), ""), html.into_bytes()));
+                    // the sheet describes the toolpaths in these files (its own file names when the export is tiled)
+                    let name = self.export_name(&d);
+                    if let Some(html) = self.setup_sheet(self.export_raise(&d), if d.tile { &[] } else { &d.names }, &d.pick, &name) {
+                        files.push((pipeline::clean_file_name(&format!("{name}_setup.html"), ""), html.into_bytes()));
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]

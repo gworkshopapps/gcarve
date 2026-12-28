@@ -3266,6 +3266,12 @@ pub fn origin_shift(m: &Material) -> (f64, f64, f64) {
 
 /// One Job per tool (single-tool post: one file per tool), in order of first use. Names: "01_<tool>".
 pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &Material, timestamp: &str) -> Vec<Job> {
+    build_jobs_with(ops, tools, generated, m, timestamp, false)
+}
+
+/// `build_jobs`; `each` = no two toolpaths share a file (it wins over "Merge toolpaths that share a bit"), and the files
+/// are named "01_<toolpath>_<bit>".
+pub fn build_jobs_with(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &Material, timestamp: &str, each: bool) -> Vec<Job> {
     let mut jobs: Vec<Job> = Vec::new();
     let mut job_tool: Vec<i32> = Vec::new();
     let mut job_last_op: Vec<Option<usize>> = Vec::new();
@@ -3285,20 +3291,27 @@ pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &M
             // file, or inside one toolpath (a V-carve and its clearing bit alternate shape by shape). With
             // "Merge toolpaths that share a bit" there is one file per bit, as before.
             // An inlay's plug never joins a file of anything else, merged or not: it is cut from a second board.
-            let open = (0..jobs.len()).rev().find(|&j| job_tool[j] == tool_idx && job_plug[j] == tp.plug).filter(|&j| m.merge || j + 1 == jobs.len() || job_last_op[j] == Some(i));
+            let open = (0..jobs.len()).rev().find(|&j| job_tool[j] == tool_idx && job_plug[j] == tp.plug).filter(|&j| job_last_op[j] == Some(i) || !each && (m.merge || j + 1 == jobs.len()));
             let ji = match open {
                 Some(ji) => ji,
                 None => {
                     let t = &tools[tool_idx as usize];
-                    let mut safe = String::new();
-                    for ch in t.name.chars() {
-                        let c = if ch.is_ascii_alphanumeric() { ch } else { '_' };
-                        if c != '_' || (!safe.is_empty() && !safe.ends_with('_')) {
-                            safe.push(c);
+                    let word = |name: &str, fits: fn(char) -> bool| {
+                        let mut safe = String::new();
+                        for ch in name.chars() {
+                            let c = if fits(ch) { ch } else { '_' };
+                            if c != '_' || (!safe.is_empty() && !safe.ends_with('_')) {
+                                safe.push(c);
+                            }
                         }
-                    }
-                    while safe.ends_with('_') {
-                        safe.pop();
+                        while safe.ends_with('_') {
+                            safe.pop();
+                        }
+                        safe
+                    };
+                    let mut safe = word(&t.name, |c| c.is_ascii_alphanumeric());
+                    if each {
+                        safe = format!("{}_{safe}", word(&op.name, char::is_alphanumeric)); // any alphabet: "02_Ecke_…"
                     }
                     jobs.push(Job {
                         filename: format!("{:02}_{}{}", jobs.len() + 1, safe, if tp.plug { "_PLUG" } else { "" }),
@@ -3310,7 +3323,7 @@ pub fn build_jobs(ops: &[Op], tools: &[Tool], generated: &[Vec<Toolpath>], m: &M
                         slot: t.slot,
                         plasma: (t.kind == ToolType::Plasma).then_some([t.pierce_height, t.pierce_delay, t.cut_height]),
                         kerf: t.diameter,
-                        board_id: [0, 0, i32::from(tp.plug)],
+                        board_id: [0, 0, i32::from(tp.plug), if each { i as i32 + 1 } else { 0 }],
                         ..Default::default()
                     });
                     job_tool.push(tool_idx);

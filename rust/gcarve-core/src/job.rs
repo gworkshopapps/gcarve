@@ -84,8 +84,9 @@ pub struct Job {
     pub kerf: f64,
     /// plasma air-cut / ghost run: the file traces the cuts with the torch never switched on
     pub torch_off: bool,
-    /// the board on the machine: sheet, tile, an inlay's plug (1). A tool-change file holds one board's jobs only
-    pub board_id: [i32; 3],
+    /// the board on the machine: sheet, tile, an inlay's plug (1). A tool-change file holds one board's jobs only; the
+    /// last number is the toolpath with "one file per toolpath" (0 = off), which starts a new file the same way
+    pub board_id: [i32; 4],
     /// work offset 54..=59 (Material::fixture), 0 = as the post writes it
     pub fixture: u8,
     /// where the board lies on the table (Material::table_shift): added to the moves once, by `cam::lay_on_table`
@@ -114,7 +115,7 @@ impl Default for Job {
             torch_off: false,
             fixture: 0,
             table_at: None,
-            board_id: [0; 3],
+            board_id: [0; 4],
         }
     }
 }

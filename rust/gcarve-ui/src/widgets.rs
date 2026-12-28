@@ -35,12 +35,13 @@ pub struct Dialog<'o> {
     close: bool,
     flush: bool,
     dock: Option<Rect>,
+    steady: bool,
 }
 
 impl<'o> Dialog<'o> {
     pub fn new(title: impl Into<String>) -> Self {
         let title = title.into();
-        Dialog { id: egui::Id::new(("dialog", title.clone())), title, open: None, modeless: None, width: None, close: false, flush: false, dock: None }
+        Dialog { id: egui::Id::new(("dialog", title.clone())), title, open: None, modeless: None, width: None, close: false, flush: false, dock: None, steady: false }
     }
     /// stable id when the title changes (e.g. "New …" / "Edit …")
     pub fn id(mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Self {
@@ -75,6 +76,12 @@ impl<'o> Dialog<'o> {
         self.flush = true;
         self
     }
+    /// A window whose height follows what is ticked in it: once it is up its top stays where it is. Centred again at every
+    /// change, the rows moved away under the mouse and the next click hit another one.
+    pub fn steady_top(mut self) -> Self {
+        self.steady = true;
+        self
+    }
     /// content width (without the 20 px sides)
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
@@ -82,7 +89,7 @@ impl<'o> Dialog<'o> {
     }
 
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let Dialog { title, id, open, modeless, width, close, flush, dock } = self;
+        let Dialog { title, id, open, modeless, width, close, flush, dock, steady } = self;
         let closed = std::cell::Cell::new(false);
         // a dialog that can be closed always shows a × in its title bar (a modeless one has no Esc and maybe no footer)
         let closable = open.is_some();
@@ -171,7 +178,18 @@ impl<'o> Dialog<'o> {
         };
         match modeless {
             None => {
-                let r = egui::Modal::new(id).backdrop_color(Color32::from_black_alpha(0x66)).frame(egui::Frame::NONE).show(ctx, body);
+                let mut m = egui::Modal::new(id).backdrop_color(Color32::from_black_alpha(0x66)).frame(egui::Frame::NONE);
+                if let Some(h) = ctx.memory(|m| m.area_rect(id)).map(|r| r.height()).filter(|_| steady) {
+                    // (last frame shown, frames up, top): the first few frames find the height, then the top only goes up, when
+                    // the window would run out at the bottom
+                    let (key, frame, room) = (id.with("steady-top"), ctx.cumulative_frame_nr(), ctx.content_rect().height());
+                    let (last, up, top) = ctx.data(|d| d.get_temp::<(u64, u32, f32)>(key)).unwrap_or_default();
+                    let up = if last + 1 < frame { 0 } else { up + u32::from(last != frame) };
+                    let top = if up < 4 { (room - h) / 2.0 } else { top.min(room - h - 8.0) }.max(8.0);
+                    ctx.data_mut(|d| d.insert_temp(key, (frame, up, top)));
+                    m = m.area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top)));
+                }
+                let r = m.show(ctx, body);
                 if let Some(o) = open {
                     if closed.get() || (r.is_top_modal && !r.any_popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
                         *o = false;
@@ -826,7 +844,13 @@ pub fn name_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Nam
     name_field_in(ui, text, hint, width, true)
 }
 
-/// `name_field` inside a menu: a click on another row of the menu is not "done" (that row's click must count)
+/// A right-click menu that holds a text box. egui's own `context_menu` shuts on ANY click, also one into the box
+/// (ticket #415: nobody could type a folder's name). This one shuts on a click outside; every row calls `ui.close()`.
+pub fn context_menu_with_box(r: &Response, rows: impl FnOnce(&mut Ui)) {
+    egui::Popup::context_menu(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(rows);
+}
+
+/// `name_field` inside a menu (`context_menu_with_box`): a click on another row of the menu is not "done" (that row's click must count)
 pub fn name_field_in_menu(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> NameEdit {
     ui.horizontal(|ui| name_field_in(ui, text, hint, width, false)).inner
 }
@@ -838,8 +862,11 @@ fn name_field_in(ui: &mut Ui, text: &mut String, hint: &str, width: f32, click_a
     // shown for the first time (not drawn last frame): the keyboard comes here, the old name selected
     let seen = r.id.with("name-field-seen");
     let frame = ui.ctx().cumulative_frame_nr();
-    let first = ui.data(|d| d.get_temp::<u64>(seen)).is_none_or(|f| f + 1 < frame);
-    ui.data_mut(|d| d.insert_temp(seen, frame));
+    // (a menu's first frame only measures it, and the click that opens it takes the keyboard away again)
+    let first = !ui.is_sizing_pass() && ui.data(|d| d.get_temp::<u64>(seen)).is_none_or(|f| f + 1 < frame);
+    if !ui.is_sizing_pass() {
+        ui.data_mut(|d| d.insert_temp(seen, frame));
+    }
     if first {
         r.request_focus();
         let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();

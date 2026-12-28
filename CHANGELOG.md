@@ -2,6 +2,20 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.91 (2026-12-28)
+
+**Toolpaths you turned off were still written to the G-code file. Please export such files again.**
+
+- **Safety: a toolpath switched off in the list no longer gets into the G-code.** Up to 0.1.90 the eye beside a toolpath only hid it on the screen and in the simulation. The exported files still contained it, so the machine could cut something you had switched off. Now it stays out of every file: export, air cut and ghost run, Send to GCarve Control, Jobs, the setup sheet, the command line and AI assistants. What is left out is named.
+- **Please check files you exported before.** If toolpaths were switched off when you exported, those files contain them. Export them again with this version.
+- **The export window shows your toolpaths with tick boxes.** Only the ticked ones go into the files. Switched-off ones start unticked; you can still tick them.
+- **Export just one toolpath:** right-click it in the list › Export Only This Toolpath….
+- **One file per toolpath:** a new box in the export window, also where two toolpaths in a row use the same bit.
+- Exporting a part of the job puts the toolpath's or folder's name into the file name, so the next part does not replace it.
+- The setup sheet of a folder export describes that folder only. It listed the whole job.
+- In the right-click menus of toolpaths and folders you can type a name again (New folder…, Rename folder). A click into the box closed the menu.
+- Switching a toolpath on or off counts as a change to the project, so GCarve asks to save it.
+
 ## 0.1.90 (2026-12-28)
 
 - **3D carving: a limit for the finishing bit.** A small ball nose used to finish the whole depth of a carving in one go, also where the roughing bit could not reach. The new field Finishing depth per pass in the 3D toolpath sets the most wood it may take at once: where more is left, it first goes down in steps. 0 = as before.

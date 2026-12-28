@@ -164,6 +164,9 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             let r = pipeline::export(doc, &gen, &project, "", 0.0, &post);
             let max = a["max_chars"].as_u64().unwrap_or(20_000) as usize;
             let mut out = format!("post: {}\nsafety: {}\n", post.name, if r.safety.is_empty() { "nothing found".into() } else { r.safety.join(" | ") });
+            if !r.left_out.is_empty() {
+                out += &format!("switched off in the toolpath list, NOT in the files: {}\n", r.left_out.join(", "));
+            }
             for file in &r.files {
                 let cut: String = file.text.chars().take(max).collect();
                 out += &format!("\n--- {} ({} lines){}\n{cut}", file.filename, file.text.lines().count(), if cut.len() < file.text.len() { ", shortened" } else { "" });

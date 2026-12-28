@@ -55,10 +55,10 @@ fn png(rgba: &[u8], nx: u32, ny: u32) -> Option<Vec<u8>> {
 }
 
 /// The sheet for an export with these settings (`names` = the export dialog's file names, empty = the post's).
-pub fn html(doc: &Document, gen: &Generated, project: &str, air_cut_raise: f64, post: &PostDef, names: &[String]) -> String {
+pub fn html(doc: &Document, gen: &Generated, project: &str, air_cut_raise: f64, post: &PostDef, names: &[String], pick: &pipeline::Pick) -> String {
     let date = chrono::Local::now().format("%-d %B %Y, %I:%M %p").to_string();
     let shop = crate::store::load(SHOP_KEY).unwrap_or_default();
-    branded(&pipeline::setup_sheet(doc, gen, project, &date, air_cut_raise, post, names, &mut picture), shop.trim(), &crate::store::load(LOGO_KEY).unwrap_or_default())
+    branded(&pipeline::setup_sheet_picked(doc, gen, project, &date, air_cut_raise, post, names, pick, &mut picture), shop.trim(), &crate::store::load(LOGO_KEY).unwrap_or_default())
 }
 
 /// Preferences › Setup sheet (VCarve's Job Setup Sheet Editor): the shop's name and logo, kept on this device

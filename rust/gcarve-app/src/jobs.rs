@@ -277,7 +277,7 @@ pub fn export_to_dir(doc: &gcarve_core::document::Document, stem: &str, dir: &Pa
     let post = pipeline::active_post(doc, &|id| user_posts.find(id));
     let r = pipeline::export(doc, &gen, stem, &ts, 0.0, &post);
     if r.files.is_empty() {
-        return Err(i18n::t("nothing to export").into());
+        return Err(if r.left_out.is_empty() { i18n::t("nothing to export") } else { i18n::t("Every toolpath is switched off in the list: click its eye to switch one on.") }.into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut names = Vec::new();
@@ -288,6 +288,9 @@ pub fn export_to_dir(doc: &gcarve_core::document::Document, stem: &str, dir: &Pa
         names.push(format!("{} (r{rev})", f.filename));
     }
     let mut msg = crate::i18n::tf("Exported {names}", &[("names", &names.join(", "))]);
+    if !r.left_out.is_empty() {
+        msg += &format!(". {}", i18n::tf("Not in the files ({n}): {names}", &[("n", &r.left_out.len()), ("names", &r.left_out.join(", "))]));
+    }
     if !r.safety.is_empty() {
         msg += &format!(" ⚠ {}", r.safety.iter().map(|w| i18n::msg(w)).collect::<Vec<_>>().join("; "));
     }
