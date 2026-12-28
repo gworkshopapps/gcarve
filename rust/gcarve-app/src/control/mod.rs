@@ -195,7 +195,7 @@ pub fn run_native() -> eframe::Result {
     }
     let file = std::env::args().skip(1).find(|a| !a.starts_with("--"));
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_title(i18n::t("GCarve Control")).with_inner_size([1280.0, 820.0]).with_min_inner_size([1000.0, 640.0]),
+        viewport: eframe::egui::ViewportBuilder::default().with_title(i18n::t("GCarve Control")).with_inner_size([1280.0, 820.0]).with_min_inner_size([1000.0, 640.0]).with_icon(crate::window_icon()), // (without one: the toolkit's hexagon)
         // macOS 26: tearing the window down and carrying on (eframe's run_and_return) trips AppKit's Touch Bar
         // bookkeeping ("Cannot remove an observer … nextResponder": GCarve quit unexpectedly on the close button,
         // egui#2768); ending the process with the window avoids it

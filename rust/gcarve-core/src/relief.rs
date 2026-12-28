@@ -403,6 +403,14 @@ pub(crate) fn add_simplified(out: &mut Vec<Move>, pts: &[[f64; 3]], tol: f64) {
 /// `rest`: rest machining of one patch, the rows kept to its box (min x, min y, max x, max y)
 /// `span`: the area the rows cover (kept on the board)
 fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dyn Fn(f64, f64) -> bool, t: &Tool, step_frac: f64, tp: &mut Toolpath, allowance: f64, floor_z: f64, roughing: bool, rest: Option<Rect>, span: Rect) {
+    raster_from(r, m, along_x, sample, inside_clip, t, step_frac, tp, allowance, floor_z, roughing, rest, span, 2, None)
+}
+
+/// `raster` that also cuts a stretch of `least` points; 1 = places the bit only fits in at one point.
+/// `stock`: what stands (as last looked at from this floor) and the most of it to take at once: the bit stays higher where
+/// there is more, and a way that can't stay down goes just over it, not up to the travel height
+#[allow(clippy::too_many_arguments)]
+fn raster_from(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dyn Fn(f64, f64) -> bool, t: &Tool, step_frac: f64, tp: &mut Toolpath, allowance: f64, floor_z: f64, roughing: bool, rest: Option<Rect>, span: Rect, least: usize, stock: Option<Guard>) {
     let step = 0.002_f64.max(clampf(step_frac, 0.02, 1.0) * t.cut_diameter());
     let mut u0 = if along_x { span.x0 } else { span.y0 };
     let mut u1 = if along_x { span.x1 } else { span.y1 };
@@ -426,7 +434,7 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
     let mut first = true;
     let mut cur = Pt::default();
     let mut flush = |row: i32, pts: &mut Vec<[f64; 3]>, tp: &mut Toolpath| {
-        if pts.len() < if rest { 4 } else { 2 } {
+        if pts.len() < if rest { 4 } else { least } {
             pts.clear();
             return;
         }
@@ -481,7 +489,7 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
                     flush(row, &mut pts, tp); // nothing to remove at this layer here
                     continue;
                 }
-                z = floor_z;
+                z = stock.map_or(floor_z, |g| g.z(x, y).max(floor_z));
             }
             pts.push([x, y, z]);
             looked += 1;
@@ -496,7 +504,7 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
     }
     // On to the nearest stretch of the rows beside this one, staying down; when none can be reached that way, a lift
     // and the nearest stretch left (inbox #471: every row used to end with a lift)
-    let way = Way { r, t, inside_clip, sample, allowance, floor: if roughing { floor_z } else { f64::MIN }, reach: step * 1.5 + 2.0 * t.cut_diameter(), rise: if roughing { ROUGH_RISE } else { t.cut_diameter() } };
+    let way = Way { r, t, inside_clip, sample, allowance, floor: if roughing { floor_z } else { f64::MIN }, reach: step * 1.5 + 2.0 * t.cut_diameter(), rise: if roughing { ROUGH_RISE } else { t.cut_diameter() }, stock };
     let mut cur: Option<(usize, [f64; 3])> = None;
     loop {
         let ends = |row: usize, from: [f64; 3]| {
@@ -522,7 +530,8 @@ fn raster(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip: &dy
         if back {
             pts.reverse();
         }
-        go(tp, m, cur.map(|c| c.1), link, &pts);
+        let over = stock.filter(|_| link.is_none()).zip(cur).and_then(|(g, (_, c))| g.0.over(r, t, c, pts[0]));
+        go(tp, m, cur.map(|c| c.1), link, over, &pts);
         if crate::cam::too_many(tp.moves.len()) {
             return;
         }
@@ -551,11 +560,24 @@ struct Way<'a> {
     reach: f64,
     /// highest climb on the way without a lift (in); roughing: small, the wood on a rise stands several layers high
     rise: f64,
+    stock: Option<Guard<'a>>,
+}
+
+/// What stands, and the most of it the bit may take at once (in)
+type Guard<'a> = (&'a Stock, f64);
+trait Lowest {
+    /// how low the bit may come here
+    fn z(&self, x: f64, y: f64) -> f64;
+}
+impl Lowest for Guard<'_> {
+    fn z(&self, x: f64, y: f64) -> f64 {
+        self.0.near(x, y) - self.1
+    }
 }
 
 impl Way<'_> {
     fn z(&self, x: f64, y: f64) -> f64 {
-        tip_height(self.r, self.t, x, y, self.allowance).max(self.floor)
+        tip_height(self.r, self.t, x, y, self.allowance).max(self.floor).max(self.stock.map_or(f64::MIN, |g| g.z(x, y)))
     }
     /// The points from `a` to `b`; None = lift instead (too far, outside the area to machine, or over too much of a rise).
     /// Each is as high as the model needs half a sample either side of it, so the straight moves between them clear it.
@@ -577,9 +599,16 @@ impl Way<'_> {
     }
 }
 
-/// Cut `pts`, reached from `cur` along `link`, or (None) over a lift to the retract height and a plunge.
-fn go(tp: &mut Toolpath, m: &Material, cur: Option<[f64; 3]>, link: Option<Vec<[f64; 3]>>, pts: &[[f64; 3]]) {
+/// Cut `pts`, reached from `cur` along `link`, or (None) just over the wood at the height `over`, or (None) over a lift to
+/// the retract height and a plunge.
+fn go(tp: &mut Toolpath, m: &Material, cur: Option<[f64; 3]>, link: Option<Vec<[f64; 3]>>, over: Option<f64>, pts: &[[f64; 3]]) {
     match (cur, link) {
+        (Some(c), None) if over.is_some_and(|h| h < m.retract_z) => {
+            let st = pt(pts[0][0], pts[0][1]);
+            cut_to(tp, pt(c[0], c[1]), over);
+            cut_to(tp, st, over);
+            cut_to(tp, st, Some(pts[0][2]));
+        }
         (Some(c), Some(link)) => {
             let mut way = vec![c];
             way.extend(link);
@@ -618,7 +647,9 @@ fn cut_laps(way: &Way, m: &Material, laps: impl Iterator<Item = Vec<Pt>>, tp: &m
             pts.extend((0..n).map(|j| crate::geom::lerp(w[0], w[1], j as f64 / n as f64)).map(|q| [q.x, q.y, way.z(q.x, q.y)]));
         }
         pts.push(pts[0]);
-        go(tp, m, cur, cur.and_then(|c| way.down(c, pts[0])), &pts);
+        let link = cur.and_then(|c| way.down(c, pts[0]));
+        let over = way.stock.filter(|_| link.is_none()).zip(cur).and_then(|(g, c)| g.0.over(way.r, way.t, c, pts[0]));
+        go(tp, m, cur, link, over, &pts);
         if crate::cam::too_many(tp.moves.len()) {
             return;
         }
@@ -658,14 +689,23 @@ impl Tips {
         }).collect();
         Some(Tips { x0: x0 - gx, y0: y0 - gy, gx, gy, nx, ny, tip })
     }
-    /// The laps that clear the layer down to `floor`, `step` apart.
-    fn laps(&self, floor: f64, step: f64, climb: bool) -> Vec<Vec<Pt>> {
-        let outlines: Vec<Vec<Pt>> = crate::waterline::contours(&self.tip, self.nx, self.ny, floor - 1e-6)
+    /// The laps that clear the layer down to `floor`, `step` apart; the outermost `off` cells inside the outline, which the
+    /// grid only places to within a cell.
+    /// `need`: only where this layer still finds wood (None = everywhere).
+    fn laps(&self, floor: f64, step: f64, climb: bool, off: f64, need: Option<&dyn Fn(f64, f64) -> bool>) -> Vec<Vec<Pt>> {
+        let some;
+        let tip = match need {
+            None => &self.tip,
+            Some(need) => {
+                some = (0..self.tip.len()).map(|k| if self.tip[k] < floor && !need(self.x0 + (k % self.nx) as f64 * self.gx, self.y0 + (k / self.nx) as f64 * self.gy) { 1e9 } else { self.tip[k] }).collect();
+                &some
+            }
+        };
+        let outlines: Vec<Vec<Pt>> = crate::waterline::contours(tip, self.nx, self.ny, floor - 1e-6)
             .into_iter()
             .map(|(p, _)| p.into_iter().map(|q| pt(self.x0 + q.x * self.gx, self.y0 + q.y * self.gy)).collect())
             .collect();
-        // a cell off the outline, which the grid only places to within a cell
-        crate::cam::clearing_rings(&outlines, self.gx.max(self.gy), step, climb)
+        crate::cam::clearing_rings(&outlines, off * self.gx.max(self.gy), step, climb)
     }
 }
 
@@ -731,6 +771,130 @@ pub struct Earlier {
     pub boundary: Vec<Contour>,
 }
 
+/// How far the cutter is above its tip, `d` off its axis
+fn rise(t: &Tool, d: f64) -> f64 {
+    match t.kind {
+        ToolType::BallNose | ToolType::TaperedBall => t.ball_rise(d),
+        ToolType::VBit => d / (t.angle / 2.0 * PI / 180.0).tan(),
+        _ => 0.0,
+    }
+}
+
+/// The wood that still has to go, as one bit meets it: how low its tip can come at each point before it touches any.
+/// The wood is what the cuts so far leave in the simulator (`cut` adds more), so uneven pass depths, allowances and narrow
+/// places need no rules of their own.
+struct Stock {
+    x0: f64,
+    y0: f64,
+    s: f64,
+    nx: usize,
+    ny: usize,
+    hf: crate::sim::HeightField,
+    /// the model's surface, the highest in each cell; and what the 3D toolpaths above this one leave at most (0 = the board)
+    model: Vec<f32>,
+    left: Vec<f32>,
+    /// round the axis: cells away and how far the cutter is above its tip there. A cell less than the bit's radius: seen from
+    /// the grid point next to a cut, a rim that the cut could not reach would stand for ever, and the bit would never be
+    /// let down there (a slanted slot it only just fits in was then cut in one go, 5 mm at once)
+    ring: Vec<(i64, i64, f32)>,
+    /// NEVER = no wood in reach
+    top: Vec<f32>,
+}
+const NEVER: f32 = -1e9;
+/// wood thinner than this over the model is no reason for a pass (in)
+const STOCK_TOL: f64 = 0.003;
+
+impl Stock {
+    fn new(r: &Relief, m: &Material, t: &Tool, done: &[(&Toolpath, &Tool)], rest: Option<&RestMask>, sample: f64, span: Rect) -> Stock {
+        let rad = t.reach(r.depth + 0.01);
+        // the wood beside the area counts as well: a bit's radius more all round
+        let (x0, y0, x1, y1) = ((span.x0 - rad).max(0.0), (span.y0 - rad).max(0.0), (span.x1 + rad).min(m.w), (span.y1 + rad).min(m.h));
+        let area = ((x1 - x0) * (y1 - y0)).max(1e-6);
+        let s = sample.max((area / 1.2e6).sqrt()).max(rad / 12.0);
+        let (nx, ny) = (((x1 - x0) / s).ceil().max(1.0) as usize + 1, ((y1 - y0) / s).ceil().max(1.0) as usize + 1);
+        let res = (s / 2.0).max((area / 1.5e6).sqrt());
+        let (hx, hy) = (((x1 - x0) / res).ceil().max(1.0) as i32, ((y1 - y0) / res).ceil().max(1.0) as i32);
+        let at = |k: usize| (x0 + (k % nx) as f64 * s, y0 + (k / nx) as f64 * s);
+        let k = (rad / s).ceil() as i64;
+        let mut st = Stock {
+            x0,
+            y0,
+            s,
+            nx,
+            ny,
+            hf: crate::sim::HeightField { nx: hx, ny: hy, res, x0, y0, depth: vec![0.0; hx as usize * hy as usize] },
+            model: (0..nx * ny).map(|k| AROUND.iter().map(|d| r.surface_at(at(k).0 + d.0 * s, at(k).1 + d.1 * s)).fold(f64::MIN, f64::max) as f32).collect(),
+            left: (0..nx * ny).map(|k| rest.map_or(0.0, |q| q.left_at(at(k).0, at(k).1)) as f32).collect(),
+            ring: (-k..=k)
+                .flat_map(|dj| (-k..=k).map(move |di| (di, dj)))
+                .filter_map(|(di, dj)| {
+                    let d = (di as f64).hypot(dj as f64) * s;
+                    (d <= (rad - s).max(0.6 * rad)).then(|| (di, dj, rise(t, d) as f32))
+                })
+                .collect(),
+            top: Vec::new(),
+        };
+        for (tp, t) in done {
+            st.cut(&tp.moves, t);
+        }
+        st
+    }
+    /// These moves (from the travel height on) take their wood away.
+    fn cut(&mut self, moves: &[Move], t: &Tool) {
+        let (mut p, mut have) = ([0.0; 3], false);
+        for mv in moves {
+            let q = [mv.x.unwrap_or(p[0]), mv.y.unwrap_or(p[1]), mv.z.unwrap_or(p[2])];
+            if have && mv.kind != crate::job::MoveType::Rapid {
+                crate::sim::sim_stamp(&mut self.hf, t, p[0], p[1], p[2], q[0], q[1], q[2]);
+            }
+            (p, have) = (q, true);
+        }
+    }
+    /// Looks at the wood above `z`; `at` answers from it until the next look.
+    fn look(&mut self, z: f64) {
+        self.top.clear();
+        self.top.resize(self.nx * self.ny, NEVER);
+        for n in 0..self.nx * self.ny {
+            let (i, j) = ((n % self.nx) as i64, (n / self.nx) as i64);
+            let wood = (-self.hf.sample(self.x0 + i as f64 * self.s, self.y0 + j as f64 * self.s)).min(self.left[n]);
+            if wood as f64 <= z || wood <= self.model[n] + STOCK_TOL as f32 {
+                continue;
+            }
+            for &(di, dj, up) in &self.ring {
+                let (qi, qj) = (i + di, j + dj);
+                if qi >= 0 && qj >= 0 && (qi as usize) < self.nx && (qj as usize) < self.ny {
+                    let c = &mut self.top[qj as usize * self.nx + qi as usize];
+                    *c = c.max(wood - up);
+                }
+            }
+        }
+    }
+    /// The height at which `t` gets from `a` to `b` over the wood and the model, None = too far for the feed rate. After
+    /// `look` at the layer both are on: what is lower than that is not in the way.
+    fn over(&self, r: &Relief, t: &Tool, a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+        let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+        (d <= HOP).then(|| {
+            let n = (2.0 * d / self.s).ceil().max(1.0) as usize;
+            (0..=n).map(|k| k as f64 / n as f64).map(|f| (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)).map(|(x, y)| self.at(x, y).max(tip_height(r, t, x, y, 0.0))).fold(a[2].max(b[2]), f64::max) + 0.02
+        })
+    }
+    /// at the point nearest (x, y)
+    fn near(&self, x: f64, y: f64) -> f64 {
+        let (i, j) = (((x - self.x0) / self.s).round(), ((y - self.y0) / self.s).round());
+        if i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny { self.top[j as usize * self.nx + i as usize] as f64 } else { NEVER as f64 }
+    }
+    /// the highest of the points round (x, y): rather a pass too many than one too deep
+    fn at(&self, x: f64, y: f64) -> f64 {
+        let (i, j) = (((x - self.x0) / self.s).floor(), ((y - self.y0) / self.s).floor());
+        let get = |i: f64, j: f64| if i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny { self.top[j as usize * self.nx + i as usize] } else { NEVER };
+        get(i, j).max(get(i + 1.0, j)).max(get(i, j + 1.0)).max(get(i + 1.0, j + 1.0)) as f64
+    }
+}
+/// a way over the wood at the cutting feed is quicker than a lift up to about here (in)
+const HOP: f64 = 1.0;
+/// a cell's middle, corners and sides
+const AROUND: [(f64, f64); 9] = [(0.0, 0.0), (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5), (0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)];
+
 /// Rest machining: a grid over the model marking where bit `t` reaches material the `earlier` bits left (each placed
 /// on every grid point of its area, the reach of its edge, not its scallops), widened by `t`'s radius
 struct RestMask {
@@ -741,6 +905,8 @@ struct RestMask {
     ny: usize,
     /// patch number + 1 per grid point (0 = nothing to cut)
     patch: Vec<u32>,
+    /// what the earlier bits leave standing (board top = 0)
+    left: Vec<f64>,
     /// each patch's box (board inches)
     boxes: Vec<Rect>,
     /// each patch: rows along X give fewer separate stretches than rows along Y (fewer lifts and plunges)
@@ -785,6 +951,12 @@ const REST_HOP: f64 = 0.15;
 
 impl RestMask {
     fn new(r: &Relief, m: &Material, t: &Tool, earlier: &[Earlier]) -> RestMask {
+        RestMask::after(r, m, t, earlier, None)
+    }
+    /// `rough`: between roughing bits, which all stay this allowance off the model (what is thinner is left to the finishing)
+    fn after(r: &Relief, m: &Material, t: &Tool, earlier: &[Earlier], rough: Option<f64>) -> RestMask {
+        let allowance = rough.unwrap_or(0.0);
+        let seed = REST_SEED.max(allowance);
         let pad = t.cut_diameter() / 2.0;
         let (x0, y0) = ((r.x - pad).max(0.0), (r.y - pad).max(0.0));
         let (x1, y1) = ((r.x + r.w + pad).min(m.w), (r.y + r.h + pad).min(m.h));
@@ -803,7 +975,7 @@ impl RestMask {
             let k = (reach / s).ceil() as i64;
             let ring: Vec<(i64, i64, f64)> = (-k..=k).flat_map(|dj| (-k..=k).map(move |di| (di, dj))).filter_map(|(di, dj)| {
                 let d = (di as f64).hypot(dj as f64) * s;
-                (d <= reach).then(|| (di, dj, e.tool.ball_rise(d)))
+                (d <= reach).then(|| (di, dj, if rough.is_some() { rise(&e.tool, d) } else { e.tool.ball_rise(d) }))
             }).collect();
             for j in 0..ny {
                 for i in 0..nx {
@@ -811,7 +983,7 @@ impl RestMask {
                     if !clip.inside(x, y) {
                         continue;
                     }
-                    let z = tip_height(r, &e.tool, x, y, 0.0);
+                    let z = tip_height(r, &e.tool, x, y, allowance);
                     for &(di, dj, rise) in &ring {
                         let (qi, qj) = (i as i64 + di, j as i64 + dj);
                         if qi >= 0 && qj >= 0 && (qi as usize) < nx && (qj as usize) < ny {
@@ -826,12 +998,12 @@ impl RestMask {
         // stair-stepped slopes leave specks just over the tolerance everywhere), then widened by its radius
         let dz: Vec<f64> = (0..nx * ny).map(|n| {
             let (x, y) = at(n % nx, n / nx);
-            left[n] - tip_height(r, t, x, y, 0.0)
+            left[n] - tip_height(r, t, x, y, allowance)
         }).collect();
         let (blobs, count) = patches(&dz.iter().map(|&d| d > REST_TOL).collect::<Vec<_>>(), nx, ny);
         let mut deep = vec![false; count + 1];
         for n in 0..nx * ny {
-            deep[blobs[n] as usize] |= dz[n] > REST_SEED;
+            deep[blobs[n] as usize] |= dz[n] > seed;
         }
         let k = (pad / s).ceil() as i64 + 1;
         let mut on = vec![false; nx * ny];
@@ -866,11 +1038,17 @@ impl RestMask {
             }
         }
         let along_x = cross_x.iter().zip(&cross_y).map(|(x, y)| x <= y).collect();
-        RestMask { x0, y0, s, nx, ny, patch, boxes, along_x }
+        RestMask { x0, y0, s, nx, ny, patch, left, boxes, along_x }
+    }
+    fn cell(&self, x: f64, y: f64) -> Option<usize> {
+        let (i, j) = (((x - self.x0) / self.s).round(), ((y - self.y0) / self.s).round());
+        (i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny).then(|| j as usize * self.nx + i as usize)
     }
     fn at(&self, x: f64, y: f64) -> u32 {
-        let (i, j) = (((x - self.x0) / self.s).round(), ((y - self.y0) / self.s).round());
-        if i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny { self.patch[j as usize * self.nx + i as usize] } else { 0 }
+        self.cell(x, y).map_or(0, |k| self.patch[k])
+    }
+    fn left_at(&self, x: f64, y: f64) -> f64 {
+        self.cell(x, y).map_or(0.0, |k| self.left[k])
     }
 }
 
@@ -878,12 +1056,17 @@ impl RestMask {
 /// rough_stepover (layered roughing with rough_tool, leaving op.allowance), name.
 /// `boundary`: optional closed vectors; when given, only the area inside them is machined.
 pub fn generate_relief(op: &Op, finish_tool: &Tool, rough_tool: Option<&Tool>, r: &Relief, m: &Material, boundary: Option<&[Contour]>) -> CamResult {
-    generate_relief_rest(op, finish_tool, rough_tool, r, m, boundary, None)
+    generate_relief_rest(op, finish_tool, rough_tool, &[], r, m, boundary, None)
 }
 
 /// `generate_relief` with rest machining: `rest` = the earlier 3D finishing toolpaths on this model (`op.rest` set);
 /// the finishing pass then only cuts where they left material this bit reaches
-pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Tool>, r: &Relief, m: &Material, boundary: Option<&[Contour]>, rest: Option<&[Earlier]>) -> CamResult {
+///
+/// `more`: roughing bits after `rough_tool` (index, bit; `op.clear_down` = their pass depths): each clears, layer by
+/// layer, only where the ones before could not reach. `op.finish_down`: no finishing cut meets more wood than that:
+/// deeper places are first cut down in steps by the finishing bit. Without either, nothing changes (byte for byte).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Tool>, more: &[(i32, &Tool)], r: &Relief, m: &Material, boundary: Option<&[Contour]>, rest: Option<&[Earlier]>) -> CamResult {
     let mut res = CamResult::default();
     if r.nx == 0 {
         res.warnings.push(format!("{}: relief has no model loaded", op.name));
@@ -918,30 +1101,101 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
         let tips = (op.rough_way == 1).then(|| Tips::new(r, m, rt, op.allowance, sample, span, &inside_clip)).flatten();
         // laps wider apart than half the bit would leave wood standing in the corners and the middle
         let step = 0.002_f64.max(clampf(op.rough_stepover, 0.02, 0.5) * rt.cut_diameter());
+        // with the settings that count on it, the last layer goes down to the allowance whatever the pass depth;
+        // before them it was left out when the depth didn't divide evenly
+        let to_floor = !more.is_empty() || op.finish_down > 0.0;
         let mut z = -sd;
-        while z > -r.depth - 1e-9 {
+        while !to_floor && z > -r.depth - 1e-9 {
             if let Some(tips) = &tips {
                 let floor = z.max(-r.depth);
-                let way = Way { r, t: rt, inside_clip: &inside_clip, sample, allowance: op.allowance, floor, reach: step * 1.5 + 2.0 * rt.cut_diameter(), rise: ROUGH_RISE };
-                cut_laps(&way, m, tips.laps(floor, step, op.climb).into_iter(), &mut rough);
+                let way = Way { r, t: rt, inside_clip: &inside_clip, sample, allowance: op.allowance, floor, reach: step * 1.5 + 2.0 * rt.cut_diameter(), rise: ROUGH_RISE, stock: None };
+                cut_laps(&way, m, tips.laps(floor, step, op.climb, 1.0, None).into_iter(), &mut rough);
                 z -= sd;
                 continue;
             }
             raster(r, m, along_x, sample, &inside_clip, rt, op.rough_stepover, &mut rough, op.allowance, z.max(-r.depth), true, None, span);
             z -= sd;
         }
+        if to_floor {
+            let mut stock = Stock::new(r, m, rt, &[], None, sample, span);
+            rough_layers(op, rt, sd, r, m, sample, &inside_clip, &mut stock, span, &mut rough);
+        }
         if !rough.moves.is_empty() {
             res.paths.push(rough);
         }
+        for (n, &(index, t)) in more.iter().enumerate() {
+            let before: Vec<Earlier> = std::iter::once(rt).chain(more[..n].iter().map(|b| b.1)).map(|t| Earlier { tool: t.clone(), boundary: area.clone() }).collect();
+            let mask = RestMask::after(r, m, t, &before, Some(op.allowance));
+            let span = if op.relief_area == 2 && !picked { board } else { box_for(t.cut_diameter() / 2.0) };
+            let done: Vec<(&Toolpath, &Tool)> = res.paths.iter().map(|p| (p, if p.tool == op.clear_tool { rt } else { more.iter().find(|b| b.0 == p.tool).map_or(rt, |b| b.1) })).collect();
+            let mut stock = Stock::new(r, m, t, &done, None, sample, span);
+            let mut tp = Toolpath { name: format!("{} [rough {}]", op.name, n + 2), tool: index, feed_xy: t.feed_xy, feed_z: t.feed_z, moves: Vec::new(), comp: 0, plug: false };
+            let sd = crate::cam::step_down(op.clear_down.get(n).copied().unwrap_or(0.0), t);
+            rough_layers(op, t, sd, r, m, sample, &|x, y| mask.at(x, y) > 0 && inside_clip(x, y), &mut stock, span, &mut tp);
+            if !tp.moves.is_empty() {
+                res.paths.push(tp);
+            }
+        }
     }
     let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
-    match rest.filter(|_| !op.waterline) {
+    let rest = rest.filter(|_| !op.waterline);
+    let mask = rest.filter(|e| !e.is_empty()).map(|e| RestMask::new(r, m, finish_tool, e));
+    if op.finish_down > 0.0 {
+        // The steps down, only where the finishing pass would meet more than the limit. Each step is cut in laps, `wide`
+        // apart, then rows as narrow as the finishing's go where those left more than `ridge` standing. So nowhere is there ever more
+        // than a step and a ridge over the bit, which together are the limit.
+        let down = op.finish_down.max(r.depth / 200.0);
+        if down > op.finish_down + 1e-9 {
+            res.warnings.push(format!("{}: the finishing depth per pass is very small for this model; at most 200 steps down are cut", op.name));
+        }
+        // what is measured against the limit has the grid's own fault in it: up to 4 % in slots the bit only just fits in
+        let down = 0.95 * down;
+        let ridge = 0.1 * down;
+        let half = finish_tool.cut_diameter() / 2.0;
+        let wide = (match finish_tool.kind {
+            ToolType::BallNose | ToolType::TaperedBall => (2.0 * half * ridge.min(half) - ridge.min(half).powi(2)).max(0.0).sqrt(),
+            ToolType::VBit => ridge * (finish_tool.angle / 2.0 * PI / 180.0).tan(),
+            _ => half,
+        } / half.max(1e-6)).min(0.5).max(op.stepover);
+        let done: Vec<(&Toolpath, &Tool)> = res.paths.iter().map(|p| (p, more.iter().find(|b| b.0 == p.tool && p.tool != op.clear_tool).map_or(rough_tool.unwrap_or(finish_tool), |b| b.1))).collect();
+        let mut stock = Stock::new(r, m, finish_tool, &done, mask.as_ref(), sample, span);
+        let tips = Tips::new(r, m, finish_tool, 0.0, sample, span, &inside_clip);
+        let mut z = 0.0;
+        while z - (down - ridge) > -r.depth + 1e-4 && !crate::cam::stopped() {
+            z -= down - ridge;
+            // laps round what stands, along the walls; then rows; before the finishing itself once more where a place had
+            // to be left higher (the next step finds the others)
+            let last = z - (down - ridge) <= -r.depth + 1e-4;
+            for round in 0..if last { 5 } else { 2 } {
+                let lap = round == 0;
+                let over = if lap { 1e-4 } else { ridge };
+                stock.look(z + over);
+                let from = fin.moves.len();
+                let need = |x: f64, y: f64| {
+                    let top = if lap { stock.at(x, y) } else { stock.near(x, y) };
+                    top > z + over && inside_clip(x, y) && mask.as_ref().is_none_or(|k| k.at(x, y) > 0) && top - tip_height(r, finish_tool, x, y, 0.0) > down
+                };
+                if let (true, Some(tips)) = (lap, &tips) {
+                    let step = 0.002_f64.max(wide * finish_tool.cut_diameter());
+                    let way = Way { r, t: finish_tool, inside_clip: &need, sample, allowance: 0.0, floor: z, reach: step * 1.5 + 2.0 * finish_tool.cut_diameter(), rise: ROUGH_RISE, stock: Some((&stock, down)) };
+                    cut_laps(&way, m, tips.laps(z, step, op.climb, 0.3, Some(&need)).into_iter(), &mut fin);
+                } else if !lap {
+                    raster_from(r, m, along_x, sample, &need, finish_tool, op.stepover, &mut fin, 0.0, z, true, None, span, 1, Some((&stock, down)));
+                }
+                if !lap && fin.moves.len() == from {
+                    break;
+                }
+                stock.cut(&fin.moves[from..], finish_tool);
+            }
+        }
+    }
+    match rest {
         Some([]) => {
             res.warnings.push(format!("{}: rest machining needs an earlier 3D toolpath on this model; cutting everything", op.name));
             raster(r, m, along_x, sample, &inside_clip, finish_tool, op.stepover, &mut fin, 0.0, 0.0, false, None, span);
         }
-        Some(earlier) => {
-            let mask = RestMask::new(r, m, finish_tool, earlier);
+        Some(_) => {
+            let mask = mask.expect("made above");
             // patch by patch, the nearest next
             let mut left: Vec<usize> = (0..mask.boxes.len()).collect();
             let mut here = pt(0.0, 0.0);
@@ -957,7 +1211,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
         None if op.waterline => crate::waterline::waterline(r, m, finish_tool, op.stepover, op.steep_angle, &inside_clip, &mut fin),
         None if op.relief_way == 2 => {
             let region = if area.is_empty() { vec![rect_contour(span.x0.max(0.0), span.y0.max(0.0), span.x1.min(m.w), span.y1.min(m.h))] } else { area.clone() };
-            let way = Way { r, t: finish_tool, inside_clip: &inside_clip, sample, allowance: 0.0, floor: f64::MIN, reach: 2.0 * finish_tool.cut_diameter(), rise: finish_tool.cut_diameter() };
+            let way = Way { r, t: finish_tool, inside_clip: &inside_clip, sample, allowance: 0.0, floor: f64::MIN, reach: 2.0 * finish_tool.cut_diameter(), rise: finish_tool.cut_diameter(), stock: None };
             laps(&way, m, &region, op.stepover, &mut fin);
         }
         None => {
@@ -970,6 +1224,31 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
     }
     res.paths.push(fin);
     res
+}
+
+/// The roughing layers of one bit, a pass depth apart, the last one at the allowance over the model's lowest point.
+/// Only where a layer still finds wood (`stock`), and never more than a pass depth of it at once.
+#[allow(clippy::too_many_arguments)]
+fn rough_layers(op: &Op, t: &Tool, sd: f64, r: &Relief, m: &Material, sample: f64, clip: &dyn Fn(f64, f64) -> bool, stock: &mut Stock, span: Rect, tp: &mut Toolpath) {
+    let step = 0.002_f64.max(clampf(op.rough_stepover, 0.02, 0.5) * t.cut_diameter());
+    let tips = (op.rough_way == 1).then(|| Tips::new(r, m, t, op.allowance, sample, span, clip)).flatten();
+    let last = -(r.depth - op.allowance.max(0.0)) + 0.001; // a hair over it: a layer only cuts where the bit can go lower
+    let mut z = 0.0_f64;
+    while z > last && !crate::cam::stopped() {
+        z = if z - sd < last + 0.002 { last } else { z - sd };
+        stock.look(z + STOCK_TOL);
+        let from = tp.moves.len();
+        let need = |x: f64, y: f64| stock.at(x, y) > z + STOCK_TOL && clip(x, y);
+        let guard = Some((&*stock, sd + 1e-6));
+        match &tips {
+            Some(tips) => {
+                let way = Way { r, t, inside_clip: clip, sample, allowance: op.allowance, floor: z, reach: step * 1.5 + 2.0 * t.cut_diameter(), rise: ROUGH_RISE, stock: guard };
+                cut_laps(&way, m, tips.laps(z, step, op.climb, 1.0, Some(&need)).into_iter(), tp);
+            }
+            None => raster_from(r, m, op.raster_angle % 180 == 0, sample, &need, t, op.rough_stepover, tp, op.allowance, z, true, None, span, 1, guard),
+        }
+        stock.cut(&tp.moves[from..], t);
+    }
 }
 
 /// Project toolpath onto a 3D model: every cutting move (below the surface) is cut into short steps whose depth is

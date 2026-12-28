@@ -34,6 +34,9 @@ pub struct OpDialog {
     stepover_pct: i32,
     rough_pct: i32,
     rough_step: String,
+    /// 3D: the pass depths of the roughing bits after the first (`Op::clear_down`), and the finishing's (`Op::finish_down`)
+    more_steps: Vec<String>,
+    finish_step: String,
     tab_count: i32,
     /// tabs one every so far (`Op::tab_spacing`) instead of a count per part
     by_spacing: bool,
@@ -118,6 +121,10 @@ pub fn new_op(doc: &Document, kind: OpType, selected: &[i32]) -> Op {
     op
 }
 
+fn more_steps(op: &Op, doc: &Document) -> Vec<String> {
+    (0..op.clear_more.len()).map(|k| crate::units::text(doc, op.clear_down.get(k).copied().unwrap_or(0.0))).collect()
+}
+
 impl OpDialog {
     pub fn new(doc: &Document, kind: OpType, selected: &[i32]) -> Self {
         Self::from_op(doc, new_op(doc, kind, selected), None, selected)
@@ -169,7 +176,7 @@ impl OpDialog {
         true
     }
 
-    fn from_op(doc: &Document, op: Op, index: Option<usize>, selected: &[i32]) -> Self {
+    pub(super) fn from_op(doc: &Document, op: Op, index: Option<usize>, selected: &[i32]) -> Self {
         let sel = selected.first().and_then(|&id| doc.find(id));
         let mut f = Fields::new(doc);
         let b = &op.bind;
@@ -207,6 +214,8 @@ impl OpDialog {
             stepover_pct: (op.stepover * 100.0).round() as i32,
             rough_pct: (op.rough_stepover * 100.0).round() as i32,
             rough_step: crate::units::text(doc, op.rough_stepdown),
+            more_steps: more_steps(&op, doc),
+            finish_step: crate::units::text(doc, op.finish_down),
             tab_count: op.tab_count,
             by_spacing: op.tab_spacing > 0.0,
             by_width: op.chamfer_width > 0.0 || op.kind != OpType::Chamfer,
@@ -227,6 +236,14 @@ impl OpDialog {
 
     /// Bit `i` was deleted from the project: the form's bits keep pointing at the ones they did.
     pub fn bit_removed(&mut self, i: i32) {
+        // each roughing bit that stays keeps the pass depth typed beside it
+        let steps: Vec<String> = std::iter::once(self.rough_step.clone()).chain(self.more_steps.iter().cloned()).collect();
+        let bits: Vec<i32> = std::iter::once(self.op.clear_tool).chain(self.op.clear_more.iter().copied()).collect();
+        let mut left = bits.iter().zip(steps).filter(|(b, _)| **b >= 0 && **b != i).map(|(_, s)| s);
+        if self.op.kind == OpType::Relief {
+            self.rough_step = left.next().unwrap_or_else(|| self.rough_step.clone());
+            self.more_steps = left.collect();
+        }
         self.op.tool = if self.op.tool == i { 0 } else { self.op.tool - i32::from(self.op.tool > i) };
         self.op.map_clear_tools(|t| if t == i { -1 } else { t - i32::from(t > i) });
     }
@@ -261,9 +278,17 @@ impl OpDialog {
         if v_like && !(self.flat || k == OpType::Inlay) {
             op.clear_tool = -1;
         }
-        if k != OpType::VCarve || op.clear_tool < 0 {
+        if !(k == OpType::VCarve || k == OpType::Relief && op.rough) || op.clear_tool < 0 {
             op.clear_more.clear();
         }
+        let was = std::mem::take(&mut op.clear_down);
+        if k == OpType::Relief {
+            let all: Vec<f64> = (0..op.clear_more.len()).map(|i| self.more_steps.get(i).and_then(|t| super::eval_len(t, doc).ok()).or(was.get(i).copied()).unwrap_or(0.0).max(0.0)).collect();
+            if all.iter().any(|&d| d > 0.0) {
+                op.clear_down = all;
+            }
+        }
+        op.finish_down = if k == OpType::Relief { super::eval_len(&self.finish_step, doc).unwrap_or(op.finish_down).max(0.0) } else { 0.0 };
         op.chamfer_width = if k == OpType::Chamfer && self.by_width { f.get_or("chamferWidth", doc, op.chamfer_width).max(0.0) } else { 0.0 };
         op.start_depth = if k == OpType::VCarve || k == OpType::Chamfer { f.get_or("startDepth", doc, op.start_depth).max(0.0) } else { 0.0 };
         op.glue_gap = f.get_or("glueGap", doc, op.glue_gap).max(0.0);
@@ -698,6 +723,17 @@ impl OpDialog {
                             });
                             ui.end_row();
                         }
+                        // ticket #526: a small ball nose met the whole depth of a carving at once
+                        ui.label(unit_label(i18n::t("Finishing depth per pass"), doc));
+                        ui.vertical(|ui| {
+                            ui.set_width(col);
+                            ui.horizontal(|ui| {
+                                crate::units::num_field(ui, "finish-step", &mut self.finish_step, doc, true, 110.0);
+                                hint(ui, i18n::t("0 = in one go"));
+                            });
+                            hint(ui, i18n::t("Where the finishing bit would meet more wood than this at once, it goes down in steps first. For small bits in deep carvings."));
+                        });
+                        ui.end_row();
                         // waterline: laps at constant height instead of rows (core: waterline.rs)
                         ui.label(i18n::t("Steep sides"));
                         ui.vertical(|ui| {
@@ -741,6 +777,39 @@ impl OpDialog {
                             });
                         });
                         ui.end_row();
+                        if rough && self.op.clear_tool >= 0 {
+                            self.more_steps.resize(self.op.clear_more.len(), String::new());
+                            for (k, (t, step)) in self.op.clear_more.iter_mut().zip(&mut self.more_steps).enumerate() {
+                                ui.label(i18n::t("then"));
+                                tool_combo(ui, &format!("rough-{k}"), t, &doc.tools, Some(i18n::t("None (take this bit out)")), col);
+                                ui.end_row();
+                                ui.label(unit_label(i18n::t("Its pass depth"), doc));
+                                ui.horizontal(|ui| {
+                                    crate::units::num_field(ui, &format!("rough-step-{k}"), step, doc, true, 110.0);
+                                    hint(ui, i18n::t("0 = tool's"));
+                                });
+                                ui.end_row();
+                            }
+                            let keep: Vec<bool> = self.op.clear_more.iter().map(|&t| t >= 0).collect();
+                            let mut k = keep.iter();
+                            self.op.clear_more.retain(|_| *k.next().unwrap());
+                            let mut k = keep.iter();
+                            self.more_steps.retain(|_| *k.next().unwrap());
+                            let mut add = -1;
+                            ui.label("");
+                            ui.vertical(|ui| {
+                                ui.set_width(col);
+                                tool_combo(ui, "rough-add", &mut add, &doc.tools, Some(i18n::t("Add a smaller roughing bit…")), col);
+                                if !self.op.clear_more.is_empty() {
+                                    hint(ui, i18n::t("Each smaller bit clears only what the bits before it could not reach, in layers of its own pass depth."));
+                                }
+                            });
+                            ui.end_row();
+                            if add >= 0 {
+                                self.op.clear_more.push(add);
+                                self.more_steps.push(crate::units::text(doc, 0.0));
+                            }
+                        }
                         ui.add_enabled(rough, egui::Label::new(i18n::t("Rough stepover (%)")));
                         ui.add_enabled(rough, crate::widgets::SpinBox::new(&mut self.rough_pct, 10..=100));
                         ui.end_row();
@@ -1268,6 +1337,35 @@ mod tests {
         // a shape drawn on the layer later is covered too
         let id = doc.add(gcarve_core::geom::make_rect(2.0, 0.0, 3.0, 1.0), Some(l));
         assert!(doc.op_shape_ids(&d.op).contains(&id));
+    }
+
+    #[test]
+    fn the_roughing_bits_and_the_finishing_limit_go_through_the_form_in_inches_and_mm() {
+        for mm in [false, true] {
+            let mut doc = Document::default();
+            doc.bare_unit_in = if mm { 1.0 / 25.4 } else { 1.0 };
+            doc.tools = [0.25, 0.125, 0.0625].iter().map(|&d| gcarve_core::document::Tool { name: format!("{d}"), diameter: d, ..Default::default() }).collect();
+            let op = Op { kind: OpType::Relief, tool: 2, clear_tool: 0, rough: true, rough_stepdown: 0.1, clear_more: vec![1, 2], clear_down: vec![0.0, 0.05], finish_down: 0.04, ..Default::default() };
+            let mut f = OpDialog::from_op(&doc, op.clone(), Some(0), &[]);
+            let same = |f: &OpDialog, more: &[i32], down: &[f64], finish: f64| {
+                let o = f.apply(&doc);
+                assert_eq!(o.clear_more, more);
+                assert!(o.clear_down.len() == down.len() && o.clear_down.iter().zip(down).all(|(a, b)| (a - b).abs() < 1e-3), "{:?}", o.clear_down);
+                assert!((o.finish_down - finish).abs() < 1e-3, "{}", o.finish_down);
+            };
+            same(&f, &[1, 2], &[0.0, 0.05], 0.04); // opened and left alone
+            f.finish_step = "1mm".into();
+            f.more_steps[0] = "3mm".into();
+            same(&f, &[1, 2], &[3.0 / 25.4, 0.05], 1.0 / 25.4);
+            // the middle bit is deleted from the project: the last one keeps its own depth, under its new number
+            f.bit_removed(1);
+            same(&f, &[1], &[0.05], 1.0 / 25.4);
+            // without roughing no further bits, and in another kind of toolpath neither setting
+            f.op.rough = false;
+            same(&f, &[], &[], 1.0 / 25.4);
+            (f.op.rough, f.op.kind) = (true, OpType::Pocket);
+            same(&f, &[], &[], 0.0);
+        }
     }
 
     #[test]

@@ -44,6 +44,11 @@ fn showcase() -> Document {
     let taper = doc.tools.len() as i32 - 1;
     doc.ops.push(Op { kind: OpType::Relief, name: "3D finish".into(), relief: rid, tool: ball, stepover: 0.2, ..Default::default() });
     doc.ops.push(Op { kind: OpType::Relief, name: "3D details".into(), relief: rid, tool: taper, stepover: 0.3, rest: true, ..Default::default() });
+    // roughing with two bits and a finishing that goes down in steps (ticket #526)
+    let flat = |d: f64| gcarve_core::document::Tool { name: format!("3D flat {d}"), kind: gcarve_core::document::ToolType::EndMill, diameter: d, stepdown: 0.06, feed_xy: 80.0, feed_z: 30.0, rpm: 18000, ..Default::default() };
+    let first = doc.tools.len() as i32;
+    doc.tools.extend([flat(0.25), flat(0.125)]);
+    doc.ops.push(Op { kind: OpType::Relief, name: "3D steps".into(), relief: rid, tool: ball, stepover: 0.2, rough: true, clear_tool: first, rough_stepdown: 0.07, rough_stepover: 0.4, allowance: 0.01, clear_more: vec![first + 1], clear_down: vec![0.05], finish_down: 0.03, ..Default::default() });
     doc
 }
 
@@ -195,7 +200,7 @@ fn every_post_exports_safe_readable_gcode() {
             if tp.feed_xy <= 0.0 || tp.feed_z <= 0.0 {
                 problems.push(format!("{}: toolpath {} has a zero feed", op.name, tp.name));
             }
-            if tp.tool >= 0 && tp.tool != op.tool && op.clear_tool != tp.tool {
+            if tp.tool >= 0 && tp.tool != op.tool && op.clear_tools().all(|t| t != tp.tool) {
                 problems.push(format!("{}: toolpath {} moved to bit {t} (not the op's or its clearance bit)", op.name, tp.name));
             }
         }

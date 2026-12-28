@@ -309,6 +309,11 @@ fn constraint_json(c: &Constraint) -> Value {
     json!({"anchor": c.anchor, "target": c.target, "type": c.kind, "expr": c.expr})
 }
 
+/// a pass depth from "clearStepdowns"; anything odd = 0, the bit's own
+fn clear_down(v: Option<&Value>) -> f64 {
+    v.and_then(Value::as_f64).filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0)
+}
+
 pub(crate) fn op_json(op: &Op, tools: &[Tool]) -> Value {
     let entry = match op.entry {
         Entry::Spiral => "spiral",
@@ -454,6 +459,12 @@ pub(crate) fn op_json(op: &Op, tools: &[Tool]) -> Value {
     if !op.clear_more.is_empty() {
         m.insert("clearTools".into(), json!(op.clear_more));
     }
+    if op.clear_down.iter().any(|&d| d > 0.0) {
+        m.insert("clearStepdowns".into(), json!(op.clear_down));
+    }
+    if op.finish_down > 0.0 {
+        m.insert("finishStepdown".into(), json!(op.finish_down));
+    }
     if let Some(t) = usize::try_from(op.tool).ok().and_then(|i| tools.get(i)) {
         m.insert("toolName".into(), Value::from(t.name.as_str())); // for matching across projects
     }
@@ -471,6 +482,9 @@ pub(crate) fn op_from(o: &Value, tool_count: i32) -> Op {
         Some("ramp") => Entry::Ramp,
         _ => Entry::Spiral,
     };
+    // the further clearing bits, each with its pass depth
+    let downs = arr(get(o, "clearStepdowns"));
+    let more: Vec<(i32, f64)> = arr(get(o, "clearTools")).iter().enumerate().map(|(k, v)| (to_int(v, -1), clear_down(downs.get(k)))).filter(|b| b.0 >= 0 && b.0 < tool_count).collect();
     Op {
         kind,
         name: s(o, "name", "Toolpath"),
@@ -495,7 +509,9 @@ pub(crate) fn op_from(o: &Value, tool_count: i32) -> Op {
         peck: num(o, "peck", 0.0),
         flat_depth: num(o, "flatDepth", 0.0),
         clear_tool: clamp(int(o, "clearTool", -1), -1, tool_count - 1),
-        clear_more: arr(get(o, "clearTools")).iter().map(|v| to_int(v, -1)).filter(|&t| t >= 0 && t < tool_count).collect(),
+        clear_more: more.iter().map(|b| b.0).collect(),
+        clear_down: if more.iter().any(|b| b.1 > 0.0) { more.iter().map(|b| b.1).collect() } else { Vec::new() },
+        finish_down: Some(num(o, "finishStepdown", 0.0)).filter(|d| d.is_finite()).unwrap_or(0.0).max(0.0),
         start_depth: num(o, "startDepth", 0.0),
         glue_gap: num(o, "glueGap", 0.1),
         inlay_margin: num(o, "inlayMargin", 0.5),
@@ -1037,6 +1053,7 @@ pub fn load_clip(text: &str, d: &mut Document, offset: Pt) -> BTreeSet<i32> {
         if !names.is_empty() {
             let mut at = names.iter().map(|n| tool_index_for(&mut d.tools, n, &clip_tools));
             (op.clear_tool, op.clear_more) = (at.next().unwrap_or(-1), at.collect());
+            op.clear_down = arr(get(o, "clearStepdowns")).iter().map(|v| clear_down(Some(v))).collect(); // by place, like the names
         }
         let ids: Vec<i32> = op.shape_ids.iter().filter_map(|id| id_map.get(id).copied()).collect();
         if ids.is_empty() {

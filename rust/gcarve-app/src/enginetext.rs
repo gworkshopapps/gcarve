@@ -28,6 +28,7 @@ pub const ENGINE_TEXT: &[&str] = &[ // i18n
     "aluminum",
     "foam",
     // pipeline::order_issues (singular and plural read differently)
+    "{name}: the finishing depth per pass is very small for this model; at most 200 steps down are cut",
     "\"{name}\" cuts {n} small part free with no tabs: it can shift into the bit or be thrown. Add tabs or an onion skin, or hold it down.",
     "\"{name}\" cuts {n} small parts free with no tabs: they can shift into the bit or be thrown. Add tabs or an onion skin, or hold them down.",
     "\"{name}\" cuts the part free before {later} is cut: move it below it in the toolpath list (right-click › Cut Later), or give it tabs.",

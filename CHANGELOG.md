@@ -2,6 +2,15 @@
 
 What changed in each GCarve desktop release, newest first. Downloads are on the [releases page](https://github.com/gworkshopapps/gcarve/releases).
 
+## 0.1.90 (2026-12-28)
+
+- **3D carving: a limit for the finishing bit.** A small ball nose used to finish the whole depth of a carving in one go, also where the roughing bit could not reach. The new field Finishing depth per pass in the 3D toolpath sets the most wood it may take at once: where more is left, it first goes down in steps. 0 = as before.
+- **3D carving: rough with several bits.** After the Roughing tool you can add smaller roughing bits. Each one clears only what the bits before it could not reach, in layers of its own pass depth.
+- With either of these on, the last roughing layer always goes down to the allowance, also when the depth is no multiple of the pass depth. Existing projects give the same G-code as before.
+- Both were checked in the simulator, not on a real machine: watch the first job, and try it with an air cut first.
+- Updating: when another program (a virus scanner, a backup) holds the GCarve file for a moment, the update waits and tries again, and if it still can't install, it says why.
+- The Mac icon has the size of the other icons in the Dock. GCarve Control shows the GCarve icon, too.
+
 ## 0.1.89 (2026-12-28)
 
 - **Save As makes a real copy now, also for your account.** After File › Save As with a new name, File › Save to Cloud still saved into the project the copy was made from and replaced it there. Now the copy has no place in your account until you pick one, and the original stays as it is. If a project was replaced this way: the account keeps earlier versions of it (File › Cloud Projects).

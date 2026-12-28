@@ -242,9 +242,13 @@ fn main() {
 
 /// dev: `GCARVE_SIZE=1024x530` opens the window at that size (screenshots of small-screen layouts)
 #[cfg(not(target_arch = "wasm32"))]
-/// The window / taskbar / Dock icon. Without one eframe shows its own default icon: on macOS it sets that as the
-/// Dock icon at start-up, hiding the bundle's appicon.icns (the owner saw a black hexagon, 2026-10-17).
+/// The window / taskbar icon. Without one eframe shows its own default icon (the owner saw a black hexagon,
+/// 2026-10-17). On macOS an EMPTY one: the Dock keeps the bundle's appicon.icns, which is drawn smaller (app standard
+/// section 7); a picture set here replaced it by the larger one for Windows and Linux.
 fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
+    if cfg!(target_os = "macos") {
+        return Default::default();
+    }
     let (width, height, rgba) = gcarve_ui::shot::png_rgba(include_bytes!("../../../app/branding/appicon-512.png")).unwrap_or((1, 1, vec![0; 4]));
     std::sync::Arc::new(eframe::egui::IconData { rgba, width, height })
 }

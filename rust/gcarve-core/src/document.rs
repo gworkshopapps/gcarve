@@ -407,7 +407,13 @@ pub struct Op {
     pub clear_tool: i32,
     /// v-carve with a flat depth: more clearing end mills after `clear_tool` (GitHub #1); largest first, each cuts only
     /// what the ones before it could not reach (JSON "clearTools" when there are any)
+    /// relief: more roughing bits after `clear_tool`, the same way (ticket #526)
     pub clear_more: Vec<i32>,
+    /// relief: the pass depth of each bit in `clear_more`, 0 = the bit's own (JSON "clearStepdowns" when any is set)
+    pub clear_down: Vec<f64>,
+    /// relief finishing: the most wood the finishing bit takes at once, in depth (inches); where more is left it first
+    /// goes down in steps (JSON "finishStepdown"). 0 = in one go
+    pub finish_down: f64,
     /// drawn in the 2D/3D previews (still exported)
     pub visible: bool,
     /// texture: 0..1 random change of stroke length and depth
@@ -570,6 +576,8 @@ impl Default for Op {
             chamfer_width: 0.0,
             clear_tool: -1,
             clear_more: Vec::new(),
+            clear_down: Vec::new(),
+            finish_down: 0.0,
             visible: true,
             op_group: String::new(),
             vary: 0.0,
@@ -993,9 +1001,19 @@ impl Op {
     }
     /// Renumbers the clearing bits (a bit deleted, a paste, a template); -1 from `to` drops the bit.
     pub fn map_clear_tools(&mut self, mut to: impl FnMut(i32) -> i32) {
-        let mut v: Vec<i32> = self.clear_tools().map(&mut to).filter(|&t| t >= 0).collect();
-        self.clear_tool = if v.is_empty() { -1 } else { v.remove(0) };
-        self.clear_more = v;
+        // each bit keeps its pass depth (relief: the first one's is `rough_stepdown`)
+        let downs = std::iter::once(self.rough_stepdown).chain((0..self.clear_more.len()).map(|k| self.clear_down.get(k).copied().unwrap_or(0.0)));
+        let all: Vec<(i32, f64)> = std::iter::once(self.clear_tool).chain(self.clear_more.iter().copied()).zip(downs).filter(|b| b.0 >= 0).map(|(t, d)| (to(t), d)).filter(|b| b.0 >= 0).collect();
+        self.set_clear_tools(&all);
+    }
+    /// The clearing bits with their pass depths, the first one's being `rough_stepdown`.
+    pub fn set_clear_tools(&mut self, all: &[(i32, f64)]) {
+        self.clear_tool = all.first().map_or(-1, |b| b.0);
+        if let Some(b) = all.first().filter(|_| self.kind == OpType::Relief) {
+            self.rough_stepdown = b.1;
+        }
+        self.clear_more = all.iter().skip(1).map(|b| b.0).collect();
+        self.clear_down = if all.iter().skip(1).any(|b| b.1 > 0.0) { all.iter().skip(1).map(|b| b.1).collect() } else { Vec::new() };
     }
 }
 

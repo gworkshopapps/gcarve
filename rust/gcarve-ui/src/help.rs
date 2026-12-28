@@ -61,8 +61,8 @@ enum Upd {
     Downloading(u64, u64),
     /// complete and checked: being put in place, no way back from here
     Installing,
-    /// saved here and opened
-    Done(String),
+    /// saved here and opened; why it was not put in place, when that was tried ("" = it wasn't)
+    Done(String, String),
     /// put in place of this program (`set_self_install`); the app restarts
     Installed,
     /// the download page was opened instead (bool = already sent)
@@ -300,17 +300,18 @@ fn update_now(ctx: &egui::Context) {
         drop(part);
         INSTALLING.store(false, Relaxed);
         *UPDATE.lock().unwrap() = match res {
-            Ok(p) if p.is_empty() => Upd::Installed,
-            Ok(p) => Upd::Done(p),
+            Ok((p, _)) if p.is_empty() => Upd::Installed,
+            Ok((p, why)) => Upd::Done(p, why),
             Err(e) => Upd::Failed(e, false),
         };
         ctx.request_repaint();
     });
 }
 
-/// The complete file: kept in Downloads, installed ("" = done, a restart is asked for) or opened (its path)
+/// The complete file: kept in Downloads, installed ("" = done, a restart is asked for) or opened (its path, and why it
+/// could not be installed)
 #[cfg(not(target_arch = "wasm32"))]
-fn put_in_place(url: &str, bytes: &[u8]) -> Result<String, String> {
+fn put_in_place(url: &str, bytes: &[u8]) -> Result<(String, String), String> {
     if bytes.len() < 1_000_000 {
         return Err("download failed".into());
     }
@@ -319,6 +320,7 @@ fn put_in_place(url: &str, bytes: &[u8]) -> Result<String, String> {
     let dir = home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
     let path = dir.join(&name);
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let mut why = String::new();
     if self_installs() {
         // checked against the release's checksums, then put in place of this program; any failure = the old way
         let sums = SUMS.lock().ok().and_then(|s| s.clone());
@@ -326,20 +328,23 @@ fn put_in_place(url: &str, bytes: &[u8]) -> Result<String, String> {
             Ok(start) => {
                 *RELAUNCH.lock().unwrap() = Some(start);
                 RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                return Ok(String::new());
+                return Ok(Default::default());
             }
             // not the file we released: never opened with "install this" beside it
             Err(e) if e == selfupdate::WRONG_SUM || e == selfupdate::WRONG_TEAM => {
                 let _ = std::fs::remove_file(&path);
                 return Err(e);
             }
-            Err(e) => eprintln!("self-update: {e}"),
+            Err(e) => {
+                eprintln!("self-update: {e}");
+                why = e;
+            }
         }
     }
     let target = if cfg!(target_os = "linux") { dir.clone() } else { path.clone() };
     let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
     std::process::Command::new(opener).arg(&target).spawn().map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
+    Ok((path.display().to_string(), why))
 }
 
 /// A message in a plain system box, for when there is no window of ours to say it in (Windows: a GUI program has no
@@ -611,7 +616,10 @@ impl Help {
                         Upd::Installed => {
                             ui.label(RichText::new(i18n::tf("{app} {v} is installed. Restart to use it.", &[("app", &app), ("v", &v)])).color(theme::mode_simulate()));
                         }
-                        Upd::Done(path) => {
+                        Upd::Done(path, why) => {
+                            if !why.is_empty() {
+                                ui.label(RichText::new(i18n::tf("{app} couldn't install the update by itself ({e}). This version is unchanged.", &[("app", &app), ("e", &why)])).color(theme::danger()));
+                            }
                             ui.label(RichText::new(crate::i18n::tf("Downloaded to {path}", &[("path", &path)])).small().color(theme::text_dim()));
                             let how = if cfg!(target_os = "macos") {
                                 i18n::tf("Quit {app}, then drag {app} from the window that opened onto Applications and choose Replace.", &[("app", &app)])
@@ -763,7 +771,11 @@ mod selfupdate {
         let Some(url) = sums_url else { return if cfg!(target_os = "macos") { Ok(()) } else { Err("the release has no checksums".into()) } };
         let mut req = ehttp::Request::get(url);
         req.headers.insert("User-Agent", "GCarve");
-        let sums = ehttp::fetch_blocking(&req).ok().filter(|r| r.ok).map(|r| String::from_utf8_lossy(&r.bytes).to_string()).ok_or("couldn't read the checksums")?;
+        let ask = |k: u64| {
+            std::thread::sleep(std::time::Duration::from_secs(k));
+            ehttp::fetch_blocking(&req).ok().filter(|r| r.ok)
+        };
+        let sums = (0..3).find_map(ask).map(|r| String::from_utf8_lossy(&r.bytes).to_string()).ok_or("couldn't read the checksums")?;
         check_sum(bytes, name, &sums)
     }
 
@@ -836,9 +848,38 @@ mod selfupdate {
         if !files.iter().any(|(n, _)| n == me) {
             return Err("the package doesn't hold this program".into());
         }
+        let names = swap_in(&dir, &files)?;
+        // tidy() may only remove what was set aside here: people keep .old files of their own
+        crate::store::save("update-old", &names.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+        if !cfg!(windows) {
+            for a in &names {
+                let _ = std::fs::remove_file(a);
+            }
+        }
+        Ok(exe)
+    }
+
+    /// how long a file someone else holds is waited for
+    const HELD: std::time::Duration = std::time::Duration::from_secs(8);
+
+    /// Windows: a virus scanner or a backup that has the file open for a moment makes a rename fail ("used by another
+    /// process", 32 / 33, or "access denied", 5; no rename gives these elsewhere): tried again until `HELD`.
+    fn patiently(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        let t = std::time::Instant::now();
+        loop {
+            match f() {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && t.elapsed() < HELD => std::thread::sleep(std::time::Duration::from_millis(100)),
+                r => return r,
+            }
+        }
+    }
+
+    /// `files` (path in `dir`, contents) over the ones in `dir`, all or none. Ok = the old ones that stepped aside.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn swap_in(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, String> {
         let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
         let put = |done: &mut Vec<(PathBuf, Option<PathBuf>)>| -> Result<(), String> {
-            for (rel, data) in &files {
+            for (rel, data) in files {
                 let dest = dir.join(rel);
                 // Windows: the folder is the app. Linux: only what is already installed here (~/.local/bin holds just the program)
                 if !cfg!(windows) && !dest.exists() {
@@ -865,14 +906,14 @@ mod selfupdate {
                     }
                     let old = PathBuf::from(format!("{}.old", dest.display()));
                     let _ = std::fs::remove_file(&old);
-                    if let Err(e) = std::fs::rename(&dest, &old) {
+                    if let Err(e) = patiently(|| std::fs::rename(&dest, &old)) {
                         let _ = std::fs::remove_file(&fresh);
                         return Err(format!("couldn't replace {rel}: {e}"));
                     }
                     aside = Some(old);
                 }
                 done.push((dest.clone(), aside));
-                std::fs::rename(&fresh, &dest).map_err(|e| {
+                patiently(|| std::fs::rename(&fresh, &dest)).map_err(|e| {
                     let _ = std::fs::remove_file(&fresh);
                     format!("couldn't write {rel}: {e}")
                 })?;
@@ -884,20 +925,12 @@ mod selfupdate {
             for (dest, aside) in done.iter().rev() {
                 let _ = std::fs::remove_file(dest);
                 if let Some(a) = aside {
-                    let _ = std::fs::rename(a, dest);
+                    let _ = patiently(|| std::fs::rename(a, dest));
                 }
             }
             return Err(e);
         }
-        // tidy() may only remove what was set aside here: people keep .old files of their own
-        let names: Vec<String> = done.iter().filter_map(|d| d.1.as_ref()).map(|p| p.display().to_string()).collect();
-        crate::store::save("update-old", &names.join("\n"));
-        if !cfg!(windows) {
-            for a in done.iter().filter_map(|d| d.1.as_ref()) {
-                let _ = std::fs::remove_file(a);
-            }
-        }
-        Ok(exe)
+        Ok(done.into_iter().filter_map(|d| d.1).collect())
     }
 
     /// The `.old` files an update left beside the program (Windows keeps them while the old program runs).
@@ -982,6 +1015,49 @@ mod selfupdate {
 
     #[cfg(test)]
     mod tests {
+        use super::{patiently, swap_in};
+
+        #[test]
+        fn a_file_held_for_a_moment_is_waited_for_and_one_held_for_good_leaves_the_old_program() {
+            let dir = std::env::temp_dir().join(format!("gcarve-swap-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = |n: &str| dir.join(n);
+            let read = |n: &str| std::fs::read_to_string(at(n)).unwrap_or_default();
+            std::fs::write(at("a.dll"), "old a").unwrap();
+            std::fs::write(at("app.exe"), "old").unwrap();
+            let files = vec![("a.dll".to_string(), b"new a".to_vec()), ("app.exe".to_string(), b"new".to_vec())];
+            // really held, the way a scanner does it: open without letting others rename
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(at("app.exe")).unwrap();
+                let h = hold();
+                let e = swap_in(&dir, &files).unwrap_err();
+                assert!(e.contains("app.exe") && read("app.exe") == "old" && read("a.dll") == "old a" && !at("app.exe.new").exists(), "{e}");
+                drop(h);
+                let h = hold();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    drop(h);
+                });
+            }
+            assert_eq!(swap_in(&dir, &files).unwrap(), [at("a.dll.old"), at("app.exe.old")]);
+            assert!(read("app.exe") == "new" && read("a.dll") == "new a" && read("app.exe.old") == "old");
+            let _ = std::fs::remove_dir_all(&dir);
+            // the waiting itself, on every system
+            let mut n = 0;
+            let mut busy = |code: i32, times: u32| {
+                n = 0;
+                let r = patiently(|| {
+                    n += 1;
+                    if n <= times { Err(std::io::Error::from_raw_os_error(code)) } else { Ok(()) }
+                });
+                (r.is_ok(), n)
+            };
+            assert_eq!((busy(32, 3), busy(5, 1), busy(2, 1)), ((true, 4), (true, 2), (false, 1)));
+        }
+
         #[test]
         fn a_checksum_line_must_match_and_zip_paths_stay_inside() {
             // sha256("abc")

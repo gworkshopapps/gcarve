@@ -296,7 +296,9 @@ pub fn regenerate_beside(doc: &Document, want: &dyn Fn(usize) -> bool, held: usi
                         .map(|o| crate::relief::Earlier { tool: tool_for_cut(doc, o.tool as usize), boundary: doc.contours_of(&doc.op_shape_ids(o)) })
                         .collect();
                     let rest = op.rest.then_some(earlier.as_slice());
-                    generate_relief_rest(op, &tool, if op.rough { clear.as_ref() } else { None }, &rl, &doc.material, (!boundary.is_empty()).then_some(boundary.as_slice()), rest)
+                    let more: Vec<(i32, Tool)> = op.clear_more.iter().filter(|&&t| t >= 0 && (t as usize) < doc.tools.len()).map(|&t| (t, tool_for_cut(doc, t as usize))).collect();
+                    let more: Vec<(i32, &Tool)> = more.iter().map(|(i, t)| (*i, t)).collect();
+                    generate_relief_rest(op, &tool, if op.rough { clear.as_ref() } else { None }, &more, &rl, &doc.material, (!boundary.is_empty()).then_some(boundary.as_slice()), rest)
                 }
                 _ => cam::CamResult { paths: Vec::new(), warnings: vec![format!("{}: 3D model not loaded", op.name)] },
             }

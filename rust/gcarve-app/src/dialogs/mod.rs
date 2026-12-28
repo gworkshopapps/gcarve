@@ -138,6 +138,8 @@ impl Dialogs {
         let kind = |k| Some(op::OpDialog::new(&canvas.doc, k, &sel));
         use gcarve_core::document::OpType::*;
         match name {
+            // the form of the project's first toolpath
+            "opedit" => self.op = canvas.doc.ops.first().map(|o| op::OpDialog::from_op(&canvas.doc, o.clone(), Some(0), &sel)),
             "profile" => self.op = kind(Profile),
             "pocket" => self.op = kind(Pocket),
             "drill" => self.op = kind(Drill),
