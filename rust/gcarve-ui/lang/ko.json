@@ -1,4 +1,5 @@
 {
+"Finishing tool": "정삭 공구",
 "Finishing depth per pass": "패스당 정삭 깊이",
 "0 = in one go": "0 = 한 번에",
 "Where the finishing bit would meet more wood than this at once, it goes down in steps first. For small bits in deep carvings.": "정삭 비트가 한 번에 이보다 많은 나무를 만나게 되는 곳에서는 먼저 단계적으로 내려갑니다. 깊은 조각에 쓰는 작은 비트용입니다.",

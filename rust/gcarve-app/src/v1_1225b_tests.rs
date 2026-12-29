@@ -761,3 +761,89 @@ fn a_toolpath_switched_off_never_reaches_the_machine_by_another_way() {
     doc.ops.iter_mut().for_each(|o| o.visible = false);
     assert!(crate::control::prepare(&doc, Some(&gen), "board").err().unwrap().contains("switched off"));
 }
+
+/// Ticket #526: opening a finished toolpath, and Cancel without a change, worked every toolpath out again.
+#[test]
+fn a_toolpath_form_that_changes_nothing_works_nothing_out_again() {
+    for (mm, simulate) in [(false, false), (false, true), (true, true)] {
+        let mut h = app();
+        h.state_mut().test_open("showcase.tlp", include_bytes!("../../../samples/showcase.tlp"));
+        h.run_steps(4);
+        // and a 3D toolpath with two roughing bits and depths that don't come out even in the form
+        let a = h.state_mut();
+        let r = gcarve_core::document::Relief { id: 1, name: "m".into(), x: 1.0, y: 1.0, w: 3.0, h: 2.0, depth: 0.3, nx: 3, ny: 3, height: vec![0.0, 1.0, 0.0, 1.0, 0.5, 1.0, 0.0, 1.0, 0.0], ..Default::default() };
+        a.canvas.doc.reliefs.push(r);
+        a.canvas.doc.ops.push(Op { name: "3D".into(), kind: OpType::Relief, relief: 1, tool: 1, clear_tool: 0, clear_more: vec![1], clear_down: vec![0.0333333], rough: true, rough_stepdown: 0.1234567, stepover: 0.333, rough_stepover: 0.4321, finish_down: 0.0987654, ..Default::default() });
+        a.canvas.mutated();
+        h.run_steps(4);
+        if mm {
+            h.state_mut().test_push("units:mm");
+        }
+        h.state_mut().test_push(if simulate { "mode:Simulate" } else { "mode:Design" });
+        for _ in 0..400 {
+            h.run_steps(1);
+        }
+        assert_eq!((h.state().simulating(), h.state().player.rev == h.state().canvas.rev), (simulate, simulate));
+        let n = h.state().canvas.doc.ops.len();
+        for i in 0..n {
+            // picking a row works its preview out once
+            h.state_mut().shell.op_sel = Some(i);
+            for _ in 0..60 {
+                h.run_steps(1);
+            }
+            let was = (h.state().canvas.gen_seq, h.state().canvas.rev, h.state().canvas.doc.ops.clone());
+            for button in ["Cancel", "OK"] {
+                h.state_mut().shell.push(format!("opedit:{i}"));
+                for _ in 0..40 {
+                    h.run_steps(1);
+                }
+                assert!(h.state().cam.op.is_some());
+                let a = h.state();
+                assert_eq!(a.canvas.gen_seq, was.0, "{}: opened, mm {mm}, simulate {simulate}", was.2[i].name);
+                h.get_by_label(button).click();
+                for _ in 0..40 {
+                    h.run_steps(1);
+                }
+                let a = h.state();
+                assert!(a.cam.op.is_none());
+                assert_eq!((a.canvas.gen_seq, a.canvas.rev), (was.0, was.1), "{}: {button}, mm {mm}, simulate {simulate}", was.2[i].name);
+                assert!(a.canvas.doc.ops == was.2, "{button} changed {}", was.2[i].name);
+            }
+        }
+        // a real change is worked out, and Cancel takes it back
+        h.state_mut().shell.push(format!("opedit:{}", n - 1));
+        h.run_steps(4);
+        let was = h.state().canvas.gen_seq;
+        h.state_mut().cam.op.as_mut().unwrap().op.climb ^= true;
+        for _ in 0..60 {
+            h.run_steps(1);
+        }
+        assert!(h.state().canvas.gen_seq > was, "a change shows");
+        let was = h.state().canvas.gen_seq;
+        h.get_by_label("Cancel").click();
+        for _ in 0..60 {
+            h.run_steps(1);
+        }
+        assert!(h.state().canvas.gen_seq > was, "Cancel shows the old one again");
+    }
+}
+
+/// File › Setup Sheet… names the files as the export window does, and Save Preview Image shows only what is cut.
+#[test]
+fn switched_off_toolpaths_are_not_in_the_preview_and_the_setup_sheet_names_the_part() {
+    let mut h = app();
+    let a = h.state_mut();
+    let ids: Vec<i32> = (0..2).map(|k| a.canvas.doc.add(make_rect(k as f64 * 5.0 + 1.0, 1.0, k as f64 * 5.0 + 4.0, 4.0), None)).collect();
+    a.canvas.doc.ops = vec![profile("Left", &[ids[0]]), profile("Right", &[ids[1]])];
+    a.name = "job".into();
+    a.canvas.mutated();
+    a.full_gen();
+    let png = |a: &App| crate::setupsheet::preview_png(&a.canvas.doc, a.gen.as_ref().unwrap(), 50_000);
+    let both = png(a).unwrap();
+    assert!(!a.shown_setup_sheet().unwrap().contains("job_Left"));
+    a.canvas.doc.ops[1].visible = false;
+    assert_ne!(png(a).unwrap(), both);
+    assert!(a.shown_setup_sheet().unwrap().contains("job_Left"));
+    a.canvas.doc.ops[0].visible = false;
+    assert!(png(a).is_none());
+}

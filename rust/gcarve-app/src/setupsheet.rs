@@ -11,10 +11,15 @@ use gcarve_core::sim::{shade, simulate};
 
 /// The carved board of the active sheet as straight RGBA (top row first; through cuts transparent), simulated on
 /// about `cells` grid cells, + where it sits on the board. None when nothing cuts.
+/// Without the toolpaths switched off in the list: they are not cut.
 pub fn carved(d: &Document, g: &Generated, cells: usize) -> Option<(Vec<u8>, u32, u32, [f64; 4])> {
+    carved_of(d, g, cells, &|op| op.visible)
+}
+
+fn carved_of(d: &Document, g: &Generated, cells: usize, cut: &dyn Fn(&gcarve_core::document::Op) -> bool) -> Option<(Vec<u8>, u32, u32, [f64; 4])> {
     let eff: Vec<_> = (0..d.tools.len()).map(|i| pipeline::tool_for_cut(d, i)).collect();
     let mut paths = Vec::new();
-    for (op, ps) in d.ops.iter().zip(&g.paths) {
+    for (op, ps) in d.ops.iter().zip(&g.paths).filter(|(op, _)| cut(op)) {
         for tp in ps {
             let ti = if tp.tool >= 0 { tp.tool } else { op.tool };
             if let Some(t) = usize::try_from(ti).ok().and_then(|i| eff.get(i)) {
@@ -32,7 +37,7 @@ pub fn carved(d: &Document, g: &Generated, cells: usize) -> Option<(Vec<u8>, u32
 
 /// The shaded simulation of one sheet as a PNG data URI + where it sits on the board.
 fn picture(d: &Document, g: &Generated) -> SheetPicture {
-    let (rgba, nx, ny, at) = carved(d, g, 400_000)?; // small enough to keep the HTML light
+    let (rgba, nx, ny, at) = carved_of(d, g, 400_000, &|_| true)?; // `g` holds only what the export picked; small enough to keep the HTML light
     Some((format!("data:image/png;base64,{}", base64(&png(&rgba, nx, ny)?)), at))
 }
 

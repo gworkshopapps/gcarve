@@ -1271,7 +1271,7 @@ impl App {
             }
             ("setupsheet", _) => {
                 self.full_gen();
-                if let Some(html) = self.setup_sheet(0.0, &[], &pipeline::Pick::shown(&self.canvas.doc), &self.name) {
+                if let Some(html) = self.shown_setup_sheet() {
                     self.message = crate::setupsheet::open(&self.name, &html);
                 }
             }
@@ -1814,6 +1814,9 @@ impl eframe::App for App {
         // what is drawn: only what is wanted now. `want` also keeps what is already worked out, and drawing that too
         // left every toolpath on the drawing after a visit to Simulate or Export (UX review 2026-11-27)
         let shown = want.clone();
+        // a form that changed nothing yet shows the project's own toolpath: nothing to work out again when it opens or
+        // is cancelled (ticket #526: in Simulate that was every toolpath, each time)
+        let draft = draft.filter(|(i, op)| i.is_none_or(|i| self.canvas.doc.ops.get(i) != Some(op)));
         let fresh = self.gen_rev == self.canvas.rev && draft == self.gen_draft;
         if fresh {
             for (w, c) in want.iter_mut().zip(&self.gen_cov) {
@@ -2165,7 +2168,7 @@ impl eframe::App for App {
         if self.frame >= 2 && self.pending_dialog == "setupsheet" && self.gen.is_some() {
             self.pending_dialog.clear(); // dev: GCARVE_DIALOG=setupsheet writes the sheet (no browser) and prints its path
             let path = std::env::temp_dir().join("gcarve-shot-setup.html");
-            if let Some(html) = self.setup_sheet(0.0, &[], &pipeline::Pick::shown(&self.canvas.doc), &self.name) {
+            if let Some(html) = self.shown_setup_sheet() {
                 let _ = std::fs::write(&path, html);
                 println!("setup sheet: {}", path.display());
             }
@@ -3047,13 +3050,16 @@ impl App {
     /// What the files' names start with. A part of the job says which part: exported one after the other, "01_<bit>"
     /// of the second toolpath would write over the first one's.
     fn export_name(&self, d: &ExportDlg) -> String {
+        self.part_name(&d.pick, &d.group)
+    }
+    fn part_name(&self, pick: &pipeline::Pick, group: &Option<String>) -> String {
         let ops = &self.canvas.doc.ops;
-        let picked: Vec<&str> = ops.iter().enumerate().filter(|(i, _)| d.pick.has(*i)).map(|(_, o)| o.name.as_str()).collect();
-        let part = match (&d.group, picked.as_slice()) {
+        let picked: Vec<&str> = ops.iter().enumerate().filter(|(i, _)| pick.has(*i)).map(|(_, o)| o.name.as_str()).collect();
+        let part = match (group, picked.as_slice()) {
             (_, p) if p.len() == ops.len() => return self.name.clone(),
-            (Some(g), _) if !g.is_empty() && ops.iter().enumerate().all(|(i, o)| d.pick.has(i) == (o.op_group == *g)) => g.clone(),
+            (Some(g), _) if !g.is_empty() && ops.iter().enumerate().all(|(i, o)| pick.has(i) == (o.op_group == *g)) => g.clone(),
             // (one file per toolpath: each file's own name says it)
-            _ if d.pick.each => return self.name.clone(),
+            _ if pick.each => return self.name.clone(),
             (_, []) => return self.name.clone(),
             (_, [one]) => one.to_string(),
             (_, [first, rest @ ..]) => format!("{first}-and-{}-more", rest.len()),
@@ -3079,6 +3085,12 @@ impl App {
     }
 
     /// The setup sheet for an export with these settings (File ▸ Setup Sheet…, the Export dialog's box).
+    /// File › Setup Sheet…: what the export window would write now, under the same file names
+    fn shown_setup_sheet(&self) -> Option<String> {
+        let pick = pipeline::Pick::shown(&self.canvas.doc);
+        self.setup_sheet(0.0, &[], &pick, &self.part_name(&pick, &None))
+    }
+
     fn setup_sheet(&self, raise: f64, names: &[String], pick: &pipeline::Pick, name: &str) -> Option<String> {
         let gen = self.gen.as_ref()?;
         let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));

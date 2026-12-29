@@ -1,4 +1,5 @@
 {
+"Finishing tool": "仕上げ工具",
 "Finishing depth per pass": "仕上げの1パスの深さ",
 "0 = in one go": "0 = 一度に",
 "Where the finishing bit would meet more wood than this at once, it goes down in steps first. For small bits in deep carvings.": "仕上げビットが一度にこれより多くの木に当たる所では、先に段階的に下げて削ります。深い彫刻での細いビット向けです。",

@@ -320,3 +320,67 @@ fn sample() {
     let Ok(out) = std::env::var("GCARVE_OAK_OUT") else { return };
     std::fs::write(out, gcarve_core::project::save_project(&with(8.0, Op { clear_more: vec![1], clear_down: vec![1.5 * MM], finish_down: MM, ..op() }))).unwrap();
 }
+
+/// Where the time of a 3D job goes (ticket #526): cutting, feed moves that meet no wood, plunges through air, rapids.
+/// `cargo test --release -p gcarve-core --test relief_steps idle_time -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn idle_time() {
+    use gcarve_core::order::move_minutes;
+    let three = Op { clear_more: vec![1], clear_down: vec![1.5 * MM], ..op() };
+    for (what, size, o) in [("one roughing bit", 1.0, op()), ("two roughing bits", 1.0, three.clone()), ("two, finishing 1 mm a pass", 1.0, Op { finish_down: 1.0 * MM, ..three.clone() }), ("two, laps", 1.0, Op { rough_way: 1, ..three.clone() }), ("two, 9 x 6 in", 3.0, three.clone()), ("two, 9 x 6 in, finishing 1 mm", 3.0, Op { finish_down: 1.0 * MM, ..three })] {
+        let mut d = with(8.0, o);
+        (d.material.w, d.material.h) = (3.0 * size + 2.0, 2.0 * size + 2.0);
+        d.sheets = vec![d.material.clone()];
+        (d.reliefs[0].w, d.reliefs[0].h) = (3.0 * size, 2.0 * size);
+        let (nx, ny) = ((d.material.w / S) as usize + 1, (d.material.h / S) as usize + 1);
+        let mut top = vec![0.0f64; nx * ny];
+        println!("{what}");
+        for tp in &regenerate(&d).paths[0] {
+            let t = &d.tools[if tp.tool >= 0 { tp.tool } else { 2 } as usize];
+            let (rad, k) = (t.diameter / 2.0, (t.diameter / 2.0 / S).ceil() as i64);
+            let min = move_minutes(tp, tp.feed_xy, tp.feed_z, gcarve_core::pipeline::motion(&d));
+            let (mut cutting, mut idle, mut air, mut rapid, mut plunges, mut longest) = (0.0, 0.0, 0.0, 0.0, 0, 0.0f64);
+            let mut p = [f64::NAN; 3];
+            for (m, min) in tp.moves.iter().zip(min) {
+                let q = [m.x.unwrap_or(p[0]), m.y.unwrap_or(p[1]), m.z.unwrap_or(p[2])];
+                let l = (q[0] - p[0]).hypot(q[1] - p[1]);
+                if m.kind == MoveType::Rapid {
+                    rapid += min;
+                } else if p[0].is_finite() {
+                    let n = (l.max(q[2] - p[2]).max(p[2] - q[2]) / S).ceil().max(1.0) as usize;
+                    let mut met = 0;
+                    for a in 1..=n {
+                        let f = a as f64 / n as f64;
+                        let (x, y, z) = (p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f);
+                        let (ci, cj) = ((x / S).round() as i64, (y / S).round() as i64);
+                        let mut hit = false;
+                        for (u, v) in (-k..=k).flat_map(|j| (-k..=k).map(move |i| (ci + i, cj + j))) {
+                            let r = (u as f64 * S - x).hypot(v as f64 * S - y);
+                            if u >= 0 && v >= 0 && u < nx as i64 && v < ny as i64 && r <= rad {
+                                let (zz, w) = (z + if t.kind == ToolType::EndMill { 0.0 } else { t.ball_rise(r) }, &mut top[v as usize * nx + u as usize]);
+                                hit |= zz < *w - 1e-4;
+                                *w = w.min(zz);
+                            }
+                        }
+                        met += hit as usize;
+                    }
+                    let free = min * (n - met) as f64 / n as f64;
+                    cutting += min - free;
+                    if l < 1e-9 && q[2] < p[2] {
+                        air += free;
+                        plunges += 1;
+                    } else {
+                        idle += free;
+                        if met == 0 {
+                            longest = longest.max(l);
+                        }
+                    }
+                }
+                p = q;
+            }
+            let all = cutting + idle + air + rapid;
+            println!("   {:14} {all:6.1} min: cutting {cutting:6.1}, feed without wood {idle:5.2} (longest move {longest:.2} in), {plunges:4} plunges through air {air:5.2}, rapids {rapid:5.2}", tp.name);
+        }
+    }
+}

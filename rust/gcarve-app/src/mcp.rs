@@ -1022,6 +1022,14 @@ mod tests {
         let g = call_tool(&mut app, "export_gcode", json!({}));
         let g = g["content"][0]["text"].as_str().unwrap();
         assert!(g.contains("M5") || g.contains("M05"), "spindle off in the files");
+        assert!(!g.contains("NOT in the files"));
+        // switched off in the list: named, and its cuts are not in the files (as the export window does it)
+        let all = g.matches("\n--- ").count();
+        app.0.doc.ops[1].visible = false;
+        let off = call_tool(&mut app, "export_gcode", json!({"max_chars": 9_999_999}));
+        let off = off["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(off.contains(&format!("NOT in the files: {}\n", app.0.doc.ops[1].name)) && off.matches("\n--- ").count() < all, "{off}");
+        app.0.doc.ops[1].visible = true;
 
         let shot = call_tool(&mut app, "show_drawing", json!({}));
         assert_eq!(shot["content"][0]["mimeType"], "image/png");

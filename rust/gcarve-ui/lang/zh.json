@@ -1,4 +1,5 @@
 {
+"Finishing tool": "精加工刀具",
 "Finishing depth per pass": "精加工每层深度",
 "0 = in one go": "0 = 一次到位",
 "Where the finishing bit would meet more wood than this at once, it goes down in steps first. For small bits in deep carvings.": "如果精加工刀具一次遇到的木料会超过此值，就先分层下切。适合用小刀具做深雕刻。",

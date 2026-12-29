@@ -849,12 +849,13 @@ fn a_model_picked_on_the_drawing_is_cut_out_viewed_in_3d_and_finished_with_laps(
     assert!(h.state_mut().test_design3d(), "Design shows the models in 3D");
     h.state_mut().test_push("design3d");
     h.run_steps(4);
-    // the 3D toolpath: laps following the outline, only where the model stands (Esc lets go of the outline first)
+    // the 3D toolpath: laps following the outline, only where the model stands (Esc lets go of the outline first);
+    // the form goes in the order of the work: the roughing's "Rows" stands before the finishing's
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.state_mut().test_push("kind:7");
     h.run_steps(4);
-    for (combo, choice) in [("Rows", "Laps following the outline"), ("The model's box", "Only where the model stands"), ("Rows", "Laps following the model")] {
+    for (combo, choice) in [("Rows", "Laps following the model"), ("Rows", "Laps following the outline"), ("The model's box", "Only where the model stands")] {
         let c = nodes(&h).into_iter().find(|n| n.role == accesskit::Role::ComboBox && n.value == combo).unwrap_or_else(|| panic!("no {combo:?} drop-down"));
         if let Some(node) = h.root().query_all(by()).find(|n| format!("{:?}", n.accesskit_node().id()) == c.id) {
             node.scroll_to_me();

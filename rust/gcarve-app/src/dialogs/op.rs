@@ -325,9 +325,18 @@ impl OpDialog {
         (self.op.photo_w, self.op.photo_h) = (w as u32, h as u32);
     }
 
+    /// The toolpath as the form has it; exactly the project's own while nothing was changed (a form rounds what it shows).
+    fn result(&self, doc: &Document) -> Op {
+        let op = self.apply(doc);
+        match &self.orig {
+            Some(o) if op == *o || op == Self::from_op(doc, o.clone(), self.index, &[]).apply(doc) => o.clone(),
+            _ => op,
+        }
+    }
+
     /// The toolpath as currently set (for the live preview): its index when editing, None = new; None when it has no shapes yet
     pub fn draft(&self, doc: &Document) -> Option<(Option<usize>, Op)> {
-        let op = self.apply(doc);
+        let op = self.result(doc);
         // an index an Undo took away is a new toolpath, as OK treats it (error #369: the previews indexed past `want`)
         let index = self.index.filter(|&i| i < doc.ops.len());
         (matches!(op.kind, OpType::Relief | OpType::Imported) || !doc.op_shape_ids(&op).is_empty()).then_some((index, op))
@@ -550,7 +559,95 @@ impl OpDialog {
                             ui.end_row();
                         }
                     }
-                    ui.label(i18n::t("Tool"));
+                    // in the order it is cut: the model, the roughing bits, then the finishing bit and how it goes (ticket #526)
+                    if is_relief {
+                        ui.label(i18n::t("3D model"));
+                        let mut names: Vec<(i32, String)> = doc.reliefs.iter().map(|r| (r.id, r.name.clone())).collect();
+                        if names.len() > 1 {
+                            names.insert(0, (gcarve_core::relief::ALL_MODELS, i18n::t("All models combined").to_string()));
+                        }
+                        let refs: Vec<(i32, &str)> = names.iter().map(|(i, s)| (*i, s.as_str())).collect();
+                        if refs.is_empty() {
+                            ui.label(RichText::new(i18n::t("No 3D models: import an STL in Toolpaths > 3D Models")).color(crate::theme::orange()));
+                        } else {
+                            if !refs.iter().any(|(i, _)| *i == self.op.relief) {
+                                self.op.relief = refs[0].0;
+                            }
+                            combo(ui, "relief", &mut self.op.relief, &refs, col);
+                        }
+                        ui.end_row();
+                        ui.label(i18n::t("Roughing"));
+                        crate::widgets::checkbox(ui, &mut self.op.rough, i18n::t("Rough out in layers first"));
+                        ui.end_row();
+                        let rough = self.op.rough;
+                        ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing tool")));
+                        ui.add_enabled_ui(rough, |ui| tool_combo(ui, "rough-tool", &mut self.op.clear_tool, &doc.tools, None, col));
+                        ui.end_row();
+                        ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing path")));
+                        ui.add_enabled_ui(rough, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(col);
+                                combo(ui, "rough-way", &mut self.op.rough_way, &[(0, i18n::t("Rows")), (1, i18n::t("Laps following the model"))], 220.0);
+                                if self.op.rough_way == 1 {
+                                    hint(ui, i18n::t("Laps go round the model's shape at each depth, from the inside out, at most half the bit apart."));
+                                }
+                            });
+                        });
+                        ui.end_row();
+                        ui.add_enabled(rough, egui::Label::new(unit_label(i18n::t("Rough pass depth"), doc)));
+                        ui.add_enabled_ui(rough, |ui| {
+                            ui.horizontal(|ui| {
+                                crate::units::num_field(ui, "rough-step", &mut self.rough_step, doc, true, 110.0);
+                                hint(ui, i18n::t("0 = tool's"));
+                            });
+                        });
+                        ui.end_row();
+                        if rough && self.op.clear_tool >= 0 {
+                            self.more_steps.resize(self.op.clear_more.len(), String::new());
+                            for (k, (t, step)) in self.op.clear_more.iter_mut().zip(&mut self.more_steps).enumerate() {
+                                ui.label(i18n::t("then"));
+                                tool_combo(ui, &format!("rough-{k}"), t, &doc.tools, Some(i18n::t("None (take this bit out)")), col);
+                                ui.end_row();
+                                ui.label(unit_label(i18n::t("Its pass depth"), doc));
+                                ui.horizontal(|ui| {
+                                    crate::units::num_field(ui, &format!("rough-step-{k}"), step, doc, true, 110.0);
+                                    hint(ui, i18n::t("0 = tool's"));
+                                });
+                                ui.end_row();
+                            }
+                            let keep: Vec<bool> = self.op.clear_more.iter().map(|&t| t >= 0).collect();
+                            let mut k = keep.iter();
+                            self.op.clear_more.retain(|_| *k.next().unwrap());
+                            let mut k = keep.iter();
+                            self.more_steps.retain(|_| *k.next().unwrap());
+                            let mut add = -1;
+                            ui.label("");
+                            ui.vertical(|ui| {
+                                ui.set_width(col);
+                                tool_combo(ui, "rough-add", &mut add, &doc.tools, Some(i18n::t("Add a smaller roughing bit…")), col);
+                                if !self.op.clear_more.is_empty() {
+                                    hint(ui, i18n::t("Each smaller bit clears only what the bits before it could not reach, in layers of its own pass depth."));
+                                }
+                            });
+                            ui.end_row();
+                            if add >= 0 {
+                                self.op.clear_more.push(add);
+                                self.more_steps.push(crate::units::text(doc, 0.0));
+                            }
+                        }
+                        ui.add_enabled(rough, egui::Label::new(i18n::t("Rough stepover (%)")));
+                        ui.add_enabled(rough, crate::widgets::SpinBox::new(&mut self.rough_pct, 10..=100));
+                        ui.end_row();
+                        ui.add_enabled(rough, egui::Label::new(unit_label(i18n::t("Rough allowance"), doc)));
+                        ui.add_enabled_ui(rough, |ui| {
+                            ui.horizontal(|ui| {
+                                self.f.ui(ui, "allowance", doc);
+                                hint(ui, i18n::t("left for the finishing pass"));
+                            });
+                        });
+                        ui.end_row();
+                    }
+                    ui.label(if is_relief { i18n::t("Finishing tool") } else { i18n::t("Tool") });
                     ui.horizontal(|ui| {
                         tool_combo(ui, "tool", &mut self.op.tool, &doc.tools, None, (wide - 70.0).min(280.0)); // room for Bits… beside it
                         if ui.button(i18n::t("Bits…")).on_hover_text(i18n::t("Open the Tool Library: add a bit from the database or a new one")).clicked() {
@@ -683,21 +780,6 @@ impl OpDialog {
                         return;
                     }
                     if is_relief {
-                        ui.label(i18n::t("3D model"));
-                        let mut names: Vec<(i32, String)> = doc.reliefs.iter().map(|r| (r.id, r.name.clone())).collect();
-                        if names.len() > 1 {
-                            names.insert(0, (gcarve_core::relief::ALL_MODELS, i18n::t("All models combined").to_string()));
-                        }
-                        let refs: Vec<(i32, &str)> = names.iter().map(|(i, s)| (*i, s.as_str())).collect();
-                        if refs.is_empty() {
-                            ui.label(RichText::new(i18n::t("No 3D models: import an STL in Toolpaths > 3D Models")).color(crate::theme::orange()));
-                        } else {
-                            if !refs.iter().any(|(i, _)| *i == self.op.relief) {
-                                self.op.relief = refs[0].0;
-                            }
-                            combo(ui, "relief", &mut self.op.relief, &refs, col);
-                        }
-                        ui.end_row();
                         ui.label(i18n::t("Finish stepover (%)"));
                         ui.horizontal(|ui| {
                             ui.add(crate::widgets::SpinBox::new(&mut self.stepover_pct, 2..=100));
@@ -749,76 +831,6 @@ impl OpDialog {
                                 });
                             }
                             hint(ui, i18n::t("Rows leave steep sides stepped. Add a second 3D toolpath with this on: it goes round the model one lap per step down (the stepover above), and cuts only the steep sides the rows left rough."));
-                        });
-                        ui.end_row();
-                        ui.label(i18n::t("Roughing"));
-                        crate::widgets::checkbox(ui, &mut self.op.rough, i18n::t("Rough out in layers first"));
-                        ui.end_row();
-                        let rough = self.op.rough;
-                        ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing tool")));
-                        ui.add_enabled_ui(rough, |ui| tool_combo(ui, "rough-tool", &mut self.op.clear_tool, &doc.tools, None, col));
-                        ui.end_row();
-                        ui.add_enabled(rough, egui::Label::new(i18n::t("Roughing path")));
-                        ui.add_enabled_ui(rough, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(col);
-                                combo(ui, "rough-way", &mut self.op.rough_way, &[(0, i18n::t("Rows")), (1, i18n::t("Laps following the model"))], 220.0);
-                                if self.op.rough_way == 1 {
-                                    hint(ui, i18n::t("Laps go round the model's shape at each depth, from the inside out, at most half the bit apart."));
-                                }
-                            });
-                        });
-                        ui.end_row();
-                        ui.add_enabled(rough, egui::Label::new(unit_label(i18n::t("Rough pass depth"), doc)));
-                        ui.add_enabled_ui(rough, |ui| {
-                            ui.horizontal(|ui| {
-                                crate::units::num_field(ui, "rough-step", &mut self.rough_step, doc, true, 110.0);
-                                hint(ui, i18n::t("0 = tool's"));
-                            });
-                        });
-                        ui.end_row();
-                        if rough && self.op.clear_tool >= 0 {
-                            self.more_steps.resize(self.op.clear_more.len(), String::new());
-                            for (k, (t, step)) in self.op.clear_more.iter_mut().zip(&mut self.more_steps).enumerate() {
-                                ui.label(i18n::t("then"));
-                                tool_combo(ui, &format!("rough-{k}"), t, &doc.tools, Some(i18n::t("None (take this bit out)")), col);
-                                ui.end_row();
-                                ui.label(unit_label(i18n::t("Its pass depth"), doc));
-                                ui.horizontal(|ui| {
-                                    crate::units::num_field(ui, &format!("rough-step-{k}"), step, doc, true, 110.0);
-                                    hint(ui, i18n::t("0 = tool's"));
-                                });
-                                ui.end_row();
-                            }
-                            let keep: Vec<bool> = self.op.clear_more.iter().map(|&t| t >= 0).collect();
-                            let mut k = keep.iter();
-                            self.op.clear_more.retain(|_| *k.next().unwrap());
-                            let mut k = keep.iter();
-                            self.more_steps.retain(|_| *k.next().unwrap());
-                            let mut add = -1;
-                            ui.label("");
-                            ui.vertical(|ui| {
-                                ui.set_width(col);
-                                tool_combo(ui, "rough-add", &mut add, &doc.tools, Some(i18n::t("Add a smaller roughing bit…")), col);
-                                if !self.op.clear_more.is_empty() {
-                                    hint(ui, i18n::t("Each smaller bit clears only what the bits before it could not reach, in layers of its own pass depth."));
-                                }
-                            });
-                            ui.end_row();
-                            if add >= 0 {
-                                self.op.clear_more.push(add);
-                                self.more_steps.push(crate::units::text(doc, 0.0));
-                            }
-                        }
-                        ui.add_enabled(rough, egui::Label::new(i18n::t("Rough stepover (%)")));
-                        ui.add_enabled(rough, crate::widgets::SpinBox::new(&mut self.rough_pct, 10..=100));
-                        ui.end_row();
-                        ui.add_enabled(rough, egui::Label::new(unit_label(i18n::t("Rough allowance"), doc)));
-                        ui.add_enabled_ui(rough, |ui| {
-                            ui.horizontal(|ui| {
-                                self.f.ui(ui, "allowance", doc);
-                                hint(ui, i18n::t("left for the finishing pass"));
-                            });
                         });
                         ui.end_row();
                         ui.label("");
@@ -1301,7 +1313,10 @@ impl OpDialog {
             }
         }
         if ok {
-            let op = self.apply(&host.canvas.doc);
+            let op = self.result(&host.canvas.doc);
+            if self.index.is_some_and(|i| host.canvas.doc.ops.get(i) == Some(&op)) {
+                return false; // nothing changed: no undo step, nothing to work out again
+            }
             host.canvas.doc.checkpoint();
             match self.index {
                 Some(i) if i < host.canvas.doc.ops.len() => host.canvas.doc.ops[i] = op,

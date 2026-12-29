@@ -7,6 +7,6 @@ A="${1:-aarch64}"
 docker run --rm --platform $P -v "$OUT:/out" debian:bookworm-slim sh -ec "
   apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb xauth libgl1 libegl1 libgl1-mesa-dri \
     libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 >/dev/null
-  cd /out/GCarve-$VERSION-Linux-$A
+  tar -C /tmp -xzf /out/GCarve-$VERSION-Linux-$A.tar.gz && cd /tmp/GCarve-$VERSION-Linux-$A
   GCARVE_SHOT=/out/shot-linux-$A.png LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -s '-screen 0 1400x900x24' ./gcarve samples/showcase.tlp"
 test -s "$OUT/shot-linux-$A.png" && echo "PASS Linux $A" || { echo "FAIL Linux $A"; exit 1; }
