@@ -704,7 +704,7 @@ pub fn post_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         }
         // each file its own job's (every sheet has its own); a combined file's jobs share one (pipeline::post_files)
         // (only where the file is G-code: "G55" is no line of a ShopBot, Roland or Heidenhain program)
-        if let Some(f) = jobs.get(if combined { 0 } else { k }).map(|j| j.fixture).filter(|f| (54..=59).contains(f) && def.rapid.to_ascii_uppercase().contains("G0")) {
+        if let Some(f) = jobs.get(if combined { 0 } else { k }).map(|j| j.fixture).filter(|f| (54..=59).contains(f) && writes_fixture(def)) {
             o.text = with_fixture(&o.text, f);
         }
     }
@@ -784,6 +784,12 @@ fn y_to_a(line: &str, along_y: bool) -> String {
         });
     }
     out
+}
+
+/// Can this style name a work offset (G54..G59)? "G55" is no line of a ShopBot, Roland or Heidenhain program, and the
+/// plasma styles write none.
+pub fn writes_fixture(d: &PostDef) -> bool {
+    d.plasma.is_empty() && d.rapid.to_ascii_uppercase().contains("G0")
 }
 
 /// Does a file in this style ever switch the spindle on?
@@ -889,7 +895,8 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         // what comes after the change itself: a lift before it says nothing about the new bit, which may just have been
         // touched off on the board
         let lines: Vec<&str> = getlines(&change).collect();
-        let after = match lines.iter().rposition(|l| m_code(l, &[6])) {
+        // (a change without M6: from the line that calls the bit on)
+        let after = match lines.iter().rposition(|l| m_code(l, &[6])).or_else(|| lines.iter().rposition(|l| l.contains("{TOOLNUM"))) {
             Some(k) => lines[k..].join("\n"),
             None => format!("{}\n{change}", def.header),
         };
@@ -1324,7 +1331,7 @@ fn build_library() -> Vec<PostDef> {
         crlf: true,
         axis_scale: [1.0, 1.0, -1.0],
         feed_scale: 1.0 / 60.0,
-        feed_decimals: 1,
+        feed_decimals: if inch { 3 } else { 2 }, // a second's worth: 4 in/min is 0.067, which one decimal made 6
         header: if inch { "M90\nG90\nG17\nG70\nG74\n".into() } else { "M90\n//{FILENAME}\nG17\nG90\nG75\nG00 X0. Y0.\n".into() },
         tool_change: "M22\nG00 T{TOOLNUM}\nG97 S{RPM}\nG00 Z{ZH}\nG00 X{XH} Y{YH}\nM12\n".into(),
         rapid: "G00 {X} {Y} {Z}".into(),

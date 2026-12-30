@@ -44,11 +44,13 @@ pub struct ToolsDialog {
     base: Vec<Tool>,
     /// bits deleted, by the number they had: an open toolpath form follows (`Dialogs::ui`)
     pub removed: Vec<i32>,
+    /// (old, new) bits swapped since the last frame: an open toolpath form follows
+    pub swapped: Vec<(i32, i32)>,
 }
 
 impl ToolsDialog {
     pub fn new(doc: &Document, cur: usize) -> Self {
-        let mut d = ToolsDialog { cur: 0, name: String::new(), group: String::new(), kind: ToolType::EndMill, flutes: "2".into(), rpm: String::new(), slot: String::new(), f: Fields::new(doc), p_material: doc.material.kind.clone(), p_rpm: String::new(), browser: Default::default(), share_one: Default::default(), share_all: Default::default(), query: String::new(), loaded_key: String::new(), editing: false, dirty_since: None, typed_since: None, base: doc.tools.clone(), removed: Vec::new() };
+        let mut d = ToolsDialog { cur: 0, name: String::new(), group: String::new(), kind: ToolType::EndMill, flutes: "2".into(), rpm: String::new(), slot: String::new(), f: Fields::new(doc), p_material: doc.material.kind.clone(), p_rpm: String::new(), browser: Default::default(), share_one: Default::default(), share_all: Default::default(), query: String::new(), loaded_key: String::new(), editing: false, dirty_since: None, typed_since: None, base: doc.tools.clone(), removed: Vec::new(), swapped: Vec::new() };
         d.load(doc, cur);
         d
     }
@@ -184,6 +186,8 @@ impl ToolsDialog {
             Import,
             Export,
             AddBit(Box<Tool>),
+            /// this catalog bit takes the current one's place in every toolpath
+            SwapBit(Box<Tool>),
             /// a drawn side profile for this bit (None = back to the plain shape)
             Form(Option<Vec<gcarve_core::geom::Pt>>),
         }
@@ -247,7 +251,14 @@ impl ToolsDialog {
                     ui.horizontal(|ui| {
                         if ui.add(crate::widgets::Button::new(i18n::t("Add a bit…")).primary(true)).tip(i18n::t("Pick the kind and the size, then add a plain bit or a maker's exact one (Whiteside, Amana, SpeTool, Onsrud and more)")).clicked() {
                             self.browser.mm = doc.bare_unit_in > 0.0 && doc.bare_unit_in < 0.1;
-                            self.browser.open = true;
+                            self.browser.open_all();
+                        }
+                        let t = doc.tools.get(self.cur);
+                        if ui.add_enabled(t.is_some_and(crate::bitbrowser::has_similar), egui::Button::new(i18n::t("Similar bits…"))).tip(i18n::t("Bits of other makers with the kind and size of the selected one, and longer or shorter ones: look, add, or use one instead")).clicked() {
+                            if let Some(t) = t {
+                                self.browser.mm = doc.bare_unit_in > 0.0 && doc.bare_unit_in < 0.1;
+                                self.browser.open_like(t, deepest_cut(doc, self.cur), used(self.cur));
+                            }
                         }
                     });
                     ui.horizontal(|ui| {
@@ -515,7 +526,7 @@ impl ToolsDialog {
             });
         });
         if let Some(t) = self.browser.ui(ctx) {
-            act = Some(Act::AddBit(Box::new(t)));
+            act = Some(if self.browser.swap { Act::SwapBit(Box::new(t)) } else { Act::AddBit(Box::new(t)) });
         }
         // an edit still waiting for a pause goes in before anything else changes the form or the list
         let now = ctx.input(|i| i.time);
@@ -622,6 +633,15 @@ impl ToolsDialog {
                 self.load(doc, n);
                 saved = true;
             }
+            Some(Act::SwapBit(t)) => {
+                doc.checkpoint();
+                let old = self.cur as i32;
+                let n = swap_bit(doc, self.cur, *t);
+                self.swapped.push((old, n as i32));
+                *host.message = i18n::tf("“{bit}” is now used instead. Undo takes it back.", &[("bit", &doc.tools[n].name)]);
+                self.load(doc, n);
+                saved = true;
+            }
             Some(Act::Import) => host.files.pick_into(ctx, i18n::t("Bit library (tools.json, .vtdb)"), &["json", "tools", "vtdb"], "tools"),
             Some(Act::Export) => crate::files::save("tools.json", gcarve_core::project::tool_library_to_json(&doc.tools).into_bytes(), host.files.msg_tx.clone()),
             _ => {}
@@ -642,6 +662,52 @@ impl ToolsDialog {
 }
 
 /// A Vectric tool database was read (desktop at once, the browser a moment later)
+/// How deep the project cuts with bit `i` (inches): what its cutting length has to reach. 0 = nothing cuts with it, or
+/// the depth follows the shape (V-carving, 3D).
+fn deepest_cut(doc: &Document, i: usize) -> f64 {
+    use gcarve_core::document::OpType::*;
+    if doc.tools.get(i).is_none_or(|t| t.kind == ToolType::VBit) {
+        return 0.0;
+    }
+    let i = i as i32;
+    let depth = |o: &gcarve_core::document::Op| match o.kind {
+        Profile | Pocket | Drill | Bore if o.tool == i || o.clear_tools().any(|t| t == i) => o.depth,
+        VCarve if o.clear_tools().any(|t| t == i) => o.start_depth + o.flat_depth,
+        _ => 0.0,
+    };
+    doc.ops.iter().map(depth).fold(0.0, f64::max)
+}
+
+/// The catalog bit `t` in the place of bit `i` in every toolpath, clearing passes too; returns its number. The old bit
+/// stays in the library. One that is there already is taken as it is, with the feeds the person gave it, unless its size
+/// was changed since: a copy keeps the catalog number it was made from. On a tool changer a bit without a slot takes the
+/// old one's over, as it is the one that goes into the holder.
+fn swap_bit(doc: &mut Document, i: usize, mut t: Tool) -> usize {
+    let same = |x: &Tool| x.kind == t.kind && x.form.is_empty() && [(x.diameter, t.diameter), (x.angle, t.angle), (x.radius, t.radius)].iter().all(|(a, b)| (a - b).abs() < 1e-4);
+    let n = match doc.tools.iter().position(|x| !t.catalog.is_empty() && x.catalog == t.catalog && same(x)) {
+        Some(n) => n,
+        None => {
+            let s = pipeline::suggest(doc, &t);
+            (t.feed_xy, t.feed_z, t.stepdown, t.rpm) = (s.feed_xy, s.feed_z, s.stepdown, s.rpm);
+            doc.tools.push(t);
+            doc.tools.len() - 1
+        }
+    };
+    if n != i && toollib::machine_slots(doc) > 0 && doc.tools[n].slot == 0 {
+        doc.tools[n].slot = std::mem::take(&mut doc.tools[i].slot);
+        let slots = toollib::machine_slots(doc);
+        toollib::assign_slots(&mut doc.tools, n, slots); // the old one had none either
+    }
+    let (from, to) = (i as i32, n as i32);
+    for op in &mut doc.ops {
+        if op.tool == from {
+            op.tool = to;
+        }
+        op.map_clear_tools(|t| if t == from { to } else { t });
+    }
+    n
+}
+
 pub fn vtdb_done(r: Result<(Vec<Tool>, usize), String>, host: &mut Host) {
     match r {
         Ok((tools, presets)) => {
@@ -835,5 +901,106 @@ mod tests {
         // and it survives a save
         let back = gcarve_core::project::load_project(&gcarve_core::project::save_project(&doc)).unwrap();
         assert!(back.tools[0].own_feeds && (pipeline::tool_for_cut(&back, 0).stepdown * 25.4 - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_similar_bit_takes_the_place_of_the_old_one_in_every_toolpath() {
+        use gcarve_core::document::{Op, OpType};
+        let cat = crate::catalog::get();
+        let long = cat.bits.iter().find(|b| b.id == "whiteside-ru2100").expect("in the database");
+        let mut doc = Document::default();
+        doc.tools = vec![cat.bit_tool(long), Tool { name: "other".into(), ..Default::default() }];
+        doc.ops = vec![
+            Op { kind: OpType::Profile, tool: 0, depth: 0.75, ..Default::default() },
+            Op { kind: OpType::Pocket, tool: 1, clear_tool: 0, depth: 0.25, ..Default::default() },
+            Op { kind: OpType::Profile, tool: 1, depth: 0.9, ..Default::default() },
+        ];
+        assert_eq!(deepest_cut(&doc, 0), 0.75);
+        let mut b = crate::bitbrowser::BitBrowser::default();
+        b.open_like(&doc.tools[0], 0.75, 2);
+        let hits = b.test_hits();
+        assert!(hits.len() > 20, "a 1/4 in up-cut has many like it: {}", hits.len());
+        let same = |i: usize| (cat.bit_tool(&cat.bits[i]).diameter - 0.25).abs() < 0.004 && cat.bits[i].family == "end-mill-up" && cat.bits[i].id != "whiteside-ru2100";
+        assert!(hits.iter().all(|&i| same(i)));
+        b.open_like(&Tool { name: "1/4 down".into(), diameter: 0.25, ..Default::default() }, 0.0, 0);
+        assert!(b.test_hits().iter().all(|&i| cat.bits[i].part_number != "46202-K-LH") && cat.bits.iter().any(|b| b.part_number == "46202-K-LH"), "a left-hand bit needs the spindle to turn backwards");
+        let short = |i: usize| cat.bit_tool(&cat.bits[i]).cut_length > 0.0 && cat.bit_tool(&cat.bits[i]).cut_length < 0.7499;
+        let first = hits.iter().position(|&i| short(i)).expect("some are too short");
+        assert!(first > 0 && hits[first..].iter().all(|&i| short(i)), "the short ones come last");
+        // in its place: the profile and the clearing pass, nobody else's
+        let n = swap_bit(&mut doc, 0, cat.bit_tool(&cat.bits[hits[0]]));
+        assert_eq!((n, doc.tools.len()), (2, 3));
+        assert_eq!(doc.ops.iter().map(|o| (o.tool, o.clear_tool)).collect::<Vec<_>>(), [(2, -1), (1, 2), (1, -1)]);
+        assert!(doc.tools[2].feed_xy > 0.0 && doc.tools[2].rpm > 0);
+        // back to the first one: it is still there, not added again
+        assert_eq!(swap_bit(&mut doc, 2, cat.bit_tool(long)), 0);
+        assert_eq!((doc.tools.len(), doc.ops[0].tool, doc.ops[1].clear_tool), (3, 0, 0));
+    }
+
+    /// Review of 2026-12-30: with a full rack the new bit got no slot, and its file called another bit's T number.
+    #[test]
+    fn a_swapped_bit_takes_over_the_slot_and_never_an_edited_copy() {
+        use gcarve_core::document::{Op, OpType};
+        let cat = crate::catalog::get();
+        let bit = |id: &str| cat.bit_tool(cat.bits.iter().find(|b| b.id == id).expect("in the database"));
+        let mut doc = Document::default();
+        doc.tools = (1..=8).map(|k| Tool { name: format!("bit {k}"), slot: k, diameter: 0.25, ..Default::default() }).collect();
+        doc.material.machine = Some(gcarve_core::document::MachineLimits { name: "Changer".into(), tool_slots: 8, ..Default::default() });
+        doc.ops = vec![Op { kind: OpType::Profile, tool: 2, ..Default::default() }, Op { kind: OpType::Profile, tool: 4, ..Default::default() }];
+        let n = swap_bit(&mut doc, 2, bit("whiteside-ru2100"));
+        assert_eq!((doc.tools[n].slot, doc.tools[2].slot), (3, 0), "it goes where the old one was");
+        let slotless = |d: &Document| pipeline::machine_issues(d, &d.tools).iter().any(|s| s.contains("no slot"));
+        assert!(!slotless(&doc));
+        doc.tools[n].slot = 0;
+        assert!(slotless(&doc), "a bit without a slot is said before the export");
+        // a copy that was given another size is not that bit any more
+        let mut doc = Document::default();
+        doc.tools = vec![Tool { diameter: 0.25, ..Default::default() }, Tool { diameter: 0.5, ..bit("whiteside-ru2100") }];
+        doc.ops = vec![Op { tool: 0, ..Default::default() }];
+        let n = swap_bit(&mut doc, 0, bit("whiteside-ru2100"));
+        assert!((doc.tools[n].diameter - 0.25).abs() < 1e-6 && doc.ops[0].tool == n as i32, "{n}");
+    }
+
+    /// Every bit of the database: what is offered in its place cuts the same shape.
+    #[test]
+    fn similar_bits_are_the_same_kind_size_angle_and_radius_for_the_whole_database() {
+        let cat = crate::catalog::get();
+        let v = |f: &str| if f == "chamfer" { "v-bit".to_string() } else { f.to_string() };
+        let size = |b: &gcarve_core::catalog::Bit, x: Option<f64>| x.map(|x| if b.units == "mm" { x / 25.4 } else { x });
+        let mut browser = crate::bitbrowser::BitBrowser::default();
+        let (mut with, mut seen) = (0, std::collections::HashSet::new());
+        for b in &cat.bits {
+            // one of each shape: 31,000 times the whole list would take minutes
+            let t = cat.bit_tool(b);
+            if !seen.insert(format!("{} {:?} {:.3} {:?} {:?} {:?}", b.family, t.kind, t.diameter, b.angle_deg, size(b, b.corner_radius), size(b, b.tip_radius))) {
+                continue;
+            }
+            browser.open_like(&t, 0.0, 0);
+            let hits = browser.test_hits();
+            with += usize::from(!hits.is_empty());
+            for h in hits {
+                let (o, ot) = (&cat.bits[h], cat.bit_tool(&cat.bits[h]));
+                let near = |x: Option<f64>, y: Option<f64>, by: f64| match (x, y) { (Some(x), Some(y)) => (x - y).abs() <= by, (None, None) => true, _ => false };
+                assert!(v(&o.family) == v(&b.family) && ot.kind == t.kind, "{} ({}) for {} ({})", o.id, o.family, b.id, b.family);
+                assert!(near(size(o, o.corner_radius), size(b, b.corner_radius), 0.0041), "radius: {} for {}", o.id, b.id);
+                assert!(near(o.angle_deg, b.angle_deg, 1.51), "angle: {} for {}", o.id, b.id);
+            }
+        }
+        assert!(with > 500, "{with} of {} shapes have others like them", seen.len());
+    }
+
+    #[test]
+    fn similar_bits_keep_the_angle_and_the_tip() {
+        let cat = crate::catalog::get();
+        let mut b = crate::bitbrowser::BitBrowser::default();
+        let v = Tool { kind: ToolType::VBit, diameter: 0.5, angle: 60.0, ..Default::default() };
+        b.open_like(&v, 0.0, 0);
+        let hits = b.test_hits();
+        assert!(hits.len() > 3 && hits.iter().all(|&i| cat.bits[i].angle_deg.is_some_and(|a| (a - 60.0).abs() < 0.6)));
+        let tapered = cat.bits.iter().find(|b| b.family == "tapered-ball" && b.maker == "SpeTool").expect("in the database");
+        let t = cat.bit_tool(tapered);
+        b.open_like(&t, 0.0, 0);
+        assert!(b.test_hits().iter().all(|&i| (cat.bit_tool(&cat.bits[i]).radius - t.radius).abs() < 0.0021));
+        assert!(!crate::bitbrowser::has_similar(&Tool { kind: ToolType::Plasma, ..Default::default() }));
     }
 }

@@ -59,6 +59,102 @@ pub struct BitBrowser {
     makers: Vec<(String, usize)>,
     selected: Option<usize>,
     added: Vec<usize>,
+    /// "Similar bits": only bits like this one, best first
+    like: Option<Like>,
+    /// the bit handed out by `ui` takes the place of the one it is like (else it is only added)
+    pub swap: bool,
+}
+
+/// The bit others are looked up for
+struct Like {
+    tool: Tool,
+    /// how deep the project cuts with it (inches, 0 = not at all or not known)
+    need: f64,
+    /// toolpaths using it
+    used: usize,
+    hits: Vec<usize>,
+}
+
+/// Catalog families a bit may be replaced from, its own first
+fn families(t: &Tool) -> Vec<&str> {
+    if let Some(b) = get().bits.iter().find(|b| !t.catalog.is_empty() && b.id == t.catalog) {
+        // only its own family: the rows of the chips hold shapes that cut differently (cove and roundover, bowl and ogee)
+        return match b.family.as_str() {
+            "v-bit" => vec!["v-bit", "chamfer"],
+            "chamfer" => vec!["chamfer", "v-bit"],
+            f => vec![f],
+        };
+    }
+    let name = t.name.to_lowercase();
+    match t.kind {
+        ToolType::VBit => vec!["v-bit", "engraving", "chamfer"],
+        ToolType::BallNose if t.radius > 0.0 && t.radius < t.diameter / 2.0 - 1e-6 => vec!["bowl"],
+        ToolType::BallNose => vec!["ball-nose"],
+        ToolType::TaperedBall => vec!["tapered-ball"],
+        ToolType::RoundOver => vec!["roundover"],
+        ToolType::Plasma => Vec::new(),
+        // a bit typed in by hand says what it is only in its name
+        _ if name.contains("compression") => vec!["compression", "mortise-compression"],
+        _ if name.contains("down") => vec!["end-mill-down"],
+        _ if name.contains("surfac") => vec!["surfacing"],
+        _ if name.contains("drill") => vec!["drill"],
+        _ => vec!["end-mill-up", "end-mill-down", "straight", "compression"],
+    }
+}
+
+/// Can this bit have others like it at all? (no torch, no shape drawn by hand)
+pub fn has_similar(t: &Tool) -> bool {
+    t.kind != ToolType::Plasma && t.form.is_empty()
+}
+
+/// A bit that cuts with the spindle turning backwards: never offered in the place of another one
+fn left_hand(b: &Bit) -> bool {
+    let n = b.name.to_lowercase();
+    n.contains("left hand") || n.contains("left-hand") || b.part_number.to_uppercase().ends_with("LH")
+}
+
+fn too_short(b: &Bit, need: f64) -> bool {
+    need > 0.0 && b.cut_length.is_some_and(|l| inches(b, l) < need - 1e-4)
+}
+
+/// Bits of other makers (and other lengths) with the kind, the size, the angle and the tip of `t`, best first: long
+/// enough for `need`, its own family, as many flutes, a maker the person has bits from, the nearest cutting length.
+fn similar(t: &Tool, need: f64) -> Vec<usize> {
+    let fams = families(t);
+    let mine = my_makers();
+    let near = |a: f64, b: f64, by: f64| (a - b).abs() < by;
+    // a catalog bit is compared by the maker's angle and corner radius as well, whatever GCarve makes of its shape
+    let own = get().bits.iter().find(|b| !t.catalog.is_empty() && b.id == t.catalog);
+    let both = |a: Option<f64>, b: Option<f64>, by: f64| match (a, b) {
+        (Some(a), Some(b)) => near(a, b, by),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    let mut v: Vec<(_, usize)> = get()
+        .bits
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| (b.id != t.catalog || t.catalog.is_empty()) && !left_hand(b))
+        .filter_map(|(i, b)| fams.iter().position(|f| *f == b.family).map(|k| (i, b, k)))
+        .filter(|(_, b, _)| match t.kind {
+            ToolType::TaperedBall => b.tip_radius.is_some_and(|r| near(inches(b, r), t.radius, 0.002)) && b.angle_deg.is_some_and(|a| near(a, 2.0 * t.angle, 1.5)),
+            _ if !near(inches(b, b.diameter), t.diameter, 0.004) => false,
+            ToolType::VBit => b.angle_deg.is_some_and(|a| near(a, t.angle, 0.6)),
+            ToolType::RoundOver | ToolType::BallNose if t.radius > 0.0 && t.radius < t.diameter / 2.0 - 1e-6 => b.corner_radius.is_some_and(|r| near(inches(b, r), t.radius, 0.004)),
+            _ => true,
+        })
+        .filter(|(_, b, _)| get().bit_tool(b).kind == t.kind)
+        .filter(|(_, b, _)| own.is_none_or(|o| both(b.angle_deg, o.angle_deg, 1.5) && both(b.corner_radius.map(|r| inches(b, r)), o.corner_radius.map(|r| inches(o, r)), 0.004)))
+        .map(|(i, b, k)| {
+            let len = b.cut_length.map(|l| inches(b, l));
+            let off = match len {
+                Some(l) => (l - if t.cut_length > 0.0 { t.cut_length } else { need }).abs(),
+                None => 9.0,
+            };
+            ((too_short(b, need), k, b.flutes != t.flutes, !mine.contains(&b.maker), (off * 1000.0) as i64, b.maker.to_lowercase()), i)
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, i)| i).collect()
 }
 
 const MAKERS_KEY: &str = "bit-makers";
@@ -151,16 +247,38 @@ impl BitBrowser {
         (name, t)
     }
 
+    /// Open on the bits like `t` (Tool Library › Similar bits…). `need`: how deep the project cuts with it (inches).
+    pub fn open_like(&mut self, t: &Tool, need: f64, used: usize) {
+        self.filter = Filter::default();
+        self.cache = None;
+        self.like = Some(Like { tool: t.clone(), need, used, hits: similar(t, need) });
+        self.selected = self.hits().first().copied();
+        self.open = true;
+    }
+
+    #[cfg(test)]
+    pub fn test_hits(&mut self) -> Vec<usize> {
+        self.hits().to_vec()
+    }
+
+    /// Open on the whole catalog (Add a bit…).
+    pub fn open_all(&mut self) {
+        if self.like.take().is_some() {
+            (self.filter, self.cache, self.selected) = (Filter::default(), None, None);
+        }
+        self.open = true;
+    }
+
     fn hits(&mut self) -> &[usize] {
         if self.cache.as_ref().is_none_or(|(f, _)| *f != self.filter) {
             let f = &self.filter;
             let words: Vec<String> = f.query.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
             let fams = f.kind.map(|k| TYPES[k].2);
             let cat = get();
-            let hits = cat
-                .bits
-                .iter()
-                .enumerate()
+            let from: Vec<usize> = self.like.as_ref().map_or_else(|| (0..cat.bits.len()).collect(), |l| l.hits.clone());
+            let hits = from
+                .into_iter()
+                .map(|i| (i, &cat.bits[i]))
                 .filter(|(_, b)| fams.is_none_or(|fs| fs.contains(&b.family.as_str())))
                 .filter(|(_, b)| f.maker.is_empty() || b.maker == f.maker)
                 .filter(|(_, b)| f.dia.is_none_or(|d| (inches(b, b.diameter) - d).abs() < 0.004))
@@ -195,7 +313,8 @@ impl BitBrowser {
         let mut add = None;
         let mut plain: Option<Tool> = None;
         let mut open = true;
-        crate::widgets::Dialog::new(i18n::t("Add a bit")).id("bit-browser").open(&mut open).close_footer().width(940.0).show(ctx, |ui| {
+        let mut instead = false;
+        crate::widgets::Dialog::new(if self.like.is_some() { i18n::t("Similar bits") } else { i18n::t("Add a bit") }).id("bit-browser").open(&mut open).close_footer().width(940.0).show(ctx, |ui| {
             if let Some(s) = status() {
                 ui.label(RichText::new(s).color(theme::text_dim()));
                 return;
@@ -209,7 +328,16 @@ impl BitBrowser {
                 self.makers = m.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
                 self.sort_makers();
             }
+            if let Some(l) = &self.like {
+                ui.add(egui::Label::new(RichText::new(i18n::tf("Same kind and size as “{bit}”, the best match first.", &[("bit", &l.tool.name)])).color(theme::text_strong())).wrap());
+                if l.need > 0.0 {
+                    let deep = if self.mm { format!("{} mm", trim((l.need * 2540.0).round() / 100.0)) } else { format!("{}\"", trim(l.need)) };
+                    ui.add(egui::Label::new(RichText::new(i18n::tf("Your toolpaths cut {depth} deep with it: bits too short for that come last.", &[("depth", &deep)])).small().color(theme::text_dim())).wrap());
+                }
+                ui.add_space(6.0);
+            }
             let step = |ui: &mut egui::Ui, t: &str| ui.label(RichText::new(t).font(crate::widgets::bold(theme::FONT_SIZE)).color(theme::text_strong()));
+            if self.like.is_none() {
             // 1: the kind, as chips with icons
             step(ui, i18n::t("1. What kind of bit?"));
             ui.horizontal_wrapped(|ui| {
@@ -270,6 +398,7 @@ impl BitBrowser {
                 }
             });
             ui.add_space(2.0);
+            }
             // narrow the makers' bits: search + maker + feeds
             ui.horizontal(|ui| {
                 let r = ui.add(crate::widgets::field(&mut self.filter.query).hint_text(i18n::t("Search: part number, name, size (1/4 down)")).desired_width(300.0));
@@ -312,7 +441,15 @@ impl BitBrowser {
                             pc.text(pos2(r.left() + 40.0, r.top() + 24.0), egui::Align2::LEFT_TOP, &b.name, theme::font(11.0), theme::text_dim());
                             let spec = format!("{} · {}F", size_text(b, b.diameter), b.flutes);
                             p.text(pos2(r.right() - 10.0, r.top() + 8.0), egui::Align2::RIGHT_TOP, spec, theme::font(12.0), theme::text());
-                            if self.added.contains(&i) {
+                            let need = self.like.as_ref().map_or(0.0, |l| l.need);
+                            if self.like.is_some() && !self.added.contains(&i) {
+                                let (text, color) = match b.cut_length {
+                                    Some(_) if too_short(b, need) => (i18n::t("too short").to_string(), theme::warning()),
+                                    Some(l) => (i18n::tf("cuts {length} deep", &[("length", &size_text(b, l))]), theme::text_dim()),
+                                    None => (String::new(), theme::text_dim()),
+                                };
+                                p.text(pos2(r.right() - 10.0, r.top() + 25.0), egui::Align2::RIGHT_TOP, text, theme::font(10.0), color);
+                            } else if self.added.contains(&i) {
                                 p.text(pos2(r.right() - 10.0, r.top() + 25.0), egui::Align2::RIGHT_TOP, i18n::t("✓ in library"), theme::font(10.0), theme::mode_simulate());
                             } else if b.chip_load.as_ref().is_some_and(|c| !c.is_empty()) || b.chipload_ref.is_some() {
                                 p.text(pos2(r.right() - 10.0, r.top() + 25.0), egui::Align2::RIGHT_TOP, i18n::t("maker feeds"), theme::font(10.0), theme::mode_toolpaths());
@@ -382,20 +519,28 @@ impl BitBrowser {
                     ui.add_space(10.0);
                     let i = self.selected.unwrap_or_default();
                     let done = self.added.contains(&i);
-                    if ui.add_enabled(!done, egui::Button::new(RichText::new(if done { i18n::t("✓ In your library") } else { i18n::t("Add to library") }).color(theme::ON_ACCENT)).fill(theme::accent())).clicked() {
+                    if let Some(l) = self.like.as_ref().filter(|l| l.used > 0) {
+                        if ui.add(crate::widgets::Button::new(i18n::t("Use it instead")).primary(true)).on_hover_text(i18n::tf("Puts it in the place of “{bit}” in every toolpath of this project, with the suggested feeds for your board. Undo takes it back. The old bit stays in your library.", &[("bit", &l.tool.name)])).clicked() {
+                            (add, instead) = (Some(i), true);
+                        }
+                        ui.add_space(4.0);
+                    }
+                    let main = self.like.as_ref().is_none_or(|l| l.used == 0); // else "Use it instead" is the main button
+                    if ui.add_enabled(!done, crate::widgets::Button::new(if done { i18n::t("✓ In your library") } else { i18n::t("Add to library") }).primary(main)).clicked() {
                         add = Some(i);
                     }
                     // the shop (and any affiliate tag) is set on the server: Admin › Bit shop link
                     let q: String = format!("{} {}", b.maker, b.part_number).bytes().map(|c| if c.is_ascii_alphanumeric() { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
-                    if ui.button(i18n::t("Buy this bit…")).on_hover_text(i18n::t("Find it at a shop (opens your browser). GCarve may earn a small commission, at no cost to you.")).clicked() {
+                    if ui.button(i18n::t("Buy this bit…")).on_hover_text(i18n::t("Find it at a shop (opens your browser). As an Amazon Associate we earn from qualifying purchases.")).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://gcarve.app/api/buy?q={q}")));
                     }
                 });
             });
         });
-        if !open {
+        if !open || instead {
             self.open = false;
         }
+        self.swap = instead;
         if plain.is_some() {
             return plain;
         }

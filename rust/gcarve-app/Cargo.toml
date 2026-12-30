@@ -11,6 +11,8 @@ name = "gcarve"
 path = "src/main.rs"
 
 [features]
+# Export › Split long files (gcarve-core split.rs): built and tested, not offered before a real run on a machine
+split = []
 # dev check: GCARVE_SHOT=out.png (optionally GCARVE_SHOT_FRAME=n, default 6) saves a settled frame and exits
 screenshot = ["gcarve-ui/screenshot"]
 # GCarve Control over USB (desktop only; the web build has no serial port)

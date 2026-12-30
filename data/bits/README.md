@@ -15,7 +15,7 @@ First retrieved 2026-10-08, added to since. The catalogs and charts were downloa
 
 ## Coverage
 
-29,851 bits from 30 makers (2026-12-21). Per maker, from the repo root:
+31,437 bits from 32 makers (2026-12-30). Per maker, from the repo root:
 
 ```
 python3 -I -c "import json; [print(len(m['bits']), m['maker']) for m in json.load(open('site/public/data/catalog.json'))['bits'].values()]"
@@ -60,6 +60,7 @@ Coverage targets:
 | Bits & Bits | bitsbits.com product pages (RPM where listed; no chart). |
 | Sienci Labs | sienci.com product pages + LongMill feeds & speeds PDF (`sienci/*` tables: range = "reduced" to "full" level). |
 | Yonico | precisionbits.com product pages (page 1 of each CNC category; listing pagination is behind Cloudflare). |
+| Sorotec, Firstattec | sorotec.de: the size tables of its category pages (one page per series) and the product pages of the wood router bits, retrieved 2026-12-30. Firstattec's angle is the included one (3 mm at 90° has 1.5 mm of edge), Sorotec's dovetail, bevel and inlay angles are per side. No feeds taken over. |
 
 ## How chip loads were derived
 
@@ -201,3 +202,11 @@ The tables follow each maker exactly, and the gaps between them are large:
   The ToolsToday house brand has no router bits of its own; its products are Amana or Vectric bundles.
 - **Missing materials.** No maker chart covers brass for router bits, except Harvey's aluminium/brass charts.
   Acrylic has its own rows only in Amana's O-flute plastic chart, Harvey's charts and Vortex's chart.
+
+## Sites not to read (checked 2026-12-30)
+
+Terms or robots.txt say no, so nothing is collected there without the maker's permission: SainSmart / Genmitsu, FoxAlien,
+Infinity Tools, DeWalt (terms forbid crawling or data gathering); Axminster (Axcaliber), Rockler, Trend, Makita, Milwaukee,
+Woodcraft (no commercial use, copying or use beyond shopping); MLCS / Katana, Magnate, Bits & Bits, ToolsToday (robots.txt shuts out AI
+readers); Cadence, Stepcraft's shop, Trend UK, Lee Valley (refuse automated access). CMT: robots.txt invites AI readers, its legal
+notice forbids copying for commercial use: nothing new from there. Read a new site's robots.txt and terms before its products.

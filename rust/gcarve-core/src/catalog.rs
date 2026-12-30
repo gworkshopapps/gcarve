@@ -206,11 +206,13 @@ impl Catalog {
             for (id, t) in v.get("tables").and_then(Value::as_object).into_iter().flatten() {
                 let mut groups = BTreeMap::new();
                 for (g, rows) in t.get("rows").and_then(Value::as_object).into_iter().flatten() {
+                    // "all" = one row for every diameter: infinitely far, so a row for a real size wins where there is one
+                    let size = |d: &str| if d == "all" { Some(f64::INFINITY) } else { d.parse().ok() };
                     let mut r: Vec<(f64, [f64; 2])> = rows
                         .as_object()
                         .into_iter()
                         .flatten()
-                        .filter_map(|(d, v)| Some((d.parse().ok()?, [v.get(0)?.as_f64()?, v.get(1)?.as_f64()?])))
+                        .filter_map(|(d, v)| Some((size(d)?, [v.get(0)?.as_f64()?, v.get(1)?.as_f64()?])))
                         .collect();
                     r.sort_by(|a, b| a.0.total_cmp(&b.0));
                     groups.insert(g.clone(), r);
@@ -365,7 +367,8 @@ mod tests {
         let bits = r#"{"bits":[{"id":"x-1","maker":"X","part_number":"P1","name":"Up 1/4","family":"end-mill-up","units":"in","diameter":0.25,"flutes":2,
             "chipload_ref":"t/up","gcarve_tool":{"kind":"EndMill","diameter":0.25}},
             {"id":"x-2","maker":"X","part_number":"P2","name":"V 6mm","family":"v-bit","units":"mm","diameter":6,"flutes":2,"angle_deg":60,"gcarve_tool":{"kind":"VBit"}}]}"#;
-        let cl = r#"{"tables":{"t/up":{"rows":{"mdf":{"0.125":[0.003,0.005],"0.25":[0.008,0.010]}}}}}"#;
+        let cl = r#"{"tables":{"t/up":{"rows":{"mdf":{"0.125":[0.003,0.005],"0.25":[0.008,0.010]},
+            "hardwood":{"all":[0.003,0.007]},"softwood":{"all":[0.001,0.002],"2":[0.004,0.006]}}}}}"#;
         let (c, bad) = Catalog::load(&[("m", machines)], &[("b", bits)], cl);
         assert!(bad.is_empty(), "{bad:?}");
         let m = c.machine("m1").unwrap();
@@ -376,6 +379,8 @@ mod tests {
         assert_eq!(l.name, "Acme Router 4x8");
         let t = c.bit_tool(c.search_bits("x p1", 5)[0]);
         assert_eq!(t.chip_loads["mdf"], [0.008, 0.010]);
+        assert_eq!(t.chip_loads["hardwood"], [0.003, 0.007], "a row for every diameter");
+        assert_eq!(t.chip_loads["softwood"], [0.004, 0.006], "a row for a size comes before the one for all");
         assert_eq!(t.catalog, "x-1");
         let v = c.bit_tool(c.search_bits("v 6mm", 5)[0]);
         assert_eq!(v.kind, ToolType::VBit);
@@ -405,8 +410,8 @@ mod tests {
         assert!(c.machines.len() > 300 && c.bits.len() > 4000, "{} {}", c.machines.len(), c.bits.len());
         let p = c.machine("camaster-panther-pt508").expect("the user's Panther");
         assert_eq!(p.post(), Some("wincnc-single"));
-        // most bits that name a family table resolve to maker chip loads
-        let with = c.bits.iter().filter(|b| b.chipload_ref.is_some()).filter(|b| !c.chip_loads(b).is_empty()).count();
-        assert!(with * 10 > c.bits.iter().filter(|b| b.chipload_ref.is_some()).count() * 9, "{with}");
+        // every bit that names a family table gets that table's chip loads
+        let without: Vec<_> = c.bits.iter().filter(|b| b.chipload_ref.is_some() && c.chip_loads(b).is_empty()).map(|b| (&b.id, &b.chipload_ref)).collect();
+        assert!(without.is_empty(), "{} {:?}", without.len(), &without[..without.len().min(8)]);
     }
 }

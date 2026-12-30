@@ -172,7 +172,7 @@ pub fn optimize_order(tp: &mut Toolpath, home: Pt) {
 }
 
 /// Where a path cuts (XY of its feed moves).
-fn cut_box(tp: &Toolpath) -> Rect {
+pub(crate) fn cut_box(tp: &Toolpath) -> Rect {
     let (mut r, mut cur) = (Rect::default(), pt(0.0, 0.0));
     for mv in &tp.moves {
         let p = pt(mv.x.unwrap_or(cur.x), mv.y.unwrap_or(cur.y));
@@ -190,7 +190,7 @@ fn cut_box(tp: &Toolpath) -> Rect {
 /// (inbox #241). A tour with nothing inside anything comes back unchanged.
 /// ponytail: "inside" is by bounding box, so an L-shaped part's box can claim a neighbour sitting in its notch; that
 /// only costs travel. Polygon tests if it ever matters.
-fn inside_first(tour: Vec<usize>, boxes: &[Rect]) -> Vec<usize> {
+pub(crate) fn inside_first(tour: Vec<usize>, boxes: &[Rect]) -> Vec<usize> {
     fn emit(k: usize, tour: &[usize], boxes: &[Rect], done: &mut [bool], out: &mut Vec<usize>) {
         if std::mem::replace(&mut done[k], true) {
             return;

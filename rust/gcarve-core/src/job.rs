@@ -41,12 +41,15 @@ pub struct Toolpath {
     pub comp: u8,
     /// the plug of an Inlay toolpath: cut from a second board, so it never shares a file with the pocket
     pub plug: bool,
+    /// A 3D toolpath: its bit cuts from above everywhere, so it may be lifted out and let down again anywhere along the
+    /// cut (a long file in parts). Not so in a keyhole or T-slot, a thread, or a cut with cutter compensation.
+    pub from_above: bool,
 }
 
 /// No bit override by default (`tool` -1 = the operation's bit): 0 would send the moves to the first bit's file.
 impl Default for Toolpath {
     fn default() -> Self {
-        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0, plug: false }
+        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0, plug: false, from_above: false }
     }
 }
 
@@ -85,8 +88,9 @@ pub struct Job {
     /// plasma air-cut / ghost run: the file traces the cuts with the torch never switched on
     pub torch_off: bool,
     /// the board on the machine: sheet, tile, an inlay's plug (1). A tool-change file holds one board's jobs only; the
-    /// last number is the toolpath with "one file per toolpath" (0 = off), which starts a new file the same way
-    pub board_id: [i32; 4],
+    /// fourth number is the toolpath with "one file per toolpath" (0 = off), the last the part of a file split by time
+    /// (`split::split_jobs`, 0 = whole): both start a new file the same way
+    pub board_id: [i32; 5],
     /// work offset 54..=59 (Material::fixture), 0 = as the post writes it
     pub fixture: u8,
     /// where the board lies on the table (Material::table_shift): added to the moves once, by `cam::lay_on_table`
@@ -115,7 +119,7 @@ impl Default for Job {
             torch_off: false,
             fixture: 0,
             table_at: None,
-            board_id: [0; 4],
+            board_id: [0; 5],
         }
     }
 }

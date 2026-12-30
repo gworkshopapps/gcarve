@@ -1,6 +1,6 @@
 {
  "maker": "Diablo (Freud)",
- "source_summary": "diablotools.com product data (the site's /api/v2/products/search/multi product index, category 'Router Bits': specs D, H, overall length, shank, number of cutters, max RPM, angles). The US Diablo router bit line is 35 hand-router bits; bearing-guided, pilot, sets and edge-profile bits are left out.",
+ "source_summary": "diablotools.com product data (the site's /api/v2/products/search/multi product index, category 'Router Bits': specs D, H, overall length, shank, number of cutters, max RPM, angles). The US Diablo router bit line is 35 hand-router bits. Added 2026-12-30 from diablotools.com product pages: roundover, beading, cove, chamfer, round nose, dado and the remaining straight and spiral bits; trim, rabbeting, ogee and sets stay out.",
  "retrieved": "2026-10-09",
  "bits": [
   {
@@ -148,7 +148,7 @@
    "angle_deg": 90.0,
    "max_rpm": 24000,
    "gcarve_tool": {
-    "name": "Diablo (Freud) DR20104 V-Bit 1/2 in 90\u00b0",
+    "name": "Diablo (Freud) DR20104 V-Bit 1/2 in 90°",
     "kind": "VBit",
     "diameter": 0.5,
     "angle": 90.0,
@@ -284,6 +284,472 @@
     "https://diablotools.com/products/DR16100",
     "https://diablotools.com/api/v2/products/search/multi"
    ]
+  },
+  {
+   "id": "diablo-dr04100",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR04100",
+   "name": "Straight bit 1/8 in",
+   "family": "straight",
+   "tool_material": "solid carbide",
+   "units": "in",
+   "diameter": 0.125,
+   "shank": 0.25,
+   "cut_length": 0.375,
+   "oal": 1.75,
+   "flutes": 2,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR04100 1/8 in",
+    "kind": "EndMill",
+    "diameter": 0.125,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR04100"
+   ]
+  },
+  {
+   "id": "diablo-dr12110",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR12110",
+   "name": "Straight bit 3/8 in",
+   "family": "straight",
+   "tool_material": "solid carbide",
+   "units": "in",
+   "diameter": 0.375,
+   "shank": 0.5,
+   "cut_length": 1.25,
+   "oal": 2.875,
+   "flutes": 2,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR12110 3/8 in",
+    "kind": "EndMill",
+    "diameter": 0.375,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR12110"
+   ]
+  },
+  {
+   "id": "diablo-dr12156",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR12156",
+   "name": "Straight bit 3/4 in",
+   "family": "straight",
+   "tool_material": "solid carbide",
+   "units": "in",
+   "diameter": 0.75,
+   "shank": 0.5,
+   "cut_length": 1.5,
+   "oal": 3.0,
+   "flutes": 2,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR12156 3/4 in",
+    "kind": "EndMill",
+    "diameter": 0.75,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR12156"
+   ]
+  },
+  {
+   "id": "diablo-dr16520",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR16520",
+   "name": "Dado bit with top bearing 3/4 in",
+   "family": "straight",
+   "units": "in",
+   "diameter": 0.75,
+   "shank": 0.5,
+   "cut_length": 0.375,
+   "oal": 2.09375,
+   "flutes": 2,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR16520 3/4 in",
+    "kind": "EndMill",
+    "diameter": 0.75,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR16520"
+   ]
+  },
+  {
+   "id": "diablo-dr16560",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR16560",
+   "name": "Dado bit with top bearing 1/2 in",
+   "family": "straight",
+   "units": "in",
+   "diameter": 0.5,
+   "shank": 0.25,
+   "cut_length": 0.3125,
+   "oal": 2.4375,
+   "flutes": 2,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR16560 1/2 in",
+    "kind": "EndMill",
+    "diameter": 0.5,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR16560"
+   ]
+  },
+  {
+   "id": "diablo-dr18108",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR18108",
+   "name": "Round nose bit 1/2 in",
+   "family": "ball-nose",
+   "units": "in",
+   "diameter": 0.5,
+   "shank": 0.25,
+   "cut_length": 0.375,
+   "oal": 1.8125,
+   "flutes": 2,
+   "tip_radius": 0.25,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR18108 1/2 in",
+    "kind": "BallNose",
+    "diameter": 0.5,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR18108"
+   ]
+  },
+  {
+   "id": "diablo-dr30102",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR30102",
+   "name": "Cove bit 7/8 in, radius 1/4 in",
+   "family": "cove",
+   "units": "in",
+   "diameter": 0.875,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.25,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR30102 7/8 in",
+    "kind": "EndMill",
+    "diameter": 0.875,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR30102"
+   ],
+   "notes": "guide bearing 3/8\" diameter"
+  },
+  {
+   "id": "diablo-dr30106",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR30106",
+   "name": "Cove bit 1-1/2 in, radius 1/2 in",
+   "family": "cove",
+   "units": "in",
+   "diameter": 1.5,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.5,
+   "max_rpm": 16000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR30106 1-1/2 in",
+    "kind": "EndMill",
+    "diameter": 1.5,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR30106"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr34104",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34104",
+   "name": "Roundover bit 3/4 in, radius 1/8 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 0.75,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.125,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34104 3/4 in",
+    "kind": "EndMill",
+    "diameter": 0.75,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34104"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr34108",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34108",
+   "name": "Roundover bit 7/8 in, radius 3/16 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 0.875,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.1875,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34108 7/8 in",
+    "kind": "EndMill",
+    "diameter": 0.875,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34108"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr34110",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34110",
+   "name": "Roundover bit 1-1/8 in, radius 1/4 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.125,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.25,
+   "max_rpm": 18000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34110 1-1/8 in",
+    "kind": "EndMill",
+    "diameter": 1.125,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34110"
+   ],
+   "notes": "guide bearing 5/8\" diameter"
+  },
+  {
+   "id": "diablo-dr34112",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34112",
+   "name": "Roundover bit 1-1/4 in, radius 5/16 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.25,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.3125,
+   "max_rpm": 18000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34112 1-1/4 in",
+    "kind": "EndMill",
+    "diameter": 1.25,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34112"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr34114",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34114",
+   "name": "Roundover bit 1-3/8 in, radius 3/8 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.375,
+   "shank": 0.25,
+   "cut_length": 0.625,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.375,
+   "max_rpm": 16000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34114 1-3/8 in",
+    "kind": "EndMill",
+    "diameter": 1.375,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34114"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr34116",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR34116",
+   "name": "Roundover bit 1-1/2 in, radius 1/2 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.5,
+   "shank": 0.25,
+   "cut_length": 0.75,
+   "oal": 2.5,
+   "flutes": 2,
+   "corner_radius": 0.5,
+   "max_rpm": 16000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR34116 1-1/2 in",
+    "kind": "EndMill",
+    "diameter": 1.5,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR34116"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr36110",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR36110",
+   "name": "Beading bit 1-1/8 in, radius 1/4 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.125,
+   "shank": 0.25,
+   "cut_length": 0.5,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.25,
+   "max_rpm": 18000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR36110 1-1/8 in",
+    "kind": "EndMill",
+    "diameter": 1.125,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR36110"
+   ],
+   "notes": "guide bearing 3/8\" diameter"
+  },
+  {
+   "id": "diablo-dr36114",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR36114",
+   "name": "Beading bit 1-3/8 in, radius 3/8 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.375,
+   "shank": 0.25,
+   "cut_length": 0.625,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.375,
+   "max_rpm": 16000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR36114 1-3/8 in",
+    "kind": "EndMill",
+    "diameter": 1.375,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR36114"
+   ],
+   "notes": "guide bearing 3/8\" diameter"
+  },
+  {
+   "id": "diablo-dr40106",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR40106",
+   "name": "Chamfer bit 1-3/4 in 90 deg",
+   "family": "chamfer",
+   "units": "in",
+   "diameter": 1.75,
+   "shank": 0.25,
+   "cut_length": 0.625,
+   "oal": 2.1875,
+   "flutes": 2,
+   "angle_deg": 90.0,
+   "max_rpm": 16000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR40106 1-3/4 in",
+    "kind": "VBit",
+    "diameter": 1.75,
+    "flutes": 2,
+    "angle": 90.0
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR40106"
+   ],
+   "notes": "the maker's bevel angle 45 deg is per side; angle_deg is the included angle; guide bearing 1/2\" diameter"
+  },
+  {
+   "id": "diablo-dr75102",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR75102",
+   "name": "Up-cut spiral 1/4 in",
+   "family": "end-mill-up",
+   "units": "in",
+   "diameter": 0.25,
+   "shank": 0.25,
+   "cut_length": 1.0,
+   "oal": 2.5,
+   "flutes": 2,
+   "helix": "up",
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR75102 1/4 in",
+    "kind": "EndMill",
+    "diameter": 0.25,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR75102"
+   ]
+  },
+  {
+   "id": "diablo-dr80102",
+   "maker": "Diablo (Freud)",
+   "part_number": "DR80102",
+   "name": "Beading bit 1 in, radius 1/8 in",
+   "family": "roundover",
+   "units": "in",
+   "diameter": 1.0,
+   "shank": 0.25,
+   "cut_length": 0.5625,
+   "oal": 2.1875,
+   "flutes": 2,
+   "corner_radius": 0.125,
+   "max_rpm": 24000,
+   "gcarve_tool": {
+    "name": "Diablo (Freud) DR80102 1 in",
+    "kind": "EndMill",
+    "diameter": 1.0,
+    "flutes": 2
+   },
+   "sources": [
+    "https://www.diablotools.com/products/DR80102"
+   ],
+   "notes": "guide bearing 1/2\" diameter"
   }
  ]
 }

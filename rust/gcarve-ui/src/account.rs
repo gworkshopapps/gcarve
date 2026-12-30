@@ -63,7 +63,7 @@ impl Account {
                 ui.label(RichText::new(format!("{plan}{role}{desk}")).color(theme::text_dim()));
                 if self.gate {
                     let grace = cloud.grace_days_left();
-                    let note = if grace > 0 { format!(" (Licence still valid offline for {grace} day(s).)") } else { String::new() };
+                    let note = if grace > 0 { format!(" (License still valid offline for {grace} day(s).)") } else { String::new() };
                     ui.label(RichText::new(i18n::tf("The desktop app is part of {app} Pro. Upgrade on your account page, then press Check again.{note}", &[("app", &app), ("note", &note)])).color(theme::orange()));
                     if ui.add_enabled(cloud.busy == 0, egui::Button::new(crate::i18n::t("Check again"))).clicked() {
                         cloud.check_session(ui.ctx());

@@ -296,6 +296,8 @@ impl Dialogs {
             let open = d.ui(ctx, host);
             if let Some(f) = &mut self.op {
                 d.removed.drain(..).for_each(|i| f.bit_removed(i));
+                let bits = host.canvas.doc.tools.len();
+                d.swapped.drain(..).for_each(|(from, to)| f.bit_swapped(from, to, bits));
             }
             if open {
                 self.tools = Some(d);

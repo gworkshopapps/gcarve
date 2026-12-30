@@ -248,6 +248,16 @@ impl OpDialog {
         self.op.map_clear_tools(|t| if t == i { -1 } else { t - i32::from(t > i) });
     }
 
+    /// Bit `from` was replaced by `to` in the project's toolpaths (Similar bits): in this form too, and only there where
+    /// it was used; the bit just added is not picked for it.
+    pub fn bit_swapped(&mut self, from: i32, to: i32, bits: usize) {
+        if self.op.tool == from {
+            self.op.tool = to;
+        }
+        self.op.map_clear_tools(|t| if t == from { to } else { t });
+        self.tools_before = self.tools_before.map(|_| bits);
+    }
+
     /// The dialog's result applied to `op` (Qt opFromMap).
     fn apply(&self, doc: &Document) -> Op {
         let mut op = self.op.clone();
@@ -1381,6 +1391,20 @@ mod tests {
             (f.op.rough, f.op.kind) = (true, OpType::Pocket);
             same(&f, &[], &[], 0.0);
         }
+    }
+
+    /// Review of 2026-12-30: Similar bits, opened from a toolpath form with Bits…
+    #[test]
+    fn a_bit_swapped_while_the_form_is_open_changes_only_where_the_old_one_was() {
+        let mut doc = Document::default();
+        doc.tools = (0..3).map(|k| gcarve_core::document::Tool { name: format!("{k}"), ..Default::default() }).collect();
+        let op = Op { kind: OpType::VCarve, tool: 0, clear_tool: 1, ..Default::default() };
+        let mut f = OpDialog::from_op(&doc, op, Some(0), &[]);
+        f.tools_before = Some(3);
+        f.bit_swapped(1, 3, 4); // the clearing bit, by one that came into the library with it
+        assert_eq!((f.op.tool, f.op.clear_tool, f.tools_before), (0, 3, Some(4)), "the V-bit stays, the new bit is not taken for it on closing");
+        f.bit_swapped(0, 2, 4); // by one that was there already: nothing was added
+        assert_eq!((f.op.tool, f.op.clear_tool), (2, 3));
     }
 
     #[test]

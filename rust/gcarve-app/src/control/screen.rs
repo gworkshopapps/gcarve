@@ -150,6 +150,12 @@ pub struct ControlApp {
     queue: Vec<(String, String)>,
     queue_scan: f64,
     start: Option<StartDialog>,
+    /// the window closes (true) or the line is cut (false) once the machine has shown that it stopped
+    leave: Option<bool>,
+    may_close: bool,
+    /// the queue file of the loaded program and when it was written: sent again, it is loaded again
+    #[cfg(not(target_arch = "wasm32"))]
+    from_queue: Option<(String, std::time::SystemTime)>,
     /// settings dialog buffers (travel x/y/z, plate, probe max, probe feed, lift, warm rpm, warm s)
     settings: Option<[String; 9]>,
     /// spoilboard surfacing dialog buffers (width, length, bit, stepover %, depth per pass, passes, feed, rpm)
@@ -170,6 +176,11 @@ pub struct ControlApp {
     shot_frame: u64,
     #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
     shot_ms: Option<f64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn written(key: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(key).and_then(|m| m.modified()).ok()
 }
 
 fn section(ui: &mut egui::Ui, t: &str) {
@@ -244,6 +255,10 @@ impl ControlApp {
         crate::icons::install(&cc.egui_ctx, crate::app_icons::RAW);
         let cfg = Settings::load();
         let mut link = Link::default();
+        #[cfg(target_os = "macos")]
+        gcarve_ui::macopen::set_waker(&cc.egui_ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut from_queue = None;
         link.set_travel(Vec3 { x: cfg.travel[0], y: cfg.travel[1], z: cfg.travel[2] });
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(f) = &file {
@@ -251,6 +266,7 @@ impl ControlApp {
                 Ok(t) => {
                     let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     link.load_program(&name, &t);
+                    from_queue = written(f).map(|t| (f.clone(), t));
                 }
                 Err(e) => link.last_error = crate::i18n::tf("Cannot read {f}: {e}", &[("f", &f), ("e", &e)]),
             }
@@ -272,7 +288,9 @@ impl ControlApp {
             queue_scan: 0.0,
             start: None,
             settings: None,
-            surfacing: None, level_n: [3, 3], key_lists: [egui::Rect::NOTHING; 2], stop_rect: egui::Rect::NOTHING, list_clicked: None, console_scroll: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            from_queue,
+            leave: None, may_close: false, surfacing: None, level_n: [3, 3], key_lists: [egui::Rect::NOTHING; 2], stop_rect: egui::Rect::NOTHING, list_clicked: None, console_scroll: 0.0,
             started_at: None,
             demo: None,
             shot_frame: 0,
@@ -311,6 +329,10 @@ impl ControlApp {
             Some(t) => {
                 let name = key.rsplit(['/', '\\']).next().unwrap_or(key).to_string();
                 self.link.load_program(&name, &t);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.from_queue = written(key).map(|t| (key.to_string(), t));
+                }
             }
             None => self.link.last_error = crate::i18n::tf("Cannot read {f}", &[("f", &key)]),
         }
@@ -462,7 +484,7 @@ impl ControlApp {
                 dim(ui, i18n::t("Connect, then pick the machine in the browser's list"));
             }
             if button(ui, !self.link.streaming && !self.link.stopping(), if connected { i18n::t("Disconnect") } else { i18n::t("Connect") }).clicked() {
-                if connected { self.link.disconnect() } else { self.connect() }
+                if !connected { self.connect() } else if self.link.active() { self.leave_after_stop(false) } else { self.link.disconnect() }
             }
             if IconButton::new("board").tip(i18n::t("Machine settings (travel, touch plate, warm-up)")).show(ui).clicked() {
                 let k = self.unit().0; // the first seven are lengths or feeds
@@ -868,6 +890,10 @@ impl ControlApp {
             } else {
                 let g = gcarve_core::grbl::surfacing_program(v[0], v[1], v[2], v[3] / 100.0, v[4], v[5].max(1.0) as u32, v[6], v[7]);
                 self.link.load_program(i18n::t("Spoilboard surfacing.nc"), &g);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.from_queue = None;
+                }
             }
         }
         if ok || close {
@@ -964,6 +990,9 @@ impl ControlApp {
                     dim(ui, format!("of {lines}"));
                 });
                 if d.from_on {
+                    if let Some(bit) = d.from.trim().parse::<usize>().ok().and_then(|n| self.link.bit_for_line(n.saturating_sub(1))) {
+                        wrap(ui, RichText::new(crate::i18n::tf("From this line on the program expects this bit: {bit}", &[("bit", &bit)])).color(theme::warning()).font(crate::widgets::bold(theme::FONT_SIZE)));
+                    }
                     wrap(ui, RichText::new(i18n::t("Resume: the machine lifts to the top, starts the spindle, moves over the restart point and feeds down slowly. Check the zero is unchanged and the bit is the same one.")).color(theme::warning()));
                 }
                 theme::checkbox(ui, &mut d.ack, i18n::t("I checked all of this"));
@@ -1003,12 +1032,41 @@ impl eframe::App for ControlApp {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.keeper.take(&mut self.link);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+            // this program is about to end by a fault of its own: not without stopping the machine
+            let t0 = self.keeper.t0;
+            self.link.shut_down(|| t0.elapsed().as_secs_f64());
+            self.link.disconnect();
+            std::panic::resume_unwind(e);
+        }
+        #[cfg(target_arch = "wasm32")]
         self.frame(ui);
         self.keeper.give(&mut self.link);
     }
 }
 
 impl ControlApp {
+    fn leave_after_stop(&mut self, close: bool) {
+        if !self.link.stopping() {
+            self.link.stop();
+        }
+        self.leave = Some(close);
+    }
+    /// The loaded program was sent from GCarve once more: the old one used to stay, under the same
+    /// name (review 2026-12-30). Not while a job runs or waits; the next look after it does it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sent_again(&mut self) {
+        if self.link.streaming || self.link.hold() {
+            return;
+        }
+        let Some((key, at)) = self.from_queue.clone() else { return };
+        if written(&key).is_some_and(|t| t != at) {
+            self.start = None; // its line numbers and checks were the old file's
+            self.load_queued(&key);
+            self.link.note(i18n::t("A newer version of this file was sent from GCarve: it is loaded now."));
+        }
+    }
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -1022,6 +1080,37 @@ impl ControlApp {
                 self.link.last_error = i18n::t("A job is running: press Stop first, then close the window").into();
             }
         }
+        // a spindle switched on by hand, a jog, homing: stopped first, and the window waits for the machine's sign
+        if !self.link.streaming && !self.may_close && (self.link.active() || self.leave.is_some()) && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leave_after_stop(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Dock › Quit, log out, restart
+            gcarve_ui::macopen::hold_quit(!self.may_close && (self.link.active() || self.leave.is_some()));
+            if gcarve_ui::macopen::quit_asked() {
+                if self.link.streaming {
+                    self.link.last_error = i18n::t("A job is running: press Stop first, then close the window").into();
+                } else {
+                    self.leave_after_stop(true);
+                }
+            }
+        }
+        if self.leave.is_some() && !self.link.stopping() {
+            let close = self.leave.take() == Some(true);
+            self.link.spindle_seen_off();
+            if self.link.stop_alert {
+                self.may_close = true; // no answer: the red bar says so, and the next try goes through
+            } else if close {
+                self.may_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.link.disconnect();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        gcarve_ui::recover::set_dirty(self.link.active()); // the page asks before a reload or a close
         if self.link.connected() || self.demo.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(20));
         }
@@ -1032,11 +1121,17 @@ impl ControlApp {
             // files sent from GCarve appear while Control is open
             self.queue_scan = now;
             self.queue = super::queue();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sent_again();
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let picked: Vec<_> = self.files.aux_rx.try_iter().map(|(_, n, b)| (n, b)).chain(self.files.poll(&ctx).into_iter().map(|p| (p.name, p.bytes))).collect();
         for (name, bytes) in picked {
             self.link.load_program(&name, &String::from_utf8_lossy(&bytes));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.from_queue = None;
+            }
         }
         self.keys(&ctx);
         #[cfg(all(feature = "screenshot", not(target_arch = "wasm32")))]
@@ -1348,6 +1443,9 @@ mod tests {
         // Park needs a homed machine
         press(&mut h, "Home", false);
         wait(&mut h, "Home", |l| idle(l) && l.st.mpos.x.abs() + l.st.mpos.y.abs() + l.st.mpos.z.abs() < 0.3);
+        // which way Y counts is known once it has moved after homing
+        link(&mut h, |l| l.jog(0.0, 1.0, 0.0, 500.0));
+        wait(&mut h, "a jog", |l| idle(l) && l.st.mpos.y > 0.9);
         press(&mut h, "Park", false);
         wait(&mut h, "Park", |l| idle(l) && l.st.mpos.y > 90.0);
     }
@@ -1423,5 +1521,29 @@ mod tests {
         let mut stopping = false;
         link(&mut h, &mut |l| stopping = l.stopping() || l.hold());
         assert!(stopping && h.state().settings.is_some());
+    }
+
+    /// Review of 2026-12-30: the job sent a second time stayed the first one, under the same name.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_sent_again_replaces_the_loaded_one() {
+        let f = std::env::temp_dir().join(format!("gcarve-again-{}.nc", std::process::id()));
+        std::fs::write(&f, "G20 G90\nM3 S9000\nG1 X1 F20\nM5\n").unwrap();
+        let key = f.to_string_lossy().into_owned();
+        crate::ui_e2e::sandbox();
+        let mut h: egui_kittest::Harness<'static, ControlApp> = egui_kittest::Harness::builder().with_max_steps(400).build_eframe(|cc| ControlApp::new(cc, None));
+        let a = h.state_mut();
+        a.keeper.take(&mut a.link); // (held by the screen for the whole test)
+        h.state_mut().load_queued(&key);
+        assert_eq!(h.state().link.program.lines.len(), 4);
+        std::fs::write(&f, "G20 G90\nM3 S9000\nG1 X1 F20\nG1 X2\nM5\n").unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        h.state_mut().link.streaming = true;
+        h.state_mut().sent_again();
+        assert_eq!(h.state().link.program.lines.len(), 4, "never under a running job");
+        h.state_mut().link.streaming = false;
+        h.state_mut().sent_again();
+        assert_eq!(h.state().link.program.lines.len(), 5);
+        let _ = std::fs::remove_file(&f);
     }
 }

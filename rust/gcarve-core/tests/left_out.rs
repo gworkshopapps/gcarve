@@ -79,7 +79,7 @@ fn one_file_per_toolpath_whatever_the_post_and_the_merge_box_say() {
             }
             // each file goes where the same toolpath exported alone goes, and nowhere else
             for (i, name) in NAMES.iter().enumerate() {
-                let one = Pick { keep: (0..4).map(|k| k == i).collect(), each: false };
+                let one = Pick { keep: (0..4).map(|k| k == i).collect(), ..Default::default() };
                 let alone = pipeline::export_picked(&d, &gen, "p", "t", 0.0, post, None, false, &one);
                 assert_eq!(cuts(&alone.files[0].text), cuts(&r.files[i].text), "{}: {name}", post.id);
             }
@@ -94,7 +94,7 @@ fn leaving_the_first_toolpath_out_does_not_change_the_others() {
     let d = doc();
     let gen = pipeline::regenerate(&d);
     let post = gcarve_core::find_post("grbl-in").unwrap();
-    let pick = |keep: [bool; 4]| pipeline::export_picked(&d, &gen, "p", "t", 0.0, post, None, false, &Pick { keep: keep.to_vec(), each: true });
+    let pick = |keep: [bool; 4]| pipeline::export_picked(&d, &gen, "p", "t", 0.0, post, None, false, &Pick { keep: keep.to_vec(), each: true, ..Default::default() });
     let (all, some) = (pick([true; 4]), pick([false, true, false, true]));
     assert_eq!(some.files.len(), 4);
     for (a, b) in [(1, 0), (3, 1), (5, 2), (7, 3)] {

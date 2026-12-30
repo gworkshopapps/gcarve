@@ -328,6 +328,12 @@ pub fn rasterize_relief(tris: &[Triangle], r: &mut Relief, cells: usize) {
 
 /// Tool tip height that just touches the surface anywhere under the cutter footprint at (x,y).
 pub fn tip_height(r: &Relief, t: &Tool, x: f64, y: f64, allowance: f64) -> f64 {
+    tip_up_to(r, t, x, y, allowance, 0.0)
+}
+
+/// `tip_height` for a caller that only asks whether the tip stays below `enough`: the search ends at the first cell that
+/// holds it that high, so an answer of `enough` or more may be too low.
+fn tip_up_to(r: &Relief, t: &Tool, x: f64, y: f64, allowance: f64, enough: f64) -> f64 {
     // the lowest the tip may go so that no part of the cutter dips below the (offset) surface
     // a tapered ball nose only needs the ring whose edge is still within the model's depth (its cone rises fast)
     let rad = t.reach(r.depth + allowance.abs() + 0.01);
@@ -340,24 +346,57 @@ pub fn tip_height(r: &Relief, t: &Tool, x: f64, y: f64, allowance: f64) -> f64 {
     let iy0 = ((y - rad - r.y) / ch).floor() as i32;
     let iy1 = ((y + rad - r.y) / ch).ceil() as i32;
     let mut tip = r.surface_at(x, y) + allowance; // directly under the tip (d = 0, no drop): the exact lower bound
-    for iy in iy0..=iy1 {
-        for ix in ix0..=ix1 {
-            let (cx, cy) = (r.x + (ix as f64 + 0.5) * cw, r.y + (iy as f64 + 0.5) * ch);
-            let d = (cx - x).hypot(cy - y);
-            if d > rad {
-                continue;
+    // cutter height above its tip at distance d
+    let drop = |d: f64| {
+        if ball {
+            t.ball_rise(d)
+        } else if vee {
+            d / tan_half
+        } else {
+            0.0
+        }
+    };
+    let height = |h: f32| -r.depth * (1.0 - h as f64) + allowance;
+    let outside = r.outside() + allowance;
+    // The rows from the middle outwards: the highest cells for this tip are found early, and most of the others can then be
+    // left out without working out their distance (the slow part). Only what can't change the answer is left out.
+    let mid = (((y - r.y) / ch).floor() as i32).max(iy0).min(iy1);
+    for k in 0..=2 * (iy1 - iy0) + 1 {
+        if tip >= enough {
+            break;
+        }
+        let iy = if k % 2 == 0 { mid - k / 2 } else { mid + k / 2 + 1 };
+        if iy < iy0 || iy > iy1 {
+            continue;
+        }
+        let cy = r.y + (iy as f64 + 0.5) * ch;
+        let dy = (cy - y).abs();
+        if dy > rad {
+            continue;
+        }
+        // the cells of this row under the cutter, one more on either side for the rounding
+        let half = (rad * rad - dy * dy).sqrt();
+        let from = ix0.max(((x - half - r.x) / cw).floor() as i32 - 1);
+        let to = ix1.min(((x + half - r.x) / cw).ceil() as i32 + 1);
+        let on = iy >= 0 && iy < r.ny;
+        let mut top = if !on || from < 0 || to >= r.nx { outside } else { f64::MIN };
+        let (a, b) = (from.max(0), (to + 1).min(r.nx));
+        if on && a < b {
+            let row = iy as usize * r.nx as usize;
+            top = top.max(height(r.height[row + a as usize..row + b as usize].iter().fold(f32::MIN, |m, &h| if h > m { h } else { m })));
+        }
+        if top - drop(dy) <= tip - 1e-9 {
+            continue;
+        }
+        for ix in from..=to {
+            let s = if !on || ix < 0 || ix >= r.nx { outside } else { height(r.at(ix, iy)) };
+            if s <= tip {
+                continue; // the cutter only rises away from its tip
             }
-            let mut s = if ix < 0 || iy < 0 || ix >= r.nx || iy >= r.ny { r.outside() } else { -r.depth * (1.0 - r.at(ix, iy) as f64) };
-            s += allowance;
-            // cutter height above its tip at distance d
-            let drop = if ball {
-                t.ball_rise(d)
-            } else if vee {
-                d / tan_half
-            } else {
-                0.0
-            };
-            tip = tip.max(s - drop);
+            let d = (r.x + (ix as f64 + 0.5) * cw - x).hypot(cy - y);
+            if d <= rad {
+                tip = tip.max(s - drop(d));
+            }
         }
     }
     tip.min(0.0)
@@ -483,7 +522,7 @@ fn raster_from(r: &Relief, m: &Material, along_x: bool, sample: f64, inside_clip
                 flush(row, &mut pts, tp);
                 continue;
             }
-            let mut z = tip_height(r, t, x, y, allowance);
+            let mut z = tip_up_to(r, t, x, y, allowance, if roughing { floor_z.min(0.0) } else { 0.0 });
             if roughing {
                 if z >= floor_z - 1e-6 {
                     flush(row, &mut pts, tp); // nothing to remove at this layer here
@@ -793,10 +832,11 @@ struct Stock {
     /// the model's surface, the highest in each cell; and what the 3D toolpaths above this one leave at most (0 = the board)
     model: Vec<f32>,
     left: Vec<f32>,
-    /// round the axis: cells away and how far the cutter is above its tip there. A cell less than the bit's radius: seen from
+    /// round the axis, row by row: rows away, the first cell in that row, and how far the cutter is above its tip from
+    /// there on. A cell less than the bit's radius: seen from
     /// the grid point next to a cut, a rim that the cut could not reach would stand for ever, and the bit would never be
     /// let down there (a slanted slot it only just fits in was then cut in one go, 5 mm at once)
-    ring: Vec<(i64, i64, f32)>,
+    ring: Vec<(i64, i64, Vec<f32>)>,
     /// NEVER = no wood in reach
     top: Vec<f32>,
 }
@@ -826,10 +866,10 @@ impl Stock {
             model: (0..nx * ny).map(|k| AROUND.iter().map(|d| r.surface_at(at(k).0 + d.0 * s, at(k).1 + d.1 * s)).fold(f64::MIN, f64::max) as f32).collect(),
             left: (0..nx * ny).map(|k| rest.map_or(0.0, |q| q.left_at(at(k).0, at(k).1)) as f32).collect(),
             ring: (-k..=k)
-                .flat_map(|dj| (-k..=k).map(move |di| (di, dj)))
-                .filter_map(|(di, dj)| {
-                    let d = (di as f64).hypot(dj as f64) * s;
-                    (d <= (rad - s).max(0.6 * rad)).then(|| (di, dj, rise(t, d) as f32))
+                .filter_map(|dj| {
+                    let away = |di: i64| (di as f64).hypot(dj as f64) * s;
+                    let row: Vec<i64> = (-k..=k).filter(|&di| away(di) <= (rad - s).max(0.6 * rad)).collect();
+                    Some((dj, *row.first()?, row.iter().map(|&di| rise(t, away(di)) as f32).collect()))
                 })
                 .collect(),
             top: Vec::new(),
@@ -860,11 +900,17 @@ impl Stock {
             if wood as f64 <= z || wood <= self.model[n] + STOCK_TOL as f32 {
                 continue;
             }
-            for &(di, dj, up) in &self.ring {
+            for (dj, di, up) in &self.ring {
                 let (qi, qj) = (i + di, j + dj);
-                if qi >= 0 && qj >= 0 && (qi as usize) < self.nx && (qj as usize) < self.ny {
-                    let c = &mut self.top[qj as usize * self.nx + qi as usize];
-                    *c = c.max(wood - up);
+                let (from, to) = (qi.max(0), (qi + up.len() as i64).min(self.nx as i64));
+                if qj < 0 || qj >= self.ny as i64 || from >= to {
+                    continue;
+                }
+                // whole rows at a time, so that the processor takes several cells at once
+                let row = qj as usize * self.nx;
+                for (c, up) in self.top[row + from as usize..row + to as usize].iter_mut().zip(&up[(from - qi) as usize..]) {
+                    let v = wood - up;
+                    *c = if v > *c { v } else { *c };
                 }
             }
         }
@@ -1095,7 +1141,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
     let sample = 0.004_f64.max((r.w / r.nx as f64).min(r.h / r.ny as f64)); // along-line sampling
     let along_x = op.raster_angle % 180 == 0;
     if let (true, Some(rt)) = (op.rough, rough_tool) {
-        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false };
+        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
         let sd = crate::cam::step_down(op.rough_stepdown, rt); // never 0: z -= 0 looped for ever
         let span = if op.relief_area == 2 && !picked { board } else { box_for(rt.cut_diameter() / 2.0) };
         let tips = (op.rough_way == 1).then(|| Tips::new(r, m, rt, op.allowance, sample, span, &inside_clip)).flatten();
@@ -1129,7 +1175,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
             let span = if op.relief_area == 2 && !picked { board } else { box_for(t.cut_diameter() / 2.0) };
             let done: Vec<(&Toolpath, &Tool)> = res.paths.iter().map(|p| (p, if p.tool == op.clear_tool { rt } else { more.iter().find(|b| b.0 == p.tool).map_or(rt, |b| b.1) })).collect();
             let mut stock = Stock::new(r, m, t, &done, None, sample, span);
-            let mut tp = Toolpath { name: format!("{} [rough {}]", op.name, n + 2), tool: index, feed_xy: t.feed_xy, feed_z: t.feed_z, moves: Vec::new(), comp: 0, plug: false };
+            let mut tp = Toolpath { name: format!("{} [rough {}]", op.name, n + 2), tool: index, feed_xy: t.feed_xy, feed_z: t.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
             let sd = crate::cam::step_down(op.clear_down.get(n).copied().unwrap_or(0.0), t);
             rough_layers(op, t, sd, r, m, sample, &|x, y| mask.at(x, y) > 0 && inside_clip(x, y), &mut stock, span, &mut tp);
             if !tp.moves.is_empty() {
@@ -1137,7 +1183,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
             }
         }
     }
-    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false };
+    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
     let rest = rest.filter(|_| !op.waterline);
     let mask = rest.filter(|e| !e.is_empty()).map(|e| RestMask::new(r, m, finish_tool, e));
     if op.finish_down > 0.0 {
@@ -1173,7 +1219,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
                 let from = fin.moves.len();
                 let need = |x: f64, y: f64| {
                     let top = if lap { stock.at(x, y) } else { stock.near(x, y) };
-                    top > z + over && inside_clip(x, y) && mask.as_ref().is_none_or(|k| k.at(x, y) > 0) && top - tip_height(r, finish_tool, x, y, 0.0) > down
+                    top > z + over && inside_clip(x, y) && mask.as_ref().is_none_or(|k| k.at(x, y) > 0) && top - tip_up_to(r, finish_tool, x, y, 0.0, (top - down + 1e-9).min(0.0)) > down
                 };
                 if let (true, Some(tips)) = (lap, &tips) {
                     let step = 0.002_f64.max(wide * finish_tool.cut_diameter());
@@ -1223,6 +1269,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
         }
     }
     res.paths.push(fin);
+    res.paths.iter_mut().for_each(|p| p.from_above = true);
     res
 }
 
@@ -1467,6 +1514,69 @@ pub fn rasterize_shape(r: &mut Relief) {
         })
         .collect();
     (r.nx, r.ny) = (w as i32, h as i32);
+}
+
+#[cfg(test)]
+mod tip_tests {
+    use super::*;
+
+    /// every cell under the cutter, nothing left out: what `tip_height` must give
+    fn plain(r: &Relief, t: &Tool, x: f64, y: f64, allowance: f64) -> f64 {
+        let rad = t.reach(r.depth + allowance.abs() + 0.01);
+        let (cw, ch) = (r.w / r.nx as f64, r.h / r.ny as f64);
+        let k = |v: f64, o: f64, c: f64| (((v - rad - o) / c).floor() as i32, ((v + rad - o) / c).ceil() as i32);
+        let ((ix0, ix1), (iy0, iy1)) = (k(x, r.x, cw), k(y, r.y, ch));
+        let mut tip = r.surface_at(x, y) + allowance;
+        for (ix, iy) in (iy0..=iy1).flat_map(|iy| (ix0..=ix1).map(move |ix| (ix, iy))) {
+            let d = (r.x + (ix as f64 + 0.5) * cw - x).hypot(r.y + (iy as f64 + 0.5) * ch - y);
+            if d <= rad {
+                let s = if ix < 0 || iy < 0 || ix >= r.nx || iy >= r.ny { r.outside() } else { -r.depth * (1.0 - r.at(ix, iy) as f64) };
+                let drop = match t.kind {
+                    ToolType::BallNose | ToolType::TaperedBall => t.ball_rise(d),
+                    ToolType::VBit => d / (t.angle / 2.0 * PI / 180.0).tan(),
+                    _ => 0.0,
+                };
+                tip = tip.max(s + allowance - drop);
+            }
+        }
+        tip.min(0.0)
+    }
+
+    #[test]
+    fn the_quick_tip_height_is_the_plain_one_to_the_last_bit() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let kinds = [ToolType::EndMill, ToolType::BallNose, ToolType::VBit, ToolType::TaperedBall];
+        for round in 0..160 {
+            let (nx, ny) = (5 + (rnd() * 60.0) as i32, 5 + (rnd() * 60.0) as i32);
+            // smooth hills, steps, noise and flat ground
+            let height = (0..nx * ny).map(|i| {
+                let (x, y) = ((i % nx) as f64, (i / nx) as f64);
+                (match round / 4 % 4 {
+                    0 => 0.5 + 0.5 * (x * 0.2).sin() * (y * 0.3).cos(),
+                    1 => f64::from((i % nx / 6 + i / nx / 5) % 2),
+                    2 => rnd(),
+                    _ => 0.5,
+                }) as f32
+            }).collect();
+            let r = Relief { x: 0.3, y: 0.2, w: 1.0 + rnd(), h: 1.0 + rnd(), depth: 0.1 + rnd(), nx, ny, height, free: round % 3 == 0, ..Default::default() };
+            let t = Tool { kind: kinds[round % 4], diameter: 0.06 + 0.5 * rnd(), angle: if round % 4 == 3 { 5.0 } else { 20.0 + 100.0 * rnd() }, radius: if round % 4 == 3 { 0.03 } else { 0.0 }, ..Default::default() };
+            let allowance = [0.0, 0.02, -0.02][round % 3];
+            for _ in 0..150 {
+                let (x, y) = (rnd() * 2.8 - 0.2, rnd() * 2.6 - 0.2);
+                let (quick, all) = (tip_height(&r, &t, x, y, allowance), plain(&r, &t, x, y, allowance));
+                assert_eq!(quick, all, "round {round}, {:?} at {x} {y}", t.kind);
+                // asked only whether it stays below a height, the answer is right too
+                let limit = -r.depth * rnd();
+                assert_eq!(tip_up_to(&r, &t, x, y, allowance, limit) < limit, all < limit, "round {round}, {:?} at {x} {y} below {limit}", t.kind);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

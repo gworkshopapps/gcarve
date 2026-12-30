@@ -51,6 +51,9 @@ struct ExportDlg {
     /// cut a board longer than the machine in sections: on, along Y, tile length and overlap (project unit)
     tile: bool,
     tile_y: bool,
+    /// a file longer than `split_h` hours is written in parts
+    split: bool,
+    split_h: String,
     tile_len: String,
     tile_overlap: String,
     /// also write a ghost run of every file: spindle off, bit raised above the board (remembered: store "export-ghost")
@@ -90,6 +93,11 @@ fn export_ticks(ui: &mut egui::Ui, doc: &gcarve_core::document::Document, pick: 
         ui.add(egui::Label::new(RichText::new(i18n::tf("Not in the files ({n}): {names}", &[("n", &out.len()), ("names", &names)])).size(12.0).color(theme::warning())).wrap());
     }
     *pick != before
+}
+
+/// "4", "1.5", "0,5": the longest a file may take, in hours (at least six minutes: a typing slip made hundreds of files)
+fn split_hours(text: &str) -> Option<f64> {
+    gcarve_core::expr::typed_number(text).filter(|h| (0.1..=1000.0).contains(h))
 }
 
 /// what the safety check found, above "Export anyway" (Export dialog, Send to GCarve Control)
@@ -1719,8 +1727,7 @@ impl eframe::App for App {
     /// a normal quit (unsaved work was asked about) leaves no recovery copy behind; a crash does
     #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if !self.shot && self.recover.is_none() {
-            // (a "Restore unsaved work?" nobody answered yet is asked again next time)
+        if !self.keeps_safety_copy() {
             crate::recover::clear();
         }
         gcarve_ui::help::relaunch(); // after an update: the new version starts as this one goes
@@ -2134,6 +2141,14 @@ impl eframe::App for App {
         // opening a big file (a VCarve project, a large drawing) can take seconds, in the browser especially: the
         // "Opening…" card goes on screen for one frame first, then the file is read
         // macOS: a project double-clicked in Finder, dropped on the Dock icon or sent by "Open With"
+        #[cfg(target_os = "macos")]
+        {
+            // Dock › Quit, log out, restart: through the app's own quit, which asks about unsaved work and waits for uploads
+            gcarve_ui::macopen::hold_quit(!self.shot && (self.next_unsaved().is_some() || self.cloud.saving() || self.updating()));
+            if gcarve_ui::macopen::quit_asked() {
+                self.shell.push("quit");
+            }
+        }
         #[cfg(target_os = "macos")]
         for path in gcarve_ui::macopen::take() {
             self.files.open_path(&path);
@@ -2746,6 +2761,14 @@ impl App {
         (0..self.tabs.len()).find(|&i| if i == self.cur { self.canvas.dirty && !asked(self.doc_id, self.canvas.rev) } else { self.tabs[i].as_ref().is_some_and(|d| d.canvas.dirty && !asked(d.id, d.canvas.rev)) })
     }
 
+    /// At the end of the program the safety copy goes, unless it is still needed. A "Restore unsaved work?" nobody
+    /// answered yet is asked again next time; and a drawing that was never saved nor given up stays in it (the system can
+    /// end the app without the question: a forced log out, a shutdown).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeps_safety_copy(&self) -> bool {
+        self.shot || self.recover.is_some() || self.next_unsaved().is_some()
+    }
+
     /// What waits for a pause in the typing goes out now: a bit edited, or a setting changed, less than two seconds
     /// before the quit was lost (the account's older copy came back at the next start). `Cloud::saving` then holds the
     /// quit until it has arrived.
@@ -3112,7 +3135,7 @@ impl App {
         let folder = self.project_path.as_ref().and_then(|p| self.jobs.job_for(p)).map(|j| j.join("gcode")).or_else(|| crate::store::load(EXPORT_FOLDER_KEY).map(PathBuf::from).filter(|p| p.is_dir()));
         let mut d = ExportDlg {
             air: air_cut,
-            pick: pipeline::Pick { keep, each: crate::store::load("export-each").as_deref() == Some("1") },
+            pick: pipeline::Pick { keep, each: crate::store::load("export-each").as_deref() == Some("1"), max_minutes: 0.0 },
             group,
             raise: units::text(&self.canvas.doc, raise),
             names: Vec::new(),
@@ -3121,6 +3144,8 @@ impl App {
             // the boxes keep their last setting (ticket #269); Tile changes the cuts, so it starts off each time
             sheet: crate::store::load("export-sheet").as_deref() != Some("0"),
             zip: crate::store::load("export-zip").as_deref() != Some("0"),
+            split: cfg!(feature = "split") && crate::store::load("export-split").as_deref() == Some("1"),
+            split_h: crate::store::load("export-split-hours").unwrap_or_else(|| "4".into()),
             tile: false,
             tile_y: self.canvas.doc.material.h > self.canvas.doc.material.w,
             tile_len: units::text(&self.canvas.doc, 24.0),
@@ -3136,6 +3161,7 @@ impl App {
 
     /// File names, plan and safety list for the export window as it is set now
     fn export_replan(&self, d: &mut ExportDlg) {
+        d.pick.max_minutes = if d.split { split_hours(&d.split_h).map_or(d.pick.max_minutes, |h| h * 60.0) } else { 0.0 };
         if let Some(r) = self.export_dlg_files(d, false) {
             d.names = r.files.iter().map(|f| f.filename.clone()).collect(); // Qt refreshPlan: names follow the new plan
             d.plan = r.plan;
@@ -3177,6 +3203,27 @@ impl App {
             }
             if self.canvas.doc.ops.len() > 1 {
                 replan |= export_ticks(ui, &self.canvas.doc, &mut d.pick);
+            }
+            // (not offered yet: it has to run on a real machine first, `cargo … --features split`)
+            if cfg!(feature = "split") {
+              ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if crate::widgets::checkbox(ui, &mut d.split, i18n::t("Split long files")).tip(i18n::t("For jobs of many hours: each part is a file of its own that starts and ends with the bit up, so the machine can rest or be switched off in between. Never inside a move. The times are estimates.")).changed() {
+                    crate::store::save("export-split", if d.split { "1" } else { "0" });
+                    replan = true;
+                }
+                if d.split {
+                    ui.label(i18n::t("at most"));
+                    if crate::widgets::number_field(ui, &mut d.split_h, 60.0, "", |t| split_hours(t).is_some()).changed() && split_hours(&d.split_h).is_some() {
+                        crate::store::save("export-split-hours", d.split_h.trim());
+                        replan = true;
+                    }
+                    ui.label(i18n::t("hours each"));
+                }
+              });
+            }
+            if d.split {
+                ui.label(RichText::new(i18n::t("New: not yet tried on a real machine. Watch the start of every part, with a hand on the stop button.")).size(12.0).color(theme::warning()));
             }
             let head = if d.names.is_empty() { i18n::t("No file: tick a toolpath").to_string() } else if d.names.len() == 1 { i18n::t("File").to_string() } else { i18n::tf("{n} files, in cutting order (change the names if you like)", &[("n", &d.names.len())]) };
             ui.label(RichText::new(head).size(11.0).font(crate::widgets::bold(11.0)).color(theme::text_dim()));

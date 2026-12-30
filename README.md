@@ -15,7 +15,7 @@
 - **Toolpaths:** profile (tabs, lead-ins, onion skin, separate finishing pass), pocket (rings, rows, adaptive, two bits), V-carve with one or more clearance bits, inlay, drill, bore and thread milling, chamfer, prism, flute and mouldings, texture, photo V-carve, 3D roughing / finishing / rest machining, rotary turning, drag knife and plasma.
 - **Opens:** VCarve projects (.crv), Carbide Create (.c2d), DXF, AutoCAD DWG, SVG, PDF, Illustrator (.ai), EPS, HPGL, LightBurn (.lbrn2), 3D models (STL, 3MF, OBJ, STEP), pictures to trace, and existing G-code (.tap .nc .gcode .ngc .cnc): the bit is recognised, the program simulated, checked and re-posted.
 - **Check before you cut:** 3D simulation, a safety check on every export (rapids in material, cuts into the spoilboard, spindle off at the end and before every tool change), keep-out areas for clamps, an air-cut test file.
-- **Machines and bits:** 110+ post-processors (WinCNC, GRBL, Mach3/4, LinuxCNC, ShopBot, Masso, Centroid, UCCNC and more, plus your Vectric .pp files), 29,000+ bits with maker chip loads and 2,100+ machines.
+- **Machines and bits:** 110+ post-processors (WinCNC, GRBL, Mach3/4, LinuxCNC, ShopBot, Masso, Centroid, UCCNC and more, plus your Vectric .pp files), 31,000+ bits with maker chip loads and 2,100+ machines.
 - **Shop extras:** wizards for signs, boxes, cabinets, doors, trays, clocks and cut plans, nesting, tiling for boards longer than the table, two-sided jobs, variables and constraints, job time with your machine's acceleration, setup sheets, 3Dconnexion SpaceMouse.
 - **GCarve Control:** runs the job on GRBL, grblHAL and FluidNC machines over USB or the network.
 - **Scripts and AI assistants:** a command line (below) and a built-in MCP server, off until you turn it on.

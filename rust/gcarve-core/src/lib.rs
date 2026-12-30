@@ -41,6 +41,7 @@ pub mod cutreport;
 pub mod heightmap;
 pub mod setupsheet;
 pub mod sim;
+pub mod split;
 pub mod svg;
 pub mod template;
 pub mod trace;

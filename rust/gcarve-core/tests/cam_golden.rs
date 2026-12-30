@@ -50,7 +50,7 @@ fn path(v: &Value) -> Toolpath {
             Move { kind: kind(a[0].as_u64().unwrap()), x: a[1].as_f64(), y: a[2].as_f64(), z: a[3].as_f64(), i: f(&a[4]), j: f(&a[5]) }
         })
         .collect();
-    Toolpath { name: v["name"].as_str().unwrap().into(), tool: v["tool"].as_i64().unwrap() as i32, feed_xy: f(&v["feed_xy"]), feed_z: f(&v["feed_z"]), moves, comp: 0, plug: false }
+    Toolpath { name: v["name"].as_str().unwrap().into(), tool: v["tool"].as_i64().unwrap() as i32, feed_xy: f(&v["feed_xy"]), feed_z: f(&v["feed_z"]), moves, comp: 0, plug: false, from_above: false }
 }
 fn paths(v: &Value) -> Vec<Toolpath> {
     v.as_array().unwrap().iter().map(path).collect()
@@ -188,7 +188,8 @@ fn generators_match_cpp() {
         // (C++ left ridges 40 % of the depth high). So the moves differ: nothing may be cut shallower than C++ did, and
         // nothing below the flat depth; cam_test checks the floor and the walls against the ideal shape.
         let cored = matches!(name, "bore_hole" | "bore_two_odd_pitch");
-        let finer = matches!(name, "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
+        // pocket_ramp: the stretch under the ramp is cut flat as well now (C++ left a wedge, review 2026-12-30)
+        let finer = matches!(name, "pocket_ramp" | "vcarve_flat_depth" | "vcarve_too_wide" | "vcarve_clearance_too_big" | "vcarve_start_depth_no_endmill" | "vcarve_letters_flat_clear" | "inlay_star_no_clear");
         let no_shallower = |cpp: &Value, warn: &Value, res: &CamResult| -> Result<f64, String> {
             if strs(warn) != res.warnings {
                 return Err(format!("warnings {:?} vs {:?}", strs(warn), res.warnings));

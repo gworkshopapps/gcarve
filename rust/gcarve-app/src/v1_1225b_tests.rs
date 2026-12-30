@@ -903,3 +903,16 @@ fn the_prepared_simulation_is_the_whole_carving_and_its_picture() {
     let off = rgba.chunks(4).zip(picture.chunks(4)).filter(|(a, b)| a != b && (a[3], b[3]) != (0, 0)).count(); // (a hole keeps the colour under it)
     assert_eq!((off, rgba.len()), (0, picture.len()), "the picture shows all of it");
 }
+
+/// Review of 2026-12-30: Dock › Quit, a log out or a restart ends the Mac app without its question, and the end of the
+/// program then threw the safety copy away as well.
+#[test]
+fn an_unsaved_drawing_keeps_its_safety_copy_when_the_program_ends_without_asking() {
+    crate::ui_e2e::sandbox();
+    let mut h: egui_kittest::Harness<'static, App> = egui_kittest::Harness::builder().with_max_steps(200).build_eframe(|cc| App::new(cc));
+    let a = h.state_mut();
+    a.canvas.dirty = false;
+    assert!(!a.keeps_safety_copy(), "nothing unsaved: the copy goes");
+    a.canvas.dirty = true;
+    assert!(a.keeps_safety_copy());
+}

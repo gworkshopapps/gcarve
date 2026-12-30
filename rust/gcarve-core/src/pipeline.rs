@@ -194,6 +194,9 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
         let mut seen: std::collections::BTreeMap<i32, &str> = Default::default();
         for &i in &loaded {
             let t = &eff[i];
+            if t.slot <= 0 {
+                out.push(format!("{}: no slot in the tool changer, so its T number may be another bit's. Set its slot in the Tool Library.", t.name));
+            }
             if t.slot > m.tool_slots {
                 out.push(format!("{}: slot {} is beyond the {}-slot tool changer.", t.name, t.slot, m.tool_slots));
             }
@@ -362,13 +365,15 @@ pub struct Pick {
     pub keep: Vec<bool>,
     /// one file per toolpath, even where neighbours share a bit
     pub each: bool,
+    /// a file longer than this many minutes is written in parts (`split::split_jobs`); 0 = never
+    pub max_minutes: f64,
 }
 
 impl Pick {
     /// The rule wherever nobody ticks a list (Send to Control, Jobs, command line, assistants), and the ticks the
     /// export window starts with: a toolpath switched off in the list (its eye) is not cut, as in the simulation.
     pub fn shown(doc: &Document) -> Pick {
-        Pick { keep: doc.ops.iter().map(|o| o.visible).collect(), each: false }
+        Pick { keep: doc.ops.iter().map(|o| o.visible).collect(), ..Default::default() }
     }
     pub fn has(&self, i: usize) -> bool {
         self.keep.get(i).copied().unwrap_or(true)
@@ -471,10 +476,25 @@ pub fn setup_sheet_picked(
         pages.push(p);
         counts.push(js.len());
     });
+    // as in `export_picked`: what decides where the files are split
+    if doc.material.merge && !pick.each {
+        cam::merge_jobs(&mut jobs);
+    }
+    jobs.iter_mut().for_each(|j| j.a_axis = doc.material.rotary.is_some());
     if air_cut_raise > 0.0 {
         // never less than what clears the thickest board: a smaller typed raise cut wood under a header that says
         // the bit stays above it
         cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
+    }
+    if pick.max_minutes > 0.0 {
+        let raise = if air_cut_raise > 0.0 { air_cut_raise.max(self::air_cut_raise(doc)) } else { 0.0 };
+        let mut left = counts.iter().scan(0, |a, n| { *a += n; Some(*a) }).collect::<Vec<usize>>(); // jobs up to the end of each page
+        let (parts, _) = crate::split::split_jobs(jobs, !post.tool_change.is_empty(), pick.max_minutes, motion(doc), raise);
+        for end in &mut left {
+            *end = parts.iter().filter(|(k, _)| k < end).count();
+        }
+        counts = left.iter().scan(0, |a, n| Some(n - std::mem::replace(a, *n))).collect();
+        jobs = parts.into_iter().map(|p| p.1).collect();
     }
     cam::start_sideways(&mut jobs);
     let files = post_files(&jobs, post);
@@ -507,7 +527,7 @@ pub fn active_post(doc: &Document, user_posts: &dyn Fn(&str) -> Option<PostDef>)
 /// sheet, tile or inlay plug, or another work offset (another station), starts a new file, so a running program never
 /// goes on to a board that isn't there.
 fn post_files(jobs: &[Job], post: &PostDef) -> Vec<(PostOutput, std::ops::Range<usize>)> {
-    let same = |a: &Job, b: &Job| a.fixture == b.fixture && a.board_id == b.board_id;
+    let same = cam::same_board;
     if post.tool_change.is_empty() || jobs.windows(2).all(|w| same(&w[0], &w[1])) {
         return post_part(jobs, post, 0);
     }
@@ -677,6 +697,9 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
         // uploaded before 2026-12-23 the block that does it was left out; some makers' posts really have none
         safety.push(format!("The G-code style \"{}\" never switches the spindle on. Upload its .pp file again, or start the spindle by hand.", post.name));
     }
+    if let Some(f) = jobs.iter().map(|j| j.fixture).find(|f| (54..=59).contains(f)).filter(|_| !crate::postdef::writes_fixture(post)) {
+        safety.push(format!("The G-code style \"{}\" can't name a work offset: G{f} from Job Setup is NOT in the file. Choose that zero on the machine before you start.", post.name));
+    }
     if doc.material.merge && !pick.each {
         cam::merge_jobs(&mut jobs);
     }
@@ -711,9 +734,16 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
             jobs = cam::tile_jobs(&jobs, t.along_x, t.len, t.overlap, if t.along_x { doc.material.w } else { doc.material.h });
         }
     }
+    let mo = motion(doc);
+    if pick.max_minutes > 0.0 {
+        // (after the raise and the tiles: each of their files is split like any other)
+        let raise = if ghost || air_cut_raise > 0.0 { air_cut_raise.max(self::air_cut_raise(doc)) } else { 0.0 };
+        let (parts, whole) = crate::split::split_jobs(jobs, !post.tool_change.is_empty(), pick.max_minutes, mo, raise);
+        jobs = parts.into_iter().map(|p| p.1).collect();
+        safety.extend(whole);
+    }
     cam::lay_on_table(&mut jobs);
     cam::go_home(&mut jobs);
-    let mo = motion(doc);
     cam::start_sideways(&mut jobs);
     let (files, holds): (Vec<PostOutput>, Vec<_>) = post_files(&jobs, post).into_iter().unzip();
     let plan = holds
@@ -727,7 +757,15 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
                 }
             }
             // cutting time at the programmed feeds with the machine's rapids and acceleration (`motion`)
-            let mins: f64 = mine.iter().flat_map(|j| &j.toolpaths).map(|tp| crate::order::estimate_minutes_with(tp, tp.feed_xy, tp.feed_z, mo)).sum();
+            // (of a rotary job the way round the blank, not its degrees)
+            let round = doc.material.rotary.map(|dia| std::f64::consts::PI * dia / 360.0);
+            let mins: f64 = mine.iter().flat_map(|j| j.toolpaths.iter().map(move |tp| (j, tp))).map(|(j, tp)| match round.filter(|_| j.a_axis) {
+                Some(k) => {
+                    let tp = Toolpath { moves: tp.moves.iter().map(|m| crate::job::Move { y: m.y.map(|a| a * k), ..*m }).collect(), ..tp.clone() };
+                    crate::order::estimate_minutes_with(&tp, tp.feed_xy, tp.feed_z, mo)
+                }
+                None => crate::order::estimate_minutes_with(tp, tp.feed_xy, tp.feed_z, mo),
+            }).sum();
             let time = if mins < 1.0 { "under 1 min".to_string() } else if mins < 90.0 { format!("about {:.0} min", mins) } else { format!("about {:.1} h", mins / 60.0) };
             (mine.iter().map(|j| j.tool.as_str()).collect::<Vec<_>>().join(" + "), format!("{}  ·  {time}", paths.join(", ")))
         })

@@ -114,3 +114,45 @@ fn rest_timing() {
     let g = gcarve_core::pipeline::regenerate_some(&d, &|i| i == 1);
     println!("the same bit over everything: {:.2} s to work out, {} moves, {:.0} in of moves, {:.0} min to cut", t0.elapsed().as_secs_f64(), g.paths[1].iter().map(|p| p.moves.len()).sum::<usize>(), cut(&g.paths[1]), g.minutes[1]);
 }
+
+/// Big 3D jobs, with a fingerprint of every move: a change made for speed only must leave the fingerprints alone.
+/// `cargo test -p gcarve-core --release --test perf_probe big_3d_times -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn big_3d_times() {
+    let (nx, ny) = (1000, 1000);
+    let height: Vec<f32> = (0..nx * ny).map(|i| {
+        let (x, y) = ((i % nx) as f64 / 100.0, (i / nx) as f64 / 100.0);
+        (0.5 + 0.25 * (x * 2.0).sin() * (y * 1.7).cos() + if (x * 7.0).sin().abs() < 0.08 { -0.4 } else { 0.0 }).clamp(0.0, 1.0) as f32
+    }).collect();
+    let tool = |kind, diameter: f64| Tool { kind, diameter, angle: 60.0, stepdown: 0.1, feed_xy: 100.0, feed_z: 30.0, ..Default::default() };
+    let mut d = Document::default();
+    (d.material.w, d.material.h) = (12.0, 12.0);
+    d.reliefs.push(Relief { id: 1, x: 1.0, y: 1.0, w: 10.0, h: 10.0, depth: 0.4, nx, ny, height, ..Default::default() });
+    d.next_relief_id = 2;
+    d.tools = vec![tool(ToolType::BallNose, 0.125), tool(ToolType::EndMill, 0.25), tool(ToolType::BallNose, 0.25), tool(ToolType::VBit, 0.5),
+        Tool { radius: 0.03, angle: 5.0, ..tool(ToolType::TaperedBall, 0.25) }];
+    let op = |name: &str, tool, stepover| Op { kind: OpType::Relief, name: name.into(), relief: 1, tool, stepover, ..Default::default() };
+    d.ops = vec![
+        op("ball 1/8, 10 %", 0, 0.1),
+        op("ball 1/4, 10 %", 2, 0.1),
+        op("V-bit", 3, 0.05),
+        op("tapered", 4, 0.2),
+        Op { waterline: true, ..op("waterline", 2, 0.2) },
+        Op { rough: true, clear_tool: 1, rough_stepdown: 0.1, rough_stepover: 0.4, ..op("rough + finish", 2, 0.15) },
+        Op { rough: true, clear_tool: 1, rough_stepdown: 0.1, rough_stepover: 0.4, finish_down: 0.04, ..op("finishing limit", 0, 0.15) },
+    ];
+    for i in 0..d.ops.len() {
+        let t = std::time::Instant::now();
+        let g = gcarve_core::pipeline::regenerate_some(&d, &|k| k == i);
+        let secs = t.elapsed().as_secs_f64();
+        let (mut n, mut h) = (0, 0xcbf2_9ce4_8422_2325_u64);
+        for m in g.paths[i].iter().flat_map(|p| p.moves.iter()) {
+            n += 1;
+            for v in [m.x, m.y, m.z] {
+                h = (h ^ v.map_or(1, f64::to_bits)).wrapping_mul(0x100_0000_01b3).rotate_left(5);
+            }
+        }
+        println!("{:16} {secs:6.2} s {n:>8} moves {h:016x}", d.ops[i].name);
+    }
+}

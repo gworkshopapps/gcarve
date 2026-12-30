@@ -137,7 +137,7 @@ pub fn send(r: &pipeline::ExportResult) -> String {
         let mut first = None;
         for f in &r.files {
             let p = dir.join(&f.filename);
-            if let Err(e) = std::fs::write(&p, &f.text) {
+            if let Err(e) = crate::store::write_file(&p, f.text.as_bytes()) {
                 return crate::i18n::tf("Cannot write {p}: {e}", &[("p", &p.display()), ("e", &e)]);
             }
             first.get_or_insert(p);
@@ -209,6 +209,8 @@ pub fn run_native() -> eframe::Result {
         run_and_return: !cfg!(target_os = "macos"),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    gcarve_ui::macopen::install(); // a quit from the Dock or a log out waits until the machine has stopped
     let r = eframe::run_native(i18n::t("GCarve Control"), options, Box::new(move |cc| Ok(Box::new(ControlApp::new(cc, file)))));
     drop(lock);
     r

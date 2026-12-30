@@ -72,7 +72,7 @@
   "arcs": true,
   "maxArcSweepDeg": 180.0,
   "comment": "",
-  "header": "G90\nG0 Z10.00 F600\nG21\nM3  S{RPM}\n",
+  "header": "G90\nG21\nG0 Z{SAFEZ} F600\nM3  S{RPM}\n",
   "toolChange": "",
   "pathStart": "",
   "pathEnd": "",

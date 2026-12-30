@@ -818,6 +818,10 @@ impl GrblStreamer {
         self.buf_used += len_with_newline;
         self.in_flight.push_back(FOREIGN);
     }
+    /// lines of ours or the program's are out and not answered yet
+    pub fn waiting(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
     /// the bit to put in when sending has reached a tool change and everything before it is done
     pub fn tool_wait(&self) -> Option<&str> {
         self.stops.first().filter(|(at, _)| self.next == *at && self.acked == *at && !self.lines.is_empty()).map(|(_, w)| w.as_str())
