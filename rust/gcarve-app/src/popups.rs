@@ -1323,7 +1323,7 @@ impl Dialogs {
                 });
                 ui.label(bold(i18n::t("Align to the board")));
                 egui::Grid::new("align-board").spacing([6.0, 6.0]).show(ui, |ui| {
-                    let cells = [("top-left", "left", "top"), ("top", "centerH", "top"), ("top-right", "right", "top"), ("left", "left", "centerV"), ("centre", "center", ""), ("right", "right", "centerV"), ("bottom-left", "left", "bottom"), ("bottom", "centerH", "bottom"), ("bottom-right", "right", "bottom")];
+                    let cells = [(i18n::t("Top-left"), "left", "top"), (i18n::t("Top"), "centerH", "top"), (i18n::t("Top-right"), "right", "top"), (i18n::t("Left"), "left", "centerV"), (i18n::t("Center"), "center", ""), (i18n::t("Right"), "right", "centerV"), (i18n::t("Bottom-left"), "left", "bottom"), (i18n::t("Bottom"), "centerH", "bottom"), (i18n::t("Bottom-right"), "right", "bottom")];
                     for (i, (label, a, b)) in cells.into_iter().enumerate() {
                         if ui.add_enabled(n >= 1, W::Button::new(label).min_width(100.0)).clicked() {
                             canvas.align_selection(a);

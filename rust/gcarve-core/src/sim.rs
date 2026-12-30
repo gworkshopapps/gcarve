@@ -65,44 +65,51 @@ fn stamp(hf: &mut HeightField, t: &Tool, cx: f64, cy: f64, d: f64) {
     if d <= 0.0 {
         return;
     }
-    let mut r = t.diameter / 2.0;
-    let tan_half = if t.kind == ToolType::VBit { (t.angle / 2.0 * PI / 180.0).tan() } else { 0.0 };
-    if t.kind == ToolType::VBit {
-        r = r.min(d * tan_half); // the cone only reaches this far at this depth
+    let r = t.diameter / 2.0;
+    // one loop per kind of bit: hundreds of millions of cells on a 3D job
+    match t.kind {
+        // a drawn form cutter: its own edge (beyond the drawn part, level with the tip as before)
+        _ if t.form.len() > 1 => footprint(hf, cx, cy, d, r, |q| t.form_rise(q).unwrap_or(0.0)),
+        ToolType::VBit => {
+            let tan_half = (t.angle / 2.0 * PI / 180.0).tan();
+            footprint(hf, cx, cy, d, r.min(d * tan_half), |q| q / tan_half) // the cone only reaches this far at this depth
+        }
+        ToolType::BallNose | ToolType::TaperedBall => footprint(hf, cx, cy, d, r, |q| t.ball_rise(q)),
+        // the wood keeps a quarter round: vertical at the tip, level with the surface at the rim
+        ToolType::RoundOver => {
+            let rr = if t.radius > 0.0 { t.radius.min(r) } else { r };
+            footprint(hf, cx, cy, d, r, |q| {
+                let x = (q - (r - rr)).max(0.0); // 0 across the flat tip
+                (rr * rr - (rr - x) * (rr - x)).max(0.0).sqrt()
+            })
+        }
+        ToolType::EndMill | ToolType::Plasma => footprint(hf, cx, cy, d, r, |_| 0.0),
     }
+}
+
+/// `rise`: how far over the tip the edge is at this distance from the axis (never below the tip)
+#[inline(always)]
+fn footprint(hf: &mut HeightField, cx: f64, cy: f64, d: f64, r: f64, rise: impl Fn(f64) -> f64) {
     let ix0 = 0.max(((cx - r - hf.x0) / hf.res).floor() as i32);
     let ix1 = (hf.nx - 1).min(((cx + r - hf.x0) / hf.res).floor() as i32);
     let iy0 = 0.max(((cy - r - hf.y0) / hf.res).floor() as i32);
     let iy1 = (hf.ny - 1).min(((cy + r - hf.y0) / hf.res).floor() as i32);
+    if ix1 < ix0 {
+        return;
+    }
     for iy in iy0..=iy1 {
-        let y = hf.y0 + (iy as f64 + 0.5) * hf.res;
+        let y = hf.y0 + (iy as f64 + 0.5) * hf.res - cy;
         let row = iy as usize * hf.nx as usize;
-        for ix in ix0..=ix1 {
-            let x = hf.x0 + (ix as f64 + 0.5) * hf.res;
-            let dist = (x - cx).hypot(y - cy);
+        for (k, cell) in hf.depth[row + ix0 as usize..=row + ix1 as usize].iter_mut().enumerate() {
+            if *cell as f64 >= d {
+                continue; // deeper than the tip already
+            }
+            let x = hf.x0 + ((ix0 + k as i32) as f64 + 0.5) * hf.res - cx;
+            let dist = (x * x + y * y).sqrt();
             if dist > r {
                 continue;
             }
-            if let Some(rise) = t.form_rise(dist) {
-                let cut = d - rise; // a drawn form cutter: its own edge
-                let cell = &mut hf.depth[row + ix as usize];
-                if cut > *cell as f64 {
-                    *cell = cut as f32;
-                }
-                continue;
-            }
-            let cut = match t.kind {
-                ToolType::VBit => d - dist / tan_half,
-                ToolType::BallNose | ToolType::TaperedBall => d - t.ball_rise(dist),
-                // the wood keeps a quarter round: vertical at the tip, level with the surface at the rim
-                ToolType::RoundOver => {
-                    let rr = if t.radius > 0.0 { t.radius.min(r) } else { r };
-                    let x = (dist - (r - rr)).max(0.0); // 0 across the flat tip
-                    d - (rr * rr - (rr - x) * (rr - x)).max(0.0).sqrt()
-                }
-                ToolType::EndMill | ToolType::Plasma => d,
-            };
-            let cell = &mut hf.depth[row + ix as usize];
+            let cut = d - rise(dist);
             if cut > *cell as f64 {
                 *cell = cut as f32;
             }

@@ -2435,7 +2435,8 @@ impl eframe::App for App {
                     // over the carved board (the tool's trail), or none
                     let show = self.view3d.show;
                     let previews = self.canvas.show_paths;
-                    if simulating && show.paths != crate::view3d::ShowPaths::All {
+                    // (nor under the "Preparing" card: a 3D job's lines took longer to draw than a slice of its carving)
+                    if simulating && (show.paths != crate::view3d::ShowPaths::All || !self.player.ready()) {
                         self.canvas.show_paths = false;
                     }
                     self.canvas.all_sheets = self.all_sheets && !simulating; // the simulation is of the active sheet

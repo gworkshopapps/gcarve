@@ -298,7 +298,7 @@ impl JobDialog {
         let active = doc.active_sheet;
         let mut sheet_act: Option<i32> = None; // -1 add, -2 remove, >= 0 switch
         let mut units_to: Option<f64> = None; // inches per bare number of the unit picked here
-        crate::widgets::Dialog::new(i18n::t("Board / Job Setup")).show(ctx, |ui| {
+        crate::widgets::Dialog::new(i18n::t("Board / Job Setup")).steady_top().show(ctx, |ui| {
             // board and heights on the left, where zero is on the right, machine and output underneath
             // (a narrow window, a phone: one under the other, nothing hidden off to the side)
             let narrow = ui.ctx().content_rect().width() < 760.0;
@@ -386,8 +386,7 @@ impl JobDialog {
                 ui.label(i18n::t("X and Y")).on_hover_text(i18n::t("XY zero (datum): the point of the board you set as X0 Y0 on the machine"));
                 let (w, h) = (self.f.get_or("w", doc, 1.5), self.f.get_or("h", doc, 1.0));
                 let aspect = if w > 0.0 && h > 0.0 { w / h } else { 1.5 };
-                let row_h = (96.0 / aspect.clamp(0.5, 3.0)).round() as f32 + 8.0; // the picker's height: label centred on it
-                ui.allocate_ui_with_layout(egui::vec2(0.0, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(0.0, PICKER.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     origin_picker(ui, &mut self.origin, aspect);
                     ui.label(RichText::new(i18n::tr(ORIGIN_NAMES[self.origin.clamp(0, 4) as usize])).color(crate::theme::text_dim()));
                 });
@@ -584,12 +583,16 @@ fn money(v: f64) -> String {
     if v > 0.0 { format!("{v:.2}") } else { String::new() }
 }
 
+/// the room `origin_picker` takes, whatever the board's shape (the row round it has to be as high)
+pub const PICKER: egui::Vec2 = egui::vec2(96.0, 104.0);
+
 /// XY zero picker: a little board with the five datum positions (0 BL, 1 BR, 2 TL, 3 TR, 4 centre).
 pub fn origin_picker(ui: &mut egui::Ui, value: &mut i32, aspect: f64) -> bool {
-    let w = 96.0;
-    let h = (96.0 / aspect.clamp(0.5, 3.0)).round() as f32;
-    let (outer, _) = ui.allocate_exact_size(egui::vec2(w, h + 8.0), Sense::hover());
-    let rect = egui::Rect::from_min_size(outer.min + egui::vec2(0.0, 4.0), egui::vec2(w, h));
+    // always the same space, whatever the board's shape: rows moved away under the mouse while a size was typed (#535)
+    let a = aspect.clamp(0.5, 3.0) as f32;
+    let (w, h) = ((96.0 * a.min(1.0)).round(), (96.0 / a.max(1.0)).round());
+    let (outer, _) = ui.allocate_exact_size(PICKER, Sense::hover());
+    let rect = egui::Rect::from_center_size(outer.center(), egui::vec2(w, h));
     let p = ui.painter();
     p.rect(rect, 3.0, Color32::from_rgba_unmultiplied(138, 122, 90, 46), Stroke::new(1.0, Color32::from_rgb(0x8a, 0x7a, 0x5a)), egui::StrokeKind::Inside);
     let mut changed = false;

@@ -1506,6 +1506,35 @@ fn a_click_into_a_value_box_replaces_its_value_and_an_unreadable_one_stops_ok() 
     assert_eq!(h.state_mut().test_doc().material.t, 0.5, "the new thickness is in");
 }
 
+/// #535 (found clicking a beginner's first job): the zero point's picture followed the board's shape, so the rows of the
+/// form moved while a size was typed and the next click hit another box. Width, height and thickness are typed here
+/// with clicks at the places the boxes had when the form opened, for a board turned from upright to lying and back.
+#[test]
+fn the_board_form_keeps_still_while_its_size_is_typed() {
+    let mut h = harness(false);
+    h.state_mut().test_push("board");
+    h.run_steps(6);
+    let boxes = |h: &H| h.root().query_all(by()).filter(|n| n.accesskit_node().role() == accesskit::Role::TextInput).skip(2).take(3).map(|n| (n.rect().center(), n.accesskit_node().value().unwrap_or_default())).collect::<Vec<_>>();
+    let start: Vec<_> = boxes(&h).into_iter().map(|b| b.0).collect();
+    for sizes in [["12", "6", "0.5"], ["6", "60", "0.25"], ["90", "9", "1"]] {
+        for (pos, text) in start.iter().zip(sizes) {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerMoved(*pos));
+                h.event(egui::Event::PointerButton { pos: *pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+            h.run_steps(4); // not a double click
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(4);
+        }
+        let now = boxes(&h);
+        assert_eq!(now.iter().map(|b| b.1.as_str()).collect::<Vec<_>>()[2], sizes[2], "{now:?}");
+        for (b, (at, size)) in now.iter().zip(start.iter().zip(sizes)) {
+            assert!(b.1.parse::<f64>().ok() == size.parse().ok() && b.0.distance(*at) < 0.5, "typed {sizes:?}, the form has {now:?}, it opened with {start:?}");
+        }
+    }
+}
+
 /// GBurn 2026-12-22: a press held over 0.8 s is no click for egui, and typing was then added to the old number.
 /// Slow press, quick or slow press that slips a few pixels: the value is replaced. A real drag keeps the part it marked.
 #[test]

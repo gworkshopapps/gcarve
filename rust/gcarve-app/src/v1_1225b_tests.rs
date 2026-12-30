@@ -847,3 +847,59 @@ fn switched_off_toolpaths_are_not_in_the_preview_and_the_setup_sheet_names_the_p
     a.canvas.doc.ops[0].visible = false;
     assert!(png(a).is_none());
 }
+
+/// How long Simulate takes to get ready: `GCARVE_SIM_IN=x.tlp cargo test --release -p gcarve-app sim_ready_time -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn sim_ready_time() {
+    let Ok(f) = std::env::var("GCARVE_SIM_IN") else { return };
+    let mut h = app();
+    h.state_mut().test_open("x.tlp", &std::fs::read(f).unwrap());
+    h.run_steps(4);
+    h.state_mut().full_gen();
+    h.state_mut().test_push("mode:Simulate");
+    let (t, mut frames, mut slowest) = (std::time::Instant::now(), 0, 0.0f64);
+    while !h.state().player.ready() || h.state().player.rev != h.state().canvas.rev {
+        let f = std::time::Instant::now();
+        h.run_steps(1);
+        slowest = slowest.max(f.elapsed().as_secs_f64());
+        frames += 1;
+        assert!(frames < 100_000);
+    }
+    println!("ready after {:.2} s of work in {frames} frames, the slowest {:.0} ms", t.elapsed().as_secs_f64(), slowest * 1000.0);
+    let p = &h.state().player;
+    println!("deepest {:.4}, sum {:.6}", p.hf.depth.iter().cloned().fold(0.0, f32::max), p.hf.depth.iter().map(|d| *d as f64).sum::<f64>());
+    let p = &mut h.state_mut().player;
+    p.reset();
+    let (n, r) = (p.segs.len(), p.hf.res);
+    let t = std::time::Instant::now();
+    p.advance(p.total);
+    println!("carving alone {:.2} s, {n} moves, {} x {} cells of {r:.4} in, sum {:.6}", t.elapsed().as_secs_f64(), p.hf.nx, p.hf.ny, p.hf.depth.iter().map(|d| *d as f64).sum::<f64>());
+}
+
+/// Simulate gets ready in slices without a picture in between: the end is the same as carving everything at once.
+#[test]
+fn the_prepared_simulation_is_the_whole_carving_and_its_picture() {
+    let mut h = app();
+    h.state_mut().test_open("showcase.tlp", include_bytes!("../../../samples/showcase.tlp"));
+    h.run_steps(4);
+    h.state_mut().test_push("mode:Simulate");
+    let mut n = 0;
+    while !h.state().player.ready() {
+        h.run_steps(1);
+        n += 1;
+        assert!(n < 3000);
+    }
+    let p = &mut h.state_mut().player;
+    assert_eq!(p.pos, p.total);
+    let (depth, picture) = (p.hf.depth.clone(), p.rgba.clone());
+    let (mut hf, mut rgba) = (p.hf.clone(), Vec::new());
+    p.reset();
+    assert!(p.rgba != picture);
+    p.advance(p.total);
+    assert!(p.hf.depth == depth, "the same carving");
+    hf.depth = depth;
+    gcarve_core::sim::shade_into(&hf, &p.material, &mut rgba, gcarve_core::sim::CellRect { ix0: 0, iy0: 0, ix1: hf.nx - 1, iy1: hf.ny - 1 });
+    let off = rgba.chunks(4).zip(picture.chunks(4)).filter(|(a, b)| a != b && (a[3], b[3]) != (0, 0)).count(); // (a hole keeps the colour under it)
+    assert_eq!((off, rgba.len()), (0, picture.len()), "the picture shows all of it");
+}

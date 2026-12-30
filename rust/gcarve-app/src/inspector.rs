@@ -1132,6 +1132,12 @@ pub fn usage(doc: &gcarve_core::document::Document) -> Vec<OpUsage> {
                 }
             }
         }
+        // a 3D or imported toolpath has no vectors: it cuts on the sheets it is for (it was grey on every sheet)
+        if matches!(op.kind, gcarve_core::document::OpType::Relief | gcarve_core::document::OpType::Imported) && counts.iter().all(|c| *c == 0) {
+            for (j, c) in counts.iter_mut().enumerate() {
+                *c = usize::from(op.sheet_scope < 0 || op.sheet_scope == j as i32);
+            }
+        }
         (counts, layers)
     }).collect()
 }
@@ -1345,8 +1351,11 @@ mod usage_tests {
             Op { shape_ids: vec![a, b], ..Default::default() },
             Op { all_vectors: true, sheet_scope: 1, ..Default::default() },
             Op { layer_scope: 0, ..Default::default() },
+            Op { kind: gcarve_core::document::OpType::Relief, sheet_scope: 1, ..Default::default() },
+            Op { kind: gcarve_core::document::OpType::Relief, ..Default::default() },
         ];
         let u = super::usage(&d);
+        assert_eq!((&u[3].0, &u[4].0), (&vec![0, 1], &vec![1, 1]), "a 3D toolpath cuts without vectors");
         assert_eq!(u[0].0, vec![1, 1], "picked vectors on both sheets");
         assert_eq!(u[1].0, vec![0, 2], "all vectors, sheet 2 only");
         assert_eq!(u[2].0, vec![1, 2], "a layer on every sheet");

@@ -56,7 +56,7 @@ pub struct Player {
     pub segs: Vec<Seg>,
     tools: Vec<Tool>,
     pub hf: HeightField,
-    rgba: Vec<u8>,
+    pub(crate) rgba: Vec<u8>,
     pub material: Material,
     /// what the canvas draws: texture + its board rectangle
     pub view: crate::simview::SimView,
@@ -84,8 +84,11 @@ pub struct Player {
     below: Vec<f32>,
 }
 
-/// moves stamped per frame while finishing: big jobs take a few seconds either way, but the window stays alive
-const FINISH_MOVES_PER_FRAME: usize = 3000;
+/// carving to the finished part goes on this long per frame (s): the window stays alive, and little of the time goes
+/// into drawing the window under the card
+const FINISH_SLICE: f64 = 0.08;
+/// moves between two looks at the clock
+const FINISH_MOVES: usize = 200;
 
 /// Two-sided jobs: on a back sheet, the front sheet's toolpaths (visible ones, as they cut) mirrored the way the
 /// board is flipped, so the back's simulation starts with them already in the board. Empty on other sheets.
@@ -144,10 +147,22 @@ impl Player {
         if !self.finishing {
             return;
         }
-        let k = (self.next + FINISH_MOVES_PER_FRAME).min(self.segs.len());
-        let to = if k >= self.segs.len() { self.total } else { self.segs[k - 1].t1 };
-        self.advance_to(to, ctx);
+        // the picture is made once, at the end: shading and uploading it after every slice took longer than the carving
+        let clock = || chrono::Utc::now().timestamp_micros() as f64 / 1e6;
+        let from = clock();
+        loop {
+            let k = (self.next + FINISH_MOVES).min(self.segs.len());
+            self.advance(if k >= self.segs.len() { self.total } else { self.segs[k - 1].t1 });
+            // (a clock set back meanwhile ends the slice too)
+            if self.pos >= self.total || !(0.0..FINISH_SLICE).contains(&(clock() - from)) {
+                break;
+            }
+        }
         if self.pos >= self.total {
+            let all = CellRect { ix0: 0, iy0: 0, ix1: self.hf.nx - 1, iy1: self.hf.ny - 1 };
+            self.through(all);
+            self.shade(all);
+            self.texture_full_refresh();
             self.finishing = false;
             self.frame += 1;
             self.refresh_info();

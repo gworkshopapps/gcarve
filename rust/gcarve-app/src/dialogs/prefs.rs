@@ -505,8 +505,7 @@ impl Prefs {
                 ui.end_row();
                 ui.label(i18n::t("XY zero"));
                 let aspect = if nd.board_w > 0.0 && nd.board_h > 0.0 { nd.board_w / nd.board_h } else { 1.5 };
-                let row_h = (96.0 / aspect.clamp(0.5, 3.0)).round() as f32 + 8.0; // the picker's height (as in the Job dialog)
-                ui.allocate_ui_with_layout(egui::vec2(0.0, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(0.0, super::job::PICKER.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     super::job::origin_picker(ui, &mut nd.origin, aspect);
                     ui.label(i18n::tr(super::job::ORIGIN_NAMES[nd.origin.clamp(0, 4) as usize]));
                 });
