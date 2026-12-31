@@ -152,6 +152,7 @@ pub fn interpret_line(raw: &str, st: &mut GState, out: &mut Vec<GMotion>, line_n
                 }
                 921 => {}
                 170 | 400 | 490 | 540 | 800 | 940 | 610 | 640 => {}
+                911 => {} // arc centres from the start point: the only way we read them
                 // cutter compensation: our files keep the bit-centre path, D holds only the wear, so the preview ignores it
                 410 | 420 => {}
                 200 => n.inches = true,
@@ -201,7 +202,9 @@ pub fn interpret_line(raw: &str, st: &mut GState, out: &mut Vec<GMotion>, line_n
     if motion >= 0 {
         n.motion = motion;
     }
-    if x.is_some() || y.is_some() || z.is_some() {
+    // "G3 I-0.5 J0": a whole circle, no end point named
+    let circle = !g53 && n.motion >= 2 && (i.is_some() || j.is_some());
+    if x.is_some() || y.is_some() || z.is_some() || circle {
         let mut m = GMotion { line: line_no, from: n.pos, ..Default::default() };
         let mut to = n.pos;
         if g53 {
@@ -256,6 +259,13 @@ fn atof(s: &str) -> f64 {
         }
     }
     s[..k].parse().unwrap_or(0.0)
+}
+
+/// "G3 I-0.5 J0", "G3 Z-0.2 I-0.5 J0": a whole circle that names no end point in its plane. Some controls cut it; stock grbl
+/// stops there (error 26 or 32).
+pub fn bare_circle(m: &GMotion, line: &str) -> bool {
+    let code = strip_comments(line).to_ascii_uppercase();
+    matches!(m.kind, MoveType::ArcCw | MoveType::ArcCcw) && !code.contains(['X', 'Y'])
 }
 
 /// Points along a motion (arcs flattened), for drawing and simulation. Tolerance in inches (C++ default 0.002).

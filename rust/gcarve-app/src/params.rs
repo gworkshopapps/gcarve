@@ -160,6 +160,7 @@ impl Canvas {
                 }
             }
             self.tabs_follow(&m);
+            self.texts_follow(&m);
         }
         self.mutated();
     }

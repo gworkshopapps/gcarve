@@ -173,6 +173,20 @@ pub fn load_3mf(zip: &[u8]) -> Result<Vec<Triangle>, String> {
     if out.is_empty() {
         return Err("no triangles in the 3MF file".into());
     }
+    // the file says its unit (millimetres when it doesn't); the rest of the program takes a model for millimetres
+    let mm = match tags(&xml, "model").first().and_then(|m| attr(m, "unit")).unwrap_or_default() {
+        "micron" => 0.001,
+        "centimeter" => 10.0,
+        "inch" => 25.4,
+        "foot" => 304.8,
+        "meter" => 1000.0,
+        _ => 1.0,
+    };
+    if mm != 1.0 {
+        for p in out.iter_mut().flat_map(|t| [&mut t.a, &mut t.b, &mut t.c]) {
+            (p.x, p.y, p.z) = (p.x * mm, p.y * mm, p.z * mm);
+        }
+    }
     Ok(out)
 }
 
@@ -214,6 +228,15 @@ mod tests {
         out.extend(at.to_le_bytes());
         out.extend([0u8; 2]);
         out
+    }
+
+    #[test]
+    fn the_unit_in_the_file_counts() {
+        for (unit, mm) in [(r#" unit="inch""#, 25.4), (r#" unit="centimeter""#, 10.0), ("", 1.0), (r#" unit="millimeter""#, 1.0)] {
+            let m = format!(r#"<model{unit}><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="0.5" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#);
+            let t = load_3mf(&zip(&[("3D/3dmodel.model", &m)])).unwrap();
+            assert!((t[0].b.x - 0.5 * mm).abs() < 1e-4, "{unit}: {}", t[0].b.x);
+        }
     }
 
     #[test]

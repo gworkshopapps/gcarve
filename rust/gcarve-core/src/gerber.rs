@@ -59,11 +59,11 @@ fn macro_pad(prims: &[String], params: &[f64], c: Pt, to_in: f64) -> Vec<Contour
                 (g(1) != 0.0, vec![vec![pt(x - w, y - h), pt(x + w, y - h), pt(x + w, y + h), pt(x - w, y + h)]], g(6))
             }
             4 => {
-                let n = g(2).max(0.0) as usize;
+                let n = (g(2).max(0.0) as usize).min(f.len()); // (a damaged count asked for all the memory there is)
                 let pts: Vec<Pt> = (0..n).map(|i| pt(g(3 + 2 * i), g(4 + 2 * i))).collect();
                 (g(1) != 0.0, vec![pts], g(3 + 2 * (n + 1)))
             }
-            5 => (g(1) != 0.0, vec![ring(pt(g(3), g(4)), g(5) / 2.0, (g(2) as usize).max(3), 0.0)], g(6)),
+            5 => (g(1) != 0.0, vec![ring(pt(g(3), g(4)), g(5) / 2.0, (g(2) as usize).clamp(3, 360), 0.0)], g(6)),
             7 => {
                 // thermal: a ring with two crossing gaps
                 let (c0, od, id, gap) = (pt(g(1), g(2)), g(3), g(4), g(5) / 2.0);
@@ -230,7 +230,7 @@ pub fn import_gerber(text: &str) -> ImportResult {
                         "R" => Aperture::Rect(g(0), g(1), g(2)),
                         "O" => Aperture::Obround(g(0), g(1), g(2)),
                         // vertices and rotation are counts / degrees, not lengths
-                        "P" => Aperture::Poly(g(0), (g(1) / to_in).round().max(3.0) as usize, g(2) / to_in, g(3)),
+                        "P" => Aperture::Poly(g(0), (g(1) / to_in).round().clamp(3.0, 360.0) as usize, g(2) / to_in, g(3)),
                         m => match macros.get(m) {
                             Some(prims) => Aperture::Macro(prims.clone(), raw),
                             None => {
@@ -371,12 +371,17 @@ pub fn import_gerber(text: &str) -> ImportResult {
 /// An Excellon drill file: a circle per hole at its tool's size.
 pub fn import_excellon(text: &str) -> ImportResult {
     let mut r = ImportResult::default();
-    let (mut to_in, mut lz, mut dec_d) = (1.0, false, 4i32);
+    let (mut to_in, mut lz, mut dec_d, mut int_f) = (1.0, false, 4i32, None);
+    let mut said: Option<(usize, i32)> = None;
     let mut tools: HashMap<u32, f64> = HashMap::new();
     let (mut tool, mut at) = (0.0, pt(0.0, 0.0));
     let mut skipped = 0usize;
     for raw in text.lines() {
         let line = raw.trim();
+        // Altium: ";FILE_FORMAT=2:5"
+        if let Some((w, d)) = line.strip_prefix(";FILE_FORMAT=").and_then(|f| f.split_once(':')).and_then(|(w, d)| Some((w.trim().parse::<usize>().ok()?, d.trim().parse::<i32>().ok()?))).filter(|f| f.0 < 9 && f.1 < 9) {
+            said = Some((w, d));
+        }
         if line.is_empty() || line.starts_with(';') {
             continue;
         }
@@ -384,9 +389,13 @@ pub fn import_excellon(text: &str) -> ImportResult {
             let metric = line.starts_with("METRIC");
             (to_in, dec_d) = if metric { (1.0 / 25.4, 3) } else { (1.0, 4) };
             lz = line.contains("LZ");
+            if let Some((w, d)) = said {
+                (int_f, dec_d) = (Some(w), d);
+            }
             // a format like 000.000 gives the decimals
             if let Some(f) = line.split(',').find(|p| p.contains('.') && p.chars().all(|c| c == '0' || c == '.')) {
                 dec_d = (f.len() - f.find('.').unwrap() - 1) as i32;
+                int_f = f.find('.');
             }
             continue;
         }
@@ -402,9 +411,11 @@ pub fn import_excellon(text: &str) -> ImportResult {
             let neg = s.starts_with('-');
             let digits = s.trim_start_matches(['-', '+']);
             // leading zeros kept = trailing ones dropped: the digits are read from the left
-            let int_d = if to_in < 1.0 { 3 } else { 2 };
-            let padded = if lz { format!("{digits:0<width$}", width = int_d + dec_d as usize) } else { digits.to_string() };
-            let v = padded.parse::<f64>().unwrap_or(0.0) / 10f64.powi(dec_d) * to_in;
+            // so the point stands after the whole ones, however many follow: 2:4, or Altium's 2:5 (GBurn's review: ten
+            // times too far out)
+            let int_d = int_f.unwrap_or(if to_in < 1.0 { 3 } else { 2 });
+            let after = if lz { digits.len() as i32 - int_d as i32 } else { dec_d };
+            let v = digits.parse::<f64>().unwrap_or(0.0) * 10f64.powi(-after) * to_in;
             if neg { -v } else { v }
         };
         if let Some(t) = line.strip_prefix('T') {

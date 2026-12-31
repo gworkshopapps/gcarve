@@ -93,8 +93,7 @@ impl PostsDialog {
             *host.message = i18n::t("This drawing uses that G-code style: choose another one for it first.").into();
             false
         }) {
-            host.posts.remove(&id);
-            *host.message = i18n::tf("Deleted post {id}", &[("id", &id)]);
+            *host.message = host.posts.remove(&id).map_or_else(|e| e, |()| i18n::tf("Deleted post {id}", &[("id", &id)]));
         }
         if upload {
             host.files.pick_many_into(ctx, i18n::t("Post-processors (.pp, .json)"), &["pp", "json"], "post", "posts");

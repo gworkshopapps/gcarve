@@ -31,7 +31,8 @@ pub struct JobDialog {
     pub machine_only: bool,
     /// the user's own machines (library.rs), the one being edited (index, None = new), its share box
     mine: Vec<crate::library::CustomMachine>,
-    editing: Option<(Option<usize>, crate::library::CustomMachine)>,
+    /// (the machine as it was, None = a new one; as it is in the form). Not its place in the list: that moves
+    editing: Option<(Option<crate::library::CustomMachine>, crate::library::CustomMachine)>,
     share: (usize, super::share::ShareBox),
     /// park at a home position at the end of each file (fields homeX / homeY)
     home_on: bool,
@@ -66,7 +67,8 @@ fn cash(t: &str) -> Option<f64> {
 impl JobDialog {
     /// My machines: use / edit / share / delete, save the current one, or set one up from scratch
     fn my_machines(&mut self, ui: &mut egui::Ui, cloud: &mut crate::cloud::Cloud, post_now: &str) {
-        use crate::library::{save_machines, CustomMachine};
+        use crate::library::{save_machine_changes, CustomMachine};
+        let before = self.mine.clone();
         ui.add_space(4.0);
         ui.label(RichText::new(i18n::t("My machines")).family(crate::widgets::bold_family()));
         let mut changed = false;
@@ -79,7 +81,7 @@ impl JobDialog {
                         self.sure = Some(i);
                     }
                     if ui.small_button(i18n::t("Edit")).clicked() {
-                        self.editing = Some((Some(i), m.clone()));
+                        self.editing = Some((Some(m.clone()), m.clone()));
                     }
                     if ui.small_button(i18n::t("Use")).clicked() {
                         self.machine = Some(m.limits.clone());
@@ -166,7 +168,7 @@ impl JobDialog {
                 ui.horizontal(|ui| {
                     let ok = !m.limits.name.trim().is_empty();
                     if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(i18n::t("Save to My machines")).color(crate::theme::ON_ACCENT)).fill(crate::theme::accent())).clicked() {
-                        done = Some(Some((*i, m.clone())));
+                        done = Some(Some((i.clone(), m.clone())));
                     }
                     if ui.button(i18n::t("Cancel")).clicked() {
                         done = Some(None);
@@ -180,12 +182,7 @@ impl JobDialog {
                 if m.limits.id.is_empty() {
                     m.limits.id = format!("custom:{}", m.limits.name.to_lowercase());
                 }
-                match i {
-                    Some(i) => self.mine[i] = m.clone(),
-                    None => {
-                        crate::library::upsert_machines(&mut self.mine, vec![m.clone()]);
-                    }
-                }
+                crate::library::put_machine(&mut self.mine, i.as_ref(), m.clone());
                 self.machine = Some(m.limits); // and use it for this project
                 if !m.post.is_empty() {
                     self.post = Some(m.post);
@@ -195,7 +192,8 @@ impl JobDialog {
             self.editing = None;
         }
         if changed {
-            save_machines(&self.mine);
+            self.mine = save_machine_changes(&before, &self.mine);
+            (self.sure, self.share) = (None, Default::default()); // they go by the place in the list, and that is another one now
         }
     }
 

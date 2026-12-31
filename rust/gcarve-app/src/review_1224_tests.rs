@@ -12,6 +12,14 @@ struct Shelf {
     docs: Vec<(String, String, String, i64)>,
     log: Vec<String>,
     slow_ms: u64,
+    /// the account's bits and their number (None: a server from before the numbers); the bits another computer saves the
+    /// moment this one's next upload arrives, and how many more times it does so
+    bits: serde_json::Value,
+    bits_rev: Option<i64>,
+    other: Option<(serde_json::Value, u32)>,
+    /// a project that is refused for want of room; what waits in Shared with Me
+    full: String,
+    shares: Vec<(i64, String)>,
 }
 
 fn server() -> (String, Arc<Mutex<Shelf>>) {
@@ -55,7 +63,37 @@ fn answer(mut c: std::net::TcpStream, s: &Mutex<Shelf>) {
     let text = |k: &str| j[k].as_str().unwrap_or("").to_string();
     let one = |d: &(String, String, String, i64)| serde_json::json!({"id": d.0, "name": d.1, "data": d.2, "rev": d.3, "updated": 1_798_000_000});
     let id = path.strip_prefix("/api/projects/").unwrap_or("").to_string();
-    let (code, out) = if path == "/api/projects" && method == "POST" {
+    let base = path.split("?base=").nth(1).and_then(|b| b.parse::<i64>().ok());
+    let share = path.strip_prefix("/api/shares/").and_then(|p| p.split(['/', '?']).next()).and_then(|i| i.parse::<i64>().ok());
+    let (code, out) = if let Some(i) = share {
+        g.log.push(format!("{method} share {i}"));
+        let data = g.shares.iter().find(|s| s.0 == i).map(|s| s.1.clone());
+        if method == "DELETE" {
+            g.shares.retain(|s| s.0 != i);
+        }
+        data.map_or((404, serde_json::json!({"error": "gone"})), |d| (200, serde_json::json!({"kind": "project", "name": format!("Share {i}"), "data": if method == "DELETE" { String::new() } else { d }})))
+    } else if method == "PUT" && !g.full.is_empty() && path.ends_with(&g.full) {
+        (413, serde_json::json!({"error": "Your storage is full"}))
+    } else if path == "/api/account/library" {
+        (200, serde_json::json!({"bits": g.bits, "bitsRev": g.bits_rev, "machines": null, "machinesRev": g.bits_rev.map(|_| 0), "bitsUnbased": g.bits_rev.map(|_| 0), "machinesUnbased": g.bits_rev.map(|_| 0)}))
+    } else if path.starts_with("/api/account/library/bits") {
+        if let Some((list, n)) = g.other.take() {
+            g.bits = list.clone();
+            g.bits_rev = g.bits_rev.map(|r| r + 1);
+            g.other = (n > 1).then_some((list, n - 1));
+        }
+        g.log.push(format!("bits base={base:?}"));
+        match (base, g.bits_rev) {
+            (Some(b), Some(r)) if b != r && g.bits != j => (409, serde_json::json!({"stale": true, "rev": r, "data": g.bits, "unbased": 0, "error": "newer"})),
+            (_, r) => {
+                g.bits_rev = r.map(|r| r + i64::from(g.bits != j));
+                g.bits = j.clone();
+                (200, serde_json::json!({"ok": true, "rev": g.bits_rev}))
+            }
+        }
+    } else if path.starts_with("/api/account/library/") {
+        (200, serde_json::json!({"ok": true, "rev": g.bits_rev.map(|_| 0)}))
+    } else if path == "/api/projects" && method == "POST" {
         let d = (format!("id{}", g.docs.len() + 1), text("name"), text("data"), 1);
         g.log.push(format!("POST {} of={} base={}", d.1, text("copy_of"), j["base"]));
         g.docs.push(d.clone());
@@ -373,4 +411,288 @@ fn an_assistants_save_under_a_new_name_is_a_copy_too() {
     assert_eq!(h.state().test_ids().2, "Sign test");
     asks_where(&mut h, &shelf, 1.0);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two computers, one bit library (L2 of the review of 2026-12-30): the whole list went up over what the other had added.
+#[test]
+fn a_bit_added_on_another_computer_meanwhile_is_kept() {
+    use gcarve_core::document::Tool;
+    let list = |l: &[(&str, f64)]| crate::library::bits_json(&l.iter().map(|(n, f)| Tool { name: (*n).into(), feed_xy: *f, ..Default::default() }).collect::<Vec<_>>());
+    let names = |v: &serde_json::Value| crate::library::bits_from(v).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    let mine = || names(&crate::library::local("bits"));
+    let (url, shelf) = server();
+    {
+        let mut s = shelf.lock().unwrap();
+        (s.bits, s.bits_rev) = (list(&[("A", 10.0), ("B", 20.0)]), Some(7));
+    }
+    crate::store::in_memory();
+    let mut h = app();
+    crate::toollib::store(&[Tool { name: "Here".into(), ..Default::default() }]);
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    let ctx = h.ctx.clone();
+    h.state_mut().cloud.fetch_library(&ctx);
+    let quiet = |h: &mut H| {
+        until(h, "quiet", |a| a.cloud.busy == 0 && a.lib_ready && a.lib_sync.iter().all(|s| !s.0 && !s.1));
+        h.run_steps(5);
+    };
+    quiet(&mut h);
+    assert_eq!((names(&shelf.lock().unwrap().bits), mine()), (vec!["A".to_string(), "B".into(), "Here".into()], vec!["A".to_string(), "B".into(), "Here".into()]));
+    let sends = |s: &Mutex<Shelf>| s.lock().unwrap().log.iter().filter(|l| l.starts_with("bits")).count();
+    let n = sends(&shelf);
+    h.run_steps(20);
+    assert_eq!(sends(&shelf), n, "nothing changed, nothing goes up");
+    // here B is deleted and F added; the other computer has just added E
+    shelf.lock().unwrap().other = Some((list(&[("A", 10.0), ("B", 20.0), ("Here", 0.0), ("E", 50.0)]), 1));
+    let mut l = crate::toollib::load();
+    l.retain(|t| t.name != "B");
+    l.push(Tool { name: "F".into(), ..Default::default() });
+    crate::toollib::save(&l);
+    h.run_steps(2);
+    quiet(&mut h);
+    assert_eq!(names(&shelf.lock().unwrap().bits), ["A", "Here", "E", "F"]);
+    assert_eq!(mine(), ["A", "Here", "E", "F"]);
+    assert!(shelf.lock().unwrap().log.ends_with(&["bits base=Some(8)".to_string(), "bits base=Some(9)".into()]), "{:?}", shelf.lock().unwrap().log);
+    // a computer that writes every time doesn't keep this one sending for ever
+    shelf.lock().unwrap().other = Some((list(&[("Z", 1.0)]), 1000));
+    l.push(Tool { name: "G".into(), ..Default::default() });
+    crate::toollib::save(&l);
+    let n = sends(&shelf);
+    h.run_steps(2);
+    quiet(&mut h);
+    assert!(sends(&shelf) - n <= 7, "{}", sends(&shelf) - n);
+    assert!(mine().contains(&"G".to_string()) && mine().contains(&"Z".to_string()));
+    // a server from before the numbers: as it always was
+    {
+        let mut s = shelf.lock().unwrap();
+        (s.other, s.bits, s.bits_rev) = (None, list(&[("Old", 1.0)]), None);
+    }
+    h.state_mut().cloud.fetch_library(&ctx);
+    h.run_steps(2);
+    quiet(&mut h);
+    assert!(names(&shelf.lock().unwrap().bits).contains(&"Old".to_string()) && shelf.lock().unwrap().log.last().unwrap() == "bits base=None");
+}
+
+// ---- review of 2026-12-30, second part ----
+
+/// One project in two tabs, both saved while the first upload runs: the second was refused without a word, and its tab
+/// was marked saved by the first one's answer.
+#[test]
+fn two_tabs_of_one_project_saved_at_once_lose_nothing() {
+    let (url, shelf) = server();
+    let mut h = app();
+    draw(&mut h, 1.0);
+    let json = project::save_project(&h.state().canvas.doc);
+    shelf.lock().unwrap().docs.push(("id1".into(), "Sign".into(), json, 1));
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    draw(&mut h, 5.0);
+    h.state_mut().new_tab();
+    h.run_steps(2);
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    draw(&mut h, 6.0);
+    shelf.lock().unwrap().slow_ms = 300;
+    h.state_mut().test_tab(0);
+    save(&mut h);
+    h.state_mut().test_tab(1);
+    save(&mut h);
+    until(&mut h, "both answered", |a| a.cloud.busy == 0 && a.cloud_saving.is_empty() && a.cloud_wait.is_empty());
+    assert_eq!(at(&shelf.lock().unwrap().docs[0].2), 5.0, "the first one is stored");
+    let a = h.state();
+    assert!(a.canvas.dirty && a.refused.len() == 1, "the second is unsaved and asked about: {} {}", a.canvas.dirty, a.refused.len());
+    h.state_mut().test_tab(0);
+    assert_eq!((h.state().cloud_rev, h.state().canvas.dirty), (2, false));
+}
+
+/// A save that failed while another one worked was never mentioned.
+#[test]
+fn a_failed_save_is_named_although_another_one_worked() {
+    let (url, shelf) = server();
+    let mut h = app();
+    draw(&mut h, 1.0);
+    let json = project::save_project(&h.state().canvas.doc);
+    shelf.lock().unwrap().docs.extend([("id1".to_string(), "Full".to_string(), json.clone(), 1), ("id2".into(), "Fine".into(), json, 1)]);
+    shelf.lock().unwrap().full = "id1".into();
+    h.state_mut().test_from_account(&url, "id1", "Full", 1);
+    draw(&mut h, 5.0);
+    shelf.lock().unwrap().slow_ms = 300;
+    save(&mut h);
+    h.state_mut().new_tab();
+    h.run_steps(2);
+    h.state_mut().test_from_account(&url, "id2", "Fine", 1);
+    draw(&mut h, 6.0);
+    shelf.lock().unwrap().slow_ms = 300;
+    save(&mut h);
+    until(&mut h, "both answered", |a| a.cloud.busy == 0 && a.cloud_saving.is_empty());
+    assert!(h.state().message.contains("Full"), "{}", h.state().message);
+}
+
+/// A quit that stopped at the Save As window: the next one threw away the drawing discarded in the first.
+#[test]
+fn a_quit_that_stopped_forgets_its_discards() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    draw(&mut h, 1.0);
+    h.state_mut().resolve(Pending::Quit, &ctx, false);
+    h.state_mut().new_tab();
+    draw(&mut h, 2.0);
+    let (doc, rev) = (h.state().doc_id, h.state().canvas.rev);
+    h.state_mut().after_save = Some((doc, Pending::Quit));
+    h.state_mut().saved_as(doc, rev, None, &ctx);
+    h.run_steps(6);
+    assert_eq!(h.state().quit_discard.len(), 0);
+    assert!(h.state().next_unsaved().is_some());
+    h.state_mut().canvas.dirty = false;
+    assert_eq!(h.state().next_unsaved(), Some(0), "the first one is asked about again");
+}
+
+/// The answer to the first save of an empty drawing landed on what was opened in its place.
+#[test]
+fn a_late_answer_never_lands_on_what_was_opened_in_an_empty_drawings_place() {
+    let mut h = app();
+    let mut d = gcarve_core::document::Document::default();
+    d.add(gcarve_core::geom::make_rect(1.0, 1.0, 3.0, 3.0), None);
+    let s = h.state_mut();
+    s.cloud.busy = 1; // the save is on its way
+    s.test_cloud_sent("", "Kitchen");
+    s.open_copy(d, "Shared");
+    s.test_cloud_landed("k1", "Kitchen");
+    assert_eq!((s.cloud_id.as_str(), s.name.as_str(), s.canvas.dirty), ("", "Shared", true));
+}
+
+/// Two shared items taken quickly: the first one's arrival took the second off the account's list.
+#[test]
+fn only_what_arrived_is_taken_off_the_shared_list() {
+    let (url, shelf) = server();
+    let mut h = app();
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    let ctx = h.ctx.clone();
+    let project = project::save_project(&gcarve_core::document::Document::default());
+    shelf.lock().unwrap().shares = vec![(1, project.clone()), (2, project), (3, "{\"app\":\"X\"}".into())];
+    shelf.lock().unwrap().slow_ms = 200;
+    h.state_mut().take_shared(&ctx, 1, true);
+    h.state_mut().take_shared(&ctx, 2, true); // before the first has arrived
+    until(&mut h, "the first", |a| a.cloud.busy == 0);
+    assert_eq!(shelf.lock().unwrap().shares.iter().map(|s| s.0).collect::<Vec<_>>(), [2, 3]);
+    // one that can't be opened stays
+    h.state_mut().take_shared(&ctx, 3, true);
+    until(&mut h, "the third", |a| a.cloud.busy == 0);
+    assert_eq!(shelf.lock().unwrap().shares.len(), 2);
+}
+
+/// Two questions about one project, both answered "Replace it": the one refused after that was marked saved.
+#[test]
+fn two_replaces_of_one_project_at_once_lose_nothing() {
+    let (url, shelf) = server();
+    let mut h = app();
+    draw(&mut h, 9.0);
+    let theirs = project::save_project(&h.state().canvas.doc);
+    shelf.lock().unwrap().docs.push(("id1".into(), "Sign".into(), theirs, 2)); // another computer's version 2
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    draw(&mut h, 5.0);
+    h.state_mut().new_tab();
+    h.run_steps(2);
+    h.state_mut().test_from_account(&url, "id1", "Sign", 1);
+    draw(&mut h, 6.0);
+    for i in [0, 1] {
+        h.state_mut().test_tab(i);
+        save(&mut h);
+    }
+    until(&mut h, "both refused", |a| a.refused.len() == 2 && a.cloud.busy == 0);
+    shelf.lock().unwrap().slow_ms = 300;
+    press(&mut h, "Replace it");
+    assert!(h.state().cloud.busy > 0 && h.state().refused.len() == 1);
+    until(&mut h, "the first is answered", |a| a.cloud.busy == 0 && a.cloud_saving.is_empty());
+    press(&mut h, "Replace it");
+    until(&mut h, "answered", |a| a.cloud.busy == 0 && a.cloud_saving.is_empty());
+    let stored = at(&shelf.lock().unwrap().docs[0].2);
+    for (i, x) in [(0, 5.0), (1, 6.0)] {
+        h.state_mut().test_tab(i);
+        assert!(stored == x || h.state().canvas.dirty, "tab {i} says saved, the account holds {stored}");
+    }
+}
+
+/// Export is open and the list is clean; an assistant makes the cut deeper; Export was pressed: the files had the new cut,
+/// and nobody had seen the finding.
+#[test]
+fn the_export_window_looks_again_when_the_drawing_changes_under_it() {
+    let mut h = app();
+    draw(&mut h, 9.0);
+    let s = h.state_mut();
+    let id = s.canvas.doc.shapes[0].id;
+    s.canvas.doc.ops = vec![gcarve_core::document::Op { name: "P".into(), depth: 0.2, shape_ids: vec![id], ..Default::default() }];
+    s.canvas.mutated();
+    s.start_export(false, vec![true], None);
+    let before = s.export.as_ref().unwrap().issues.len();
+    s.canvas.doc.ops[0].depth = s.canvas.doc.material.t + 1.0;
+    s.canvas.mutated();
+    h.run_steps(2);
+    let d = h.state().export.as_ref().unwrap();
+    assert!(d.issues.len() > before && d.issues.iter().any(|i| i.contains("spoilboard")), "{:?}", d.issues);
+    // one more toolpath: the window opens anew, with that one's cut in it
+    let s = h.state_mut();
+    s.canvas.doc.ops[0].depth = 0.2;
+    let deep = gcarve_core::document::Op { name: "Q".into(), depth: s.canvas.doc.material.t + 1.0, ..s.canvas.doc.ops[0].clone() };
+    s.canvas.doc.ops.insert(0, deep);
+    s.canvas.mutated();
+    let d = s.export.as_mut().unwrap();
+    (d.tile, d.pick.keep[0]) = (true, false);
+    h.run_steps(2);
+    let d = h.state().export.as_ref().unwrap();
+    assert!(d.tile && d.pick.keep == [false, false], "the settings stay, and the ticks go with their toolpaths: {:?}", d.pick.keep);
+    // the drawing's style isn't here: an assistant is told, too
+    h.state_mut().canvas.doc.material.post = "my-shop".into();
+    let r = crate::mcp::handle(&mut McpHost(h.state_mut()), &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "export_gcode", "arguments": {}}})).unwrap();
+    assert!(r.to_string().contains("my-shop"), "{}", r.to_string().chars().take(300).collect::<String>());
+}
+
+/// The window was covered for longer than the assistant waits: it was told so and asks again. Not both.
+#[test]
+fn a_request_nobody_waits_for_is_not_carried_out() {
+    let mut h = app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state_mut().mcp.rx = Some(rx);
+    let ask = |given_up: bool| {
+        let (reply, _answer) = std::sync::mpsc::channel();
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_shapes","arguments":{"shapes":[{"type":"rect","x":1,"y":1,"w":2,"h":2}]}}}"#;
+        let claim = crate::mcp::Claim::default();
+        assert!(!given_up || claim.take());
+        tx.send(crate::mcp::Incoming { claim, body: body.into(), reply }).unwrap();
+    };
+    let was = h.state().canvas.doc.shapes.len();
+    ask(true);
+    ask(false);
+    h.run_steps(2);
+    assert_eq!(h.state().canvas.doc.shapes.len(), was + 1);
+}
+
+/// A stranger's project names a file of this computer: it is not opened.
+#[test]
+fn an_opened_copy_reads_no_file_the_project_names() {
+    let mut h = app();
+    let stl = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/pyramid.stl");
+    let mut d = gcarve_core::document::Document::default();
+    d.reliefs = vec![gcarve_core::document::Relief { id: 1, w: 2.0, h: 2.0, depth: 0.5, source: stl.into(), ..Default::default() }];
+    h.state_mut().open_copy(d.clone(), "Shared");
+    assert!(h.state().canvas.doc.reliefs[0].height.is_empty());
+    dialogs::relief::rehydrate(&mut d);
+    assert!(!d.reliefs[0].height.is_empty(), "one's own still are");
+    d.reliefs[0].height.clear();
+    d.reliefs[0].source = if cfg!(windows) { "//localhost/x/x.stl" } else { "/dev/zero" }.into();
+    dialogs::relief::rehydrate(&mut d);
+}
+
+/// Ticks in the export window when an assistant changes the list under it.
+#[test]
+fn ticks_follow_their_toolpaths() {
+    let op = |n: &str, depth: f64| gcarve_core::document::Op { name: n.into(), depth, ..Default::default() };
+    let t = follow_ticks;
+    // two of one name, the first one deleted: the other was left out, and stays so
+    assert_eq!(t(&[op("Cut", 0.1), op("Cut", 0.2)], &[true, false], &[op("Cut", 0.2)], false), [false]);
+    // renamed at its place; edited under its name; both at once with one deleted: rather not than unasked
+    assert_eq!(t(&[op("A", 0.1), op("Drill", 0.2)], &[true, false], &[op("A", 0.1), op("Drill 5", 0.2)], false), [true, false]);
+    assert_eq!(t(&[op("A", 0.1), op("B", 0.2)], &[false, true], &[op("B", 0.3), op("A", 0.1)], false), [true, false]);
+    // a new one: into an export of everything, not into a folder's or a chosen few
+    let (old, now) = ([op("A", 0.1), op("B", 0.2)], [op("New", 0.3), op("A", 0.1), op("B", 0.2)]);
+    assert_eq!(t(&old, &[true, true], &now, false), [true, true, true]);
+    assert_eq!(t(&old, &[true, true], &now, true), [false, true, true]);
+    assert_eq!(t(&old, &[true, false], &now, false), [false, true, false]);
 }

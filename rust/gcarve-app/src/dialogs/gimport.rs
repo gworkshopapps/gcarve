@@ -137,9 +137,12 @@ impl GcodeImportDialog {
             if !self.prog.errors.is_empty() {
                 ui.label(RichText::new(format!("{} line(s) GCarve can't read will be skipped, first: {}", self.prog.errors.len(), self.prog.errors[0])).small().color(crate::theme::orange()));
             }
+            if let Some(why) = self.prog.blocked.first() {
+                ui.label(RichText::new(i18n::tf("GCarve can't import this file: it would cut something else than the file says. {why}", &[("why", &why)])).color(crate::theme::orange()));
+            }
             hint(ui, i18n::t("Positions are read relative to the board's XY origin and Z zero (Board settings)."));
             let (o, c) = crate::widgets::ok_cancel_text(ui, i18n::t("Import"));
-            ok = o && n > 0;
+            ok = o && n > 0 && self.prog.blocked.is_empty();
             keep = !c;
         });
         if mm {

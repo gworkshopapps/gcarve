@@ -23,6 +23,10 @@ pub trait McpApp {
     fn canvas(&mut self) -> &mut Canvas;
     /// the board's post, user posts included
     fn post(&self) -> PostDef;
+    /// the drawing names a post that isn't on this computer: said before anything else about its files
+    fn post_missing(&self) -> Option<String> {
+        None
+    }
     /// project name for file names
     fn project(&self) -> String;
     /// (id, description) of every menu command
@@ -158,10 +162,12 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
         }
         "export_gcode" => {
             let post = app.post();
+            let missing = app.post_missing();
             let project = app.project();
             let doc = &app.canvas().doc;
             let gen = pipeline::regenerate(doc);
-            let r = pipeline::export(doc, &gen, &project, "", 0.0, &post);
+            let mut r = pipeline::export(doc, &gen, &project, "", 0.0, &post);
+            r.safety.splice(0..0, missing);
             let max = a["max_chars"].as_u64().unwrap_or(20_000) as usize;
             let mut out = format!("post: {}\nsafety: {}\n", post.name, if r.safety.is_empty() { "nothing found".into() } else { r.safety.join(" | ") });
             if !r.left_out.is_empty() {
@@ -173,6 +179,14 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             }
             return Ok(text(out));
         }
+        "check" => {
+            let missing = app.post_missing();
+            let mut v = check(&app.canvas().doc);
+            if let (Some(m), Some(list)) = (missing, v["safety"].as_array_mut()) {
+                list.insert(0, m.into());
+            }
+            return Ok(text(serde_json::to_string_pretty(&v).unwrap_or_default()));
+        }
         _ => {}
     }
     let c = app.canvas();
@@ -180,7 +194,6 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
         "get_drawing" => Ok(text(serde_json::to_string_pretty(&summary(c, a["limit"].as_u64().unwrap_or(200) as usize, a["layer"].as_str())).unwrap_or_default())),
         "add_shapes" => {
             let items = a["shapes"].as_array().ok_or("shapes (an array) is missing")?;
-            let layer = a["layer"].as_str().map(|n| c.doc.layer_named(n));
             let mut contours = Vec::new();
             for s in items {
                 match s["type"].as_str().unwrap_or("") {
@@ -207,6 +220,7 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
                 }
             }
             c.doc.checkpoint();
+            let layer = a["layer"].as_str().map(|n| c.doc.layer_named(n));
             let ids: Vec<i32> = contours.into_iter().map(|k| c.doc.add(k, layer)).collect();
             c.sel = ids.iter().copied().collect();
             c.sel_changed();
@@ -215,10 +229,18 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
         }
         "add_text" => {
             let t = TextItem { text: a["text"].as_str().ok_or("text is missing")?.into(), family: a["font"].as_str().unwrap_or("Liberation Sans").into(), height: need(a, "height")?, bold: a["bold"].as_bool().unwrap_or(false), align: 1, ..Default::default() };
-            let layer = a["layer"].as_str().map(|n| c.doc.layer_named(n));
-            c.doc.checkpoint();
-            c.place_text(t, pt(need(a, "x")?, need(a, "y")?), layer);
+            let at = pt(need(a, "x")?, need(a, "y")?);
+            if t.text.trim().is_empty() {
+                return Err("nothing to place: empty text".into());
+            }
+            if c.place_text(t, at, None) == 0 { // (one undo step)
+                return Err("nothing to place: the font has none of these letters".into());
+            }
             let tid = c.doc.texts.last().map_or(0, |t| t.id);
+            // the layer after the undo step was taken: undone, a new one goes too
+            if let Some(l) = a["layer"].as_str().map(|n| c.doc.layer_named(n)) {
+                c.doc.shapes.iter_mut().filter(|g| g.text == tid).for_each(|g| g.layer = l);
+            }
             let ids: Vec<i32> = c.doc.shapes.iter().filter(|g| g.text == tid).map(|g| g.id).collect();
             c.mutated();
             Ok(text(format!("added text: letter shape ids {ids:?}")))
@@ -239,8 +261,14 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
         }
         "delete_shapes" => {
             let ids: Vec<i32> = a["ids"].as_array().ok_or("ids is missing")?.iter().filter_map(|v| v.as_i64().map(|v| v as i32)).collect();
-            c.sel = ids.iter().copied().collect();
-            c.delete_selected();
+            if let Some(id) = ids.iter().find(|id| c.doc.find(**id).is_none()) {
+                return Err(format!("no shape {id}"));
+            }
+            // (not `delete_selected`: a node or dimension the user has picked would go instead)
+            c.doc.checkpoint();
+            c.drop_shapes(&ids.iter().copied().collect());
+            c.sel_changed();
+            c.mutated();
             Ok(text(format!("deleted {} shapes", ids.len())))
         }
         "set_board" => {
@@ -248,12 +276,15 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             let m = &mut c.doc.material;
             if let Some(v) = f(a, "width").filter(|v| *v > 0.0) {
                 m.w = v;
+                m.bind.remove("w"); // a number typed over a variable
             }
             if let Some(v) = f(a, "height").filter(|v| *v > 0.0) {
                 m.h = v;
+                m.bind.remove("h");
             }
             if let Some(v) = f(a, "thickness").filter(|v| *v > 0.0) {
                 m.t = v;
+                m.bind.remove("t");
             }
             if let Some(k) = a["material"].as_str() {
                 m.kind = k.into();
@@ -263,6 +294,7 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             if let Some(s) = c.doc.sheets.get_mut(j) {
                 *s = m.clone();
             }
+            c.apply_bindings(); // depths that follow the board
             c.mutated();
             Ok(text(format!("board {} × {} × {} in {}", m.w, m.h, m.t, m.kind)))
         }
@@ -338,10 +370,10 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
                 op.offset = v;
             }
             op.name = a["name"].as_str().map(String::from).unwrap_or_else(|| format!("{} {}", crate::dialogs::op::KIND_NAMES[kind as usize], c.doc.ops.len() + 1));
-            let tool = op.tool;
+            let tool = bit_words(&c.doc, op.tool);
             c.doc.ops.push(op);
             c.mutated();
-            Ok(text(format!("added toolpath {} with bit #{tool}; run check to see what it does", c.doc.ops.len() - 1)))
+            Ok(text(format!("added toolpath {} with {tool}; run check to see what it does", c.doc.ops.len() - 1)))
         }
         "edit_toolpath" => {
             let i = a["index"].as_u64().ok_or("index is missing")? as usize;
@@ -364,9 +396,11 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             }
             if let Some(d) = f(a, "depth").filter(|d| *d > 0.0) {
                 o.depth = d;
+                o.bind.remove("depth");
             }
             if let Some(d) = f(a, "flat_depth").filter(|d| *d >= 0.0) {
                 o.flat_depth = d;
+                o.bind.remove("flatDepth");
             }
             match a["side"].as_str() {
                 Some("inside") => o.side = Side::Inside,
@@ -380,8 +414,9 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             if let Some(v) = f(a, "offset") {
                 o.offset = v;
             }
+            let bit = bit_words(&c.doc, c.doc.ops[i].tool);
             c.mutated();
-            Ok(text(format!("changed toolpath {i}")))
+            Ok(text(format!("changed toolpath {i}; it cuts with {bit}")))
         }
         "set_machine" => {
             let words: Vec<String> = a["name"].as_str().ok_or("name is missing")?.to_lowercase().split_whitespace().map(str::to_string).collect();
@@ -501,6 +536,9 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             let r = f(a, "rotate").unwrap_or(0.0).to_radians();
             let m = Affine::translate(-cx, -cy).then(&Affine::scale(k, k)).then(&Affine::rotate(r)).then(&Affine::translate(cx + f(a, "dx").unwrap_or(0.0), cy + f(a, "dy").unwrap_or(0.0)));
             c.sel = ids;
+            if c.refuse_locked() {
+                return Err("nothing moved: one of these shapes is locked in place (a padlock on a corner or side)".into());
+            }
             c.transform_selection(&m);
             Ok(text("done"))
         }
@@ -514,7 +552,6 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
             c.mutated();
             Ok(text(format!("deleted toolpath {i} ({})", op.name)))
         }
-        "check" => Ok(text(serde_json::to_string_pretty(&check(&c.doc)).unwrap_or_default())),
         "preview" => {
             let gen = pipeline::regenerate(&c.doc);
             let (rgba, w, h, _) = crate::setupsheet::carved(&c.doc, &gen, 400_000).ok_or("nothing to show: no toolpaths cut on this sheet")?;
@@ -544,6 +581,11 @@ fn call(app: &mut dyn McpApp, name: &str, a: &Value) -> Result<Vec<Value>, Strin
         }
         _ => Err(format!("unknown tool {name}")),
     }
+}
+
+/// "bit #2 (1/4 End Mill, 0.25 in)": the library's nearest one may not be the size that was asked for
+fn bit_words(doc: &gcarve_core::document::Document, i: i32) -> String {
+    usize::try_from(i).ok().and_then(|i| doc.tools.get(i)).map_or("no bit".into(), |t| format!("bit #{i} ({}, {} in)", t.name, (t.diameter * 1e4).round() / 1e4))
 }
 
 /// The active sheet's vectors over the board, at most 900 px on the long side
@@ -645,8 +687,24 @@ pub fn check(doc: &gcarve_core::document::Document) -> Value {
 
 // ---- transport ----
 
+/// How long a request waits for the app's window: less than the 60 s after which the usual clients give up by themselves
+/// (then nobody hears "not done", and the first request and the second one would both be carried out).
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Who has a request: the app that carries it out, or the connection that gave up waiting. Never both.
+#[derive(Clone, Default)]
+pub struct Claim(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Claim {
+    /// true for the first that asks
+    pub fn take(&self) -> bool {
+        !self.0.swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
 /// a request from a client connection, answered on `reply`
 pub struct Incoming {
+    pub claim: Claim,
     pub body: String,
     pub reply: std::sync::mpsc::Sender<Option<String>>,
 }
@@ -742,14 +800,21 @@ fn route(method: &str, path: &str, host: &str, origin: &str, body: String, tx: &
         return ("405 Method Not Allowed", "{}".into());
     }
     let (rtx, rrx) = std::sync::mpsc::channel();
-    if tx.send(Incoming { body, reply: rtx }).is_err() {
-        return ("503 Service Unavailable", "{}".into());
+    let id = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
+    let refused = |m: &str| ("200 OK", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": m}}).to_string());
+    let claim = Claim::default();
+    if tx.send(Incoming { claim: claim.clone(), body, reply: rtx }).is_err() {
+        return refused("AI access is off: Help › AI Assistants… in GCarve");
     }
     ctx.request_repaint();
-    match rrx.recv_timeout(std::time::Duration::from_secs(120)) {
+    let mut answer = rrx.recv_timeout(WAIT);
+    if matches!(answer, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) && !claim.take() {
+        answer = rrx.recv().map_err(Into::into); // being worked on: "not done" would have it done twice
+    }
+    match answer {
         Ok(Some(out)) => ("200 OK", out),
         Ok(None) => ("202 Accepted", String::new()),
-        Err(_) => ("504 Gateway Timeout", "{}".into()),
+        Err(_) => refused("Not done: GCarve's window is covered, minimized or busy. Bring it to the front, then ask again."),
     }
 }
 
@@ -759,7 +824,17 @@ pub fn answer(app: &mut dyn McpApp, body: &str) -> Option<String> {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return parse_err() };
     match v {
         Value::Array(list) => {
-            let out: Vec<Value> = list.iter().filter_map(|m| handle(app, m)).collect();
+            let mut left = false; // a menu command runs after this answer: what comes behind it would meet the old drawing
+            let mut out = Vec::new();
+            for m in &list {
+                if left {
+                    out.extend(m.get("id").map(|id| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "not done: send it again on its own, after run_command"}})));
+                    continue;
+                }
+                let done = handle(app, m);
+                left = m["params"]["name"] == "run_command" && done.as_ref().is_some_and(|d| d["error"].is_null() && d["result"]["isError"] != true);
+                out.extend(done);
+            }
             (!out.is_empty()).then(|| Value::Array(out).to_string())
         }
         m => handle(app, &m).map(|o| o.to_string()),
@@ -940,6 +1015,46 @@ mod tests {
         call_tool(&mut app, "undo", json!({}));
         call_tool(&mut app, "suggest_toolpaths", json!({"apply": [1]}));
         assert_eq!(app.0.doc.ops.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Cut out the parts"]);
+    }
+
+    #[test]
+    fn the_assistant_does_what_it_says_and_nothing_else() {
+        let mut app = T(Canvas::default(), vec![]);
+        let words = |r: &Value| r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        call_tool(&mut app, "add_shapes", json!({"shapes": [{"type": "rect", "x": 1, "y": 1, "w": 2, "h": 2}, {"type": "rect", "x": 5, "y": 1, "w": 2, "h": 2}], "layer": "New"}));
+        let ids: Vec<i32> = app.0.doc.shapes.iter().map(|s| s.id).collect();
+        // the user has a node picked: it stays
+        (app.0.tool, app.0.node_shape, app.0.node_idx) = (crate::canvas::Tool::Nodes, ids[0], 1);
+        call_tool(&mut app, "delete_shapes", json!({"ids": [ids[1]]}));
+        assert!(app.0.doc.shapes.len() == 1 && app.0.doc.shapes[0].c.nodes.len() == 4);
+        assert_eq!(call_tool(&mut app, "delete_shapes", json!({"ids": [999]}))["isError"], true);
+        // text is one step back, and empty text is not the last one's letters
+        call_tool(&mut app, "add_text", json!({"text": "A", "x": 3, "y": 3, "height": 1, "layer": "Names"}));
+        assert!(app.0.doc.shapes.iter().filter(|s| s.text != 0).all(|s| app.0.doc.layers[s.layer as usize].name == "Names"));
+        assert_eq!(call_tool(&mut app, "add_text", json!({"text": " ", "x": 3, "y": 3, "height": 1}))["isError"], true);
+        for _ in 0..3 {
+            call_tool(&mut app, "undo", json!({}));
+        }
+        assert!(app.0.doc.shapes.is_empty() && app.0.doc.texts.is_empty() && !app.0.doc.layers.iter().any(|l| l.name == "New" || l.name == "Names"));
+        // a locked shape
+        call_tool(&mut app, "add_shapes", json!({"shapes": [{"type": "rect", "x": 1, "y": 1, "w": 2, "h": 2}]}));
+        let id = app.0.doc.shapes[0].id;
+        app.0.doc.shapes[0].set_node_lock(0, true);
+        assert_eq!(call_tool(&mut app, "transform_shapes", json!({"ids": [id], "dx": 1}))["isError"], true);
+        // values tied to the board: a new board moves them, a typed number unties them
+        call_tool(&mut app, "set_board", json!({"thickness": 0.75}));
+        call_tool(&mut app, "add_toolpath", json!({"kind": "profile", "shape_ids": [id], "depth": 0.75, "bit": {"type": "end_mill", "diameter": 0.25}}));
+        app.0.doc.ops[0].bind.insert("depth".into(), "thickness".into());
+        call_tool(&mut app, "set_board", json!({"thickness": 1.0}));
+        assert_eq!(app.0.doc.ops[0].depth, 1.0);
+        let r = call_tool(&mut app, "edit_toolpath", json!({"index": 0, "depth": 0.1}));
+        app.0.apply_bindings();
+        assert_eq!(app.0.doc.ops[0].depth, 0.1);
+        assert!(words(&r).contains("in)"), "names the bit: {}", words(&r));
+        // a menu command runs after the answer: nothing behind it in one go
+        let batch = json!([{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run_command", "arguments": {"id": "fit"}}}, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "undo", "arguments": {}}}]);
+        let out: Value = serde_json::from_str(&answer(&mut app, &batch.to_string()).unwrap()).unwrap();
+        assert!(out[0]["result"].is_object() && out[1]["error"].is_object(), "{out}");
     }
 
     #[test]

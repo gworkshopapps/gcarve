@@ -403,6 +403,11 @@ impl ReliefDialog {
             if moved(vals[5], r.lift) {
                 r.lift = vals[5];
             }
+            // a shape from vectors has its height map for one depth ("45 degrees" is steeper in a deeper one): it changed only
+            // when the project was opened again
+            if r.shape != 0 && (r.depth - d0).abs() > 1e-9 {
+                gcarve_core::relief::rasterize_shape(r);
+            }
             if let Some(m) = mirror {
                 // the height map in use turns with the box (it changed only when the model was next read)
                 if m != r.mirror && r.nx > 0 {
@@ -496,7 +501,8 @@ pub fn import_file(name: &str, bytes: &[u8], host: &mut Host) {
     let mut r = Relief { id: doc.next_relief_id, name: stem.clone(), source: name.to_string(), ..Default::default() };
     doc.next_relief_id += 1;
     // its true size (ticket #236: every model came in half the board wide and 1/4 in deep, whatever the file said)
-    r.unit = gcarve_core::relief::guess_unit(&tris, doc.material.w.max(doc.material.h));
+    // (a 3MF names its unit, and the reader gives millimetres: nothing to guess)
+    r.unit = if bytes.starts_with(b"PK") { 1.0 / 25.4 } else { gcarve_core::relief::guess_unit(&tris, doc.material.w.max(doc.material.h)) };
     r.depth = 0.25f64.min(doc.material.t * 0.5); // a flat model (no height) keeps this
     let unit = r.unit;
     if !gcarve_core::relief::size_to(&tris, &mut r, unit) {
@@ -600,12 +606,22 @@ pub fn shape_from_selection(host: &mut Host) -> Option<usize> {
     Some(at)
 }
 
+/// "\\\\host\\…", "//host/…" and the two mixed: Windows takes them all for a share
+#[cfg(not(target_arch = "wasm32"))]
+fn network_share(path: &str) -> bool {
+    path.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2
+}
+
 /// Desktop: reliefs saved as a source path get their height field back after a project load (a picture's is rebuilt
 /// by the project loader on every device).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rehydrate(doc: &mut Document) {
     for r in &mut doc.reliefs {
         if r.height.is_empty() && r.pic.is_empty() && !r.source.is_empty() {
+            // an ordinary file of a sane size: no network share (Windows signs in there by itself), no device
+            if network_share(&r.source) || !std::fs::metadata(&r.source).is_ok_and(|m| m.is_file() && m.len() <= 100 << 20) {
+                continue;
+            }
             if let Ok(tris) = std::fs::read(&r.source).map_err(|e| e.to_string()).and_then(|b| crate::files::model_tris(&r.source, &b)) {
                 rasterize_relief(&gcarve_core::relief::posed(&tris, r), r, CELLS);
                 r.tris = Some(std::sync::Arc::new(tris));

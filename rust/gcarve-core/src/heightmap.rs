@@ -106,6 +106,13 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
         }
         let ms = &p.motions[from..mi];
         if ms.is_empty() || ms.iter().any(|m| m.machine_coords) {
+            // after a move in the machine's own coordinates nobody knows where in the program's it stands: an axis is only
+            // written again once the program names it (the old cutting depth went into the next rapid)
+            if !ms.is_empty() {
+                for (i, a) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+                    known[i] &= !w.iter().any(|(l, _)| *l == a);
+                }
+            }
             out.push(line.clone());
             continue;
         }
@@ -123,16 +130,21 @@ pub fn level_program(p: &GProgram, map: &HeightMap, seg: f64) -> Result<Vec<Stri
         if !modal.is_empty() {
             out.push(modal.trim_end().to_string());
         }
+        let known_before = known;
         for (i, a) in ['X', 'Y', 'Z'].into_iter().enumerate() {
             known[i] |= w.iter().any(|(l, _)| *l == a);
         }
+        // (a place a G53 move left behind is not where this one starts)
+        let sure = known_before.iter().all(|k| *k);
         let mut first = true;
         for m in ms {
             let mut pts = Vec::new(); // (x, y, z) to visit, the end last
             match m.kind {
                 MoveType::Rapid | MoveType::Linear => {
                     let len = (m.to.x - m.from.x).hypot(m.to.y - m.from.y);
-                    let steps = if m.kind == MoveType::Rapid { 1 } else { ((len / seg).ceil() as usize).clamp(1, 100_000) };
+                    // a rapid in one piece where it clears everything on its way, else along the surface like a cut
+                    let clears = |z: f64| m.from.z.min(m.to.z) >= z;
+                    let steps = if m.kind == MoveType::Rapid && (!sure || clears(map.range() + 1e-9)) { 1 } else { ((len / seg).ceil() as usize).clamp(1, 100_000) };
                     for s in 1..=steps {
                         let t = s as f64 / steps as f64;
                         pts.push((m.from.x + (m.to.x - m.from.x) * t, m.from.y + (m.to.y - m.from.y) * t, m.from.z + (m.to.z - m.from.z) * t));

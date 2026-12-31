@@ -58,8 +58,9 @@ impl ToolsDialog {
     /// The project's bits changed: the same change in the library file.
     fn save_library(&mut self, doc: &Document) {
         self.dirty_since = None;
-        toollib::save_changes(&self.base, &doc.tools);
-        self.base = doc.tools.clone();
+        if toollib::save_changes(&self.base, &doc.tools) {
+            self.base = doc.tools.clone(); // (else the next edit takes this one along)
+        }
     }
 
     /// The drawing or the app goes away with this window: an edit still waiting for the typing to pause goes into the
@@ -765,12 +766,11 @@ fn merge_into(host: &mut Host, tools: Vec<Tool>) -> (usize, usize) {
     let doc = &mut host.canvas.doc;
     doc.checkpoint();
     let n = doc.tools.len();
-    let mut lib = toollib::load();
-    toollib::merge(&mut lib, tools.clone());
+    let new = tools.clone();
+    toollib::change(|lib| _ = toollib::merge(lib, new));
     let r = toollib::merge(&mut doc.tools, tools);
     let slots = toollib::machine_slots(doc);
     toollib::assign_slots(&mut doc.tools, n, slots);
-    toollib::save(&lib);
     host.canvas.touch();
     r
 }

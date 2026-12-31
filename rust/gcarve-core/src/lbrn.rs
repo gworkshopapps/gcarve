@@ -39,7 +39,7 @@ fn verts(s: &str) -> Vec<Vert> {
         while !rest.is_empty() {
             if let Some(r) = rest.strip_prefix('c') {
                 let b = r.as_bytes();
-                if b.len() >= 2 {
+                if b.len() >= 2 && r.is_char_boundary(2) {
                     slot = Some(((b[0] == b'1') as usize, (b[1] == b'y') as usize));
                     rest = &r[2..];
                     continue;
@@ -47,7 +47,7 @@ fn verts(s: &str) -> Vec<Vert> {
                 break;
             }
             let end = rest.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).unwrap_or(rest.len());
-            let n: f64 = rest[..end].parse().unwrap_or(0.0);
+            let n = rest[..end].parse::<f64>().ok().filter(|n| n.abs() < 1e7).unwrap_or(0.0);
             match slot.take() {
                 // "c0x1" alone (no c0y after it) = no control point
                 Some((c, axis)) => ctl[c][axis] = Some(n),
@@ -57,7 +57,7 @@ fn verts(s: &str) -> Vec<Vert> {
                 }
                 None => {}
             }
-            rest = rest[end.max(1).min(rest.len())..].trim_start();
+            rest = rest[end.max(rest.chars().next().map_or(0, char::len_utf8))..].trim_start(); // (a broken byte is a letter of three)
         }
         let ctl_pt = |c: [Option<f64>; 2]| Some(pt(c[0]?, c[1]?));
         Vert { p: pt(xy[0], xy[1]), c0: ctl_pt(ctl[0]), c1: ctl_pt(ctl[1]) }

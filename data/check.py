@@ -183,6 +183,24 @@ def chip_range(where, v, allow_equal=False):
         err(where, f"chip load {v} outside {CL_MIN}-{CL_MAX} in/tooth")
 
 
+def impossible_size(b):
+    """Sizes no router bit has: millimetres stored as inches ("2 (Dia.)" = 2 mm, 22 bits until Dec 30, 2026), "H6 shank
+    tolerance" read as a 6 in shank, 3 1/2 read as 31/2. Real extremes pass: a 4 in surfacing cutter, planing heads."""
+    k = 1 / 25.4 if b.get("units") == "mm" else 1
+    d, shank, cut, oal = (b[x] * k if isinstance(b.get(x), (int, float)) else None for x in ("diameter", "shank", "cut_length", "oal"))
+    if shank and shank > 1.3:
+        yield f"shank {shank:.2f} in: thicker than any collet"
+    if oal and shank and shank >= oal:
+        yield f"shank {shank:.2f} in is not less than the overall length {oal:.2f}"
+    if oal and oal > 15:
+        yield f"overall length {oal:.2f} in"
+    if oal and cut and cut > 0.87 * oal:
+        yield f"cutting edge {cut:.2f} in of {oal:.2f} in overall: nothing left for the collet"
+    wide = b.get("family") not in ("surfacing", "roundover", "cove", "beading", "ogee", "chamfer", "v-bit", "t-slot", "bowl", "form", "other")
+    if d and d > (2.6 if wide else 7.2) or wide and d and d > 1 and shank and d > 7 * shank:
+        yield f"diameter {d:.2f} in for a {b.get('family')} bit with a {shank or 0:.2f} in shank: millimetres?"
+
+
 def check_bits():
     """Bit database (data/bits/*.json + chipload.json); schema in data/bits/schema.md."""
     bits = DATA / "bits"
@@ -247,6 +265,8 @@ def check_bits():
                     err(w, f"{k} must be a non-negative number")
             if isinstance(b.get("diameter"), (int, float)) and b["diameter"] <= 0:
                 err(w, "diameter must be > 0")
+            for why in impossible_size(b):
+                err(w, why)
             cut, oal = b.get("cut_length"), b.get("oal")
             if isinstance(cut, (int, float)) and isinstance(oal, (int, float)) and cut > oal:
                 err(w, f"cut_length {cut} > oal {oal}")

@@ -358,6 +358,7 @@ fn depth7(v: &Value, display_mm: bool) -> f64 {
 
 fn from_sqlite(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), String> {
     let bad = |e: &str| format!("This Carbide Create file can't be read ({e}).");
+    let (mut tab_counts, mut tabs_moved) = (HashMap::<String, i32>::new(), false);
     let db = Sqlite::new(bytes).ok_or_else(|| bad("not a database GCarve understands"))?;
     let params: HashMap<String, String> = db.rows("params").ok_or_else(|| bad("no project settings"))?.into_iter().filter_map(|r| Some((r.first()?.text()?, r.get(1)?.text()?))).collect();
     let p = |k: &str| params.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
@@ -386,6 +387,9 @@ fn from_sqlite(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), String>
             *o.skipped.entry("non-path shape").or_default() += 1;
             continue;
         }
+        if let Some(t) = v["tabs"].as_array().filter(|t| !t.is_empty()) {
+            tab_counts.insert(v["id"].as_str().unwrap_or("").to_string(), t.len().min(100) as i32);
+        }
         let layer = v["layer"]["name"].as_str().filter(|n| !n.is_empty() && *n != "DEFAULT").map(|n| o.doc.layer_named(n));
         let at = pt_of(&v["position"]);
         let arr = |k: &str| v[k].as_array().cloned().unwrap_or_default();
@@ -393,7 +397,6 @@ fn from_sqlite(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), String>
             o.add(v["id"].as_str().unwrap_or(""), c, layer);
         }
     }
-    // tabs live on the elements in version 7
     for tp in toolpaths {
         let ty = tp["type"].as_str().unwrap_or("");
         let kind = if ty.contains("vcarve") || ty.contains("v_carve") { OpType::VCarve } else if ty.contains("pocket") { OpType::Pocket } else if ty.contains("drill") { OpType::Drill } else if ty == "contour" { OpType::Profile } else {
@@ -403,9 +406,25 @@ fn from_sqlite(bytes: &[u8]) -> Result<(Document, String, Vec<C2dText>), String>
         let side = match tp["ofset_dir"].as_i64() { Some(-1) => Side::Inside, Some(1) => Side::Outside, _ => Side::On };
         let shapes: Vec<String> = tp["elements"].as_array().map(|a| a.iter().filter_map(|e| e["uuid"].as_str().map(str::to_string)).collect()).unwrap_or_default();
         let depth = depth7(&tp["end_depth"], display_mm);
+        let n = o.doc.ops.len();
         o.op(&tp, kind, side, &shapes, Vec::new(), depth);
+        // its tabs stand on the elements. Where on the outline is not read (no file at hand to see how `pos` counts), so
+        // they come evenly spaced, and the note says so: without a word the part came loose
+        let count = shapes.iter().filter_map(|s| tab_counts.get(s)).max().copied().unwrap_or(0);
+        if let Some(op) = o.doc.ops.get_mut(n).filter(|op| op.kind == OpType::Profile && count > 0 && tp["ignore_tabs"] != Value::Bool(true)) {
+            (op.tabs, op.tab_count, op.tab_corners) = (true, count, true);
+            let (w, h) = (num(&tp["tab_width"]) * MM, num(&tp["tab_height"]) * MM);
+            if w > 0.0 && h > 0.0 {
+                (op.tab_width, op.tab_height) = (w, h);
+            }
+            tabs_moved = true;
+        }
     }
-    Ok(o.finish(format!("{} (version 7+)", params.get("build_num").map(|b| format!("build {b}")).unwrap_or_default()).trim()))
+    let mut r = o.finish(format!("{} (version 7+)", params.get("build_num").map(|b| format!("build {b}")).unwrap_or_default()).trim());
+    if tabs_moved {
+        r.1 += "; the tabs are evenly spaced now: check where they are";
+    }
+    Ok(r)
 }
 
 // ---- a small read-only SQLite reader: table b-trees, records, overflow pages (https://sqlite.org/fileformat.html)
@@ -671,6 +690,7 @@ mod tests {
         assert!(big > 400, "the long path came through its overflow pages: {big}");
         assert_eq!(doc.ops.len(), 2, "{note}");
         assert_eq!((doc.ops[0].kind, doc.ops[0].side), (OpType::Profile, Side::Outside));
+        assert!(doc.ops[0].tabs && doc.ops[0].tab_count == 3 && doc.ops[0].tab_width > 0.0 && !doc.ops[1].tabs && note.contains("tabs"), "{note}");
         assert!((doc.ops[0].depth - 0.825).abs() < 1e-9);
         assert_eq!(doc.ops[1].kind, OpType::Pocket);
         assert!((doc.ops[1].depth - 0.25).abs() < 1e-9, "1/4 = inches when the project shows inches");

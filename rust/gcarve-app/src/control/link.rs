@@ -604,6 +604,7 @@ impl Link {
         {
             // while a job runs, hiding the tab holds the feed at once (no frames = nothing feeds the controller)
             super::webserial::on_hide(if self.streaming && self.streamer.tool_wait().is_none() { &[grbl::HOLD] } else { &[] });
+            super::webserial::on_gone(if self.active() { &[grbl::HOLD, grbl::RESET] } else { &[] });
         }
         if self.c.stop_at.is_some_and(|t| now >= t || self.st.state == "Hold:0" || self.idle() || self.alarm()) {
             // Stop, second half: standing still now, so the reset loses no steps
@@ -1192,6 +1193,9 @@ impl Link {
         if let Some(n) = bad_arc(&self.program.motions) {
             self.c.notes.0.push(crate::i18n::tf("Line {n}: this arc doesn't close. Its end is not the same distance from the center as its start, and a GRBL controller stops there (error 33). Export it again, or with arcs switched off in the post.", &[("n", &n)]));
         }
+        if let Some(m) = self.program.motions.iter().find(|m| self.program.lines.get(m.line as usize - 1).is_some_and(|l| gcarve_core::gcode::bare_circle(m, l))) {
+            self.c.notes.0.push(crate::i18n::tf("Line {n}: this circle names no end point, and a GRBL controller stops there (error 26). Export it again from the drawing.", &[("n", &m.line)]));
+        }
         if let Some(n) = stopped_spindle_cut(&self.program) {
             self.c.notes.0.push(crate::i18n::tf("Line {n} cuts with the spindle off: GCarve Control stops it at a tool change (M6), and the file doesn't start it again on a line after that (M3).", &[("n", &n)]));
         }
@@ -1321,7 +1325,7 @@ impl Link {
         if from_line > 1 {
             lines = grbl::resume_preamble(&self.program.lines, from_line, 20.0, &self.lift_line());
             if lines.is_empty() {
-                self.last_error = crate::i18n::tf("Can't resume at line {from_line} (out of range, or the program sets its own zero or moves in relative steps before it)", &[("from_line", &from_line)]);
+                self.last_error = crate::i18n::tf("Can't resume at line {from_line}: from the lines before it GCarve can't tell for certain where the bit was or how fast it turned (the program sets its own zero, uses relative steps or machine coordinates, or names no X, Y or spindle speed). Start from an earlier line, or from the beginning.", &[("from_line", &from_line)]);
                 return false;
             }
             // the file's lines from `from_line` on follow the preamble one for one
@@ -2566,6 +2570,21 @@ mod tests {
             l.handle_line("<Idle|MPos:0.000,0.000,0.000|FS:0,0>");
             assert!(!l.active(), "{line} is done");
         }
+    }
+
+    /// "G3 I-0.5 J0" is a circle for some controls; stock grbl stops there, the bit in the wood.
+    #[test]
+    fn a_circle_without_an_end_point_does_not_start() {
+        let (mut l, mut t) = (Link::default(), 0.0);
+        let file = |c: &str| format!("G20 G90\nM3 S9000\nG0 X1 Y1 Z0.2\nG1 Z-0.1 F20\n{c} F30\nG0 Z0.2\nM5\n");
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.load_program("c.nc", &file("G3 I-0.5 J0"));
+        assert!(l.start_check().0.iter().any(|e| e.contains("Line 5")), "{:?}", l.start_check().0);
+        l.load_program("c.nc", &file("G3 Z-0.2 I-0.5 J0")); // a turn of a bored hole
+        assert!(l.start_check().0.iter().any(|e| e.contains("Line 5")), "{:?}", l.start_check().0);
+        l.load_program("c.nc", &file("G3 X1 I-0.5 J0"));
+        assert!(!l.start_check().0.iter().any(|e| e.contains("Line 5")), "{:?}", l.start_check().0);
     }
 
     /// Stop pressed again and again must not put the reset off, and Start is refused until the Stop has arrived

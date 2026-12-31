@@ -48,6 +48,8 @@ class FakePort {
 const js = fs.readFileSync(process.argv[2] || new URL("../src/webserial.rs", import.meta.url), "utf8").split('inline_js = r#"')[1].split('"#)]')[0];
 globalThis.document = new EventTarget();
 globalThis.dispatchEvent = () => {};
+const page = new EventTarget();
+globalThis.addEventListener = page.addEventListener.bind(page);
 let port;
 Object.defineProperty(globalThis, "navigator", { value: { serial: { requestPort: async () => port, getPorts: async () => [port] } }, configurable: true });
 const m = await import("data:text/javascript," + encodeURIComponent(js));
@@ -85,5 +87,36 @@ m.gc_serial_write([33, 24]);
 m.gc_serial_close();
 assert.match(await open(), /^open:/);
 assert(got(24));
+// the browser asks "Leave this page?": the job is held while it does, and the app learns that it was
+port = new FakePort();
+await open();
+m.gc_serial_on_hide([33]);
+page.dispatchEvent(new Event("beforeunload"));
+assert(await until(() => got(33), 500), "the job ran on behind the browser's question");
+assert(m.gc_serial_held_on_hide() && !m.gc_serial_held_on_hide());
+m.gc_serial_on_hide([]);
+port.wire = [];
+page.dispatchEvent(new Event("beforeunload"));
+await wait(100);
+assert(!got(33) && !m.gc_serial_held_on_hide(), "nothing ran, nothing to hold");
+m.gc_serial_close();
+await closed();
+// the tab closes: hold and reset go out ahead of the rest of the job, while something moves or turns and only then
+for (const paced of [false, true]) {
+  port = new FakePort();
+  await open();
+  if (paced) m.gc_serial_pace(127);
+  m.gc_serial_on_gone([33, 24]);
+  m.gc_serial_write([...new Array(20).fill(65), 10]);
+  page.dispatchEvent(new Event("pagehide"));
+  assert(await until(() => got(24) && (paced || got(33)), 500) /* paced: a reset throws away what waits, the hold too */, `closing the tab sent no stop (paced ${paced})`);
+  port.wire = [];
+  m.gc_serial_on_gone([]);
+  page.dispatchEvent(new Event("pagehide"));
+  await wait(100);
+  assert(!got(24), "a machine at rest was reset");
+  m.gc_serial_close();
+  await closed();
+}
 console.log("web serial OK");
 process.exit(0);

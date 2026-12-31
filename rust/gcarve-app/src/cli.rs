@@ -141,6 +141,9 @@ fn export(a: &Args) -> Answer {
         Some(id) => user.all().into_iter().map(|(p, _)| p).find(|p| p.id == id).ok_or((USAGE, format!("no post \"{id}\" (gcarve posts lists them)")))?,
         None => pipeline::active_post(&doc, &|id| user.find(id)),
     };
+    if let Some((id, _)) = pipeline::post_missing(&doc, &post).filter(|_| a.value("post").is_none()) {
+        return Err((FAILED, format!("The drawing's G-code style \"{id}\" is not on this computer: add it in GCarve, or name another with --post (gcarve posts lists them).")));
+    }
     let raise = if a.flag("air-cut") { pipeline::air_cut_raise(&doc) } else { 0.0 };
     let gen = pipeline::regenerate(&doc);
     let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();

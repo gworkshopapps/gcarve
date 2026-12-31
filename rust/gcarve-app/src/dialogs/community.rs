@@ -23,9 +23,63 @@ fn used_tools(doc: &Document) -> Vec<usize> {
     set.into_iter().collect()
 }
 
-/// the same cutter: type, diameter (and V angle)
+/// the same cutter: type, diameter, tip radius, a drawn form (and the angle of a V-bit or a taper)
 pub fn same_bit(a: &Tool, b: &Tool) -> bool {
-    a.kind == b.kind && (a.diameter - b.diameter).abs() < 0.003 && (a.kind != ToolType::VBit || (a.angle - b.angle).abs() < 0.6)
+    // (0 = a full ball, a whole quarter round)
+    let tip = |t: &Tool| if t.radius > 0.0 { t.radius } else { t.diameter / 2.0 };
+    a.kind == b.kind
+        && (a.diameter - b.diameter).abs() < 0.003
+        && (!matches!(a.kind, ToolType::VBit | ToolType::TaperedBall) || (a.angle - b.angle).abs() < 0.6)
+        && (!matches!(a.kind, ToolType::BallNose | ToolType::RoundOver | ToolType::TaperedBall) || (tip(a) - tip(b)).abs() < 0.003)
+        && a.form == b.form
+}
+
+/// A project of somebody else's: their spot on the table, work offset and parking place are not here, and their
+/// tool changer's slots hold other bits. A bit this computer's library knows gets the slot it has there.
+pub fn not_their_shop(doc: &mut Document, lib: &[Tool]) {
+    for m in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)) {
+        (m.table_at, m.fixture, m.home) = ([0.0; 2], 0, None);
+    }
+    // (their folders: a path in a stranger's project must not be opened later, when it is saved as one's own)
+    doc.reliefs.iter_mut().for_each(|r| r.source = file_name(&r.source));
+    for t in &mut doc.tools {
+        t.slot = lib.iter().find(|l| l.name == t.name && same_bit(l, t)).or_else(|| lib.iter().find(|l| same_bit(l, t))).map_or(0, |l| l.slot);
+    }
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or_default().to_string()
+}
+
+/// What goes out with a shared project: not the shop's rate and prices, its place on the table, its tool changer's slots,
+/// folders of this computer or what a camera wrote into a picture.
+pub fn for_sharing(doc: &Document) -> Document {
+    let mut d = doc.clone();
+    for m in d.sheets.iter_mut().chain(std::iter::once(&mut d.material)) {
+        (m.price, m.rate, m.table_at, m.fixture, m.home) = (0.0, 0.0, [0.0; 2], 0, None);
+    }
+    d.tools.iter_mut().for_each(|t| t.slot = 0);
+    d.reliefs.iter_mut().for_each(|r| r.source = file_name(&r.source));
+    for p in &mut d.pictures {
+        let bytes = gcarve_core::photo::b64_decode(&p.data);
+        // a photo as a JPEG (a WebP one as a PNG would be ten times the size); a drawing or one with holes stays a PNG
+        let png = bytes.starts_with(b"\x89PNG");
+        let clean = crate::files::picture(&bytes).ok().and_then(|i| {
+            if !png && !i.to_rgba8().pixels().any(|p| p[3] < 255) {
+                return photo_jpeg(&bytes).ok();
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            i.write_to(&mut out, image::ImageFormat::Png).ok().map(|()| out.into_inner())
+        });
+        p.data = clean.map(|b| gcarve_core::photo::b64_encode(&b)).unwrap_or_default();
+    }
+    d.pictures.retain(|p| !p.data.is_empty());
+    d
+}
+
+/// Said in both windows that share a project
+pub fn what_goes_along(ui: &mut egui::Ui) {
+    ui.label(RichText::new(i18n::t("The whole drawing goes along: every sheet, hidden layers and the picture you draw over. Prices, your shop rate and your place on the table stay here.")).small().color(crate::theme::text_dim()));
 }
 
 fn kind_word(k: ToolType) -> &'static str {
@@ -59,7 +113,6 @@ pub fn use_my_machine(doc: &mut Document) {
     if let Some((machine, post)) = super::prefs::last_machine() {
         for m in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)) {
             m.machine = Some(machine.clone());
-            m.table_at = [0.0; 2]; // a spot on somebody else's table
             if !post.is_empty() {
                 m.post = post.clone();
             }
@@ -147,6 +200,9 @@ impl MakeIt {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, host: &mut Host) -> Next {
+        if self.bits.iter().any(|b| b.idx >= host.canvas.doc.tools.len()) {
+            return Next::Close; // the bits changed under the window (an assistant's undo)
+        }
         let mut open = true;
         let mut next = Next::Keep;
         crate::widgets::Dialog::new(i18n::t("Make it on your machine")).open(&mut open).width(560.0).show(ctx, |ui| {
@@ -238,7 +294,12 @@ impl MakeIt {
         let canvas = &mut *host.canvas;
         canvas.doc.checkpoint();
         let doc = &mut canvas.doc;
+        let mut stay = Vec::new();
         if let (true, Some((m, post))) = (self.switch, &self.mine) {
+            // on the same machine (only its G-code style is another) the place on the table and the slots are right
+            if doc.material.machine.as_ref().is_none_or(|t| t.id != m.id) {
+                not_their_shop(doc, &self.lib);
+            }
             for s in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)) {
                 s.machine = Some(m.clone());
                 if !post.is_empty() {
@@ -248,7 +309,7 @@ impl MakeIt {
         }
         if let Some(t) = units::get(doc, &self.thick, true).ok().filter(|t| *t > 0.0) {
             if (t - self.old_t).abs() > 1e-6 {
-                set_thickness(doc, self.old_t, t);
+                stay = set_thickness(doc, self.old_t, t);
             }
         }
         for row in &self.bits {
@@ -258,23 +319,48 @@ impl MakeIt {
         }
         canvas.apply_bindings();
         canvas.touch();
-        *host.message = i18n::t("Ready to cut: watch it in Simulate, then Export G-code").into();
+        *host.message = if stay.is_empty() {
+            i18n::t("Ready to cut: watch it in Simulate, then Export G-code").into()
+        } else {
+            crate::i18n::tf("⚠ Check the depth of {names}: it cuts boards of different thickness and was left as it is.", &[("names", &stay.join(", "))])
+        };
     }
 }
 
 /// A new board thickness: every sheet drawn at `old` gets `new`, and cuts at or below the old bottom (through
-/// cuts, with their spoilboard margin) move with it. Depths bound to an expression follow it on their own.
-pub fn set_thickness(doc: &mut Document, old: f64, new: f64) {
-    for m in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)) {
-        if (m.t - old).abs() < 1e-6 && !m.bind.contains_key("t") {
-            m.t = new;
+/// cuts, with their spoilboard margin) move with it. Depths bound to an expression follow it on their own. A thickness
+/// that is a variable changes the variable. Returns the toolpaths left alone because they also cut another board.
+pub fn set_thickness(doc: &mut Document, old: f64, new: f64) -> Vec<String> {
+    let mine = |m: &gcarve_core::document::Material| (m.t - old).abs() < 1e-6;
+    let changed: Vec<bool> = if doc.sheets.is_empty() { vec![mine(&doc.material)] } else { doc.sheets.iter().map(mine).collect() };
+    let text = units::text(doc, new);
+    for m in doc.sheets.iter_mut().chain(std::iter::once(&mut doc.material)).filter(|m| mine(m)) {
+        m.t = new;
+        if let Some(e) = m.bind.get("t").cloned() {
+            match doc.variables.iter_mut().find(|v| v.name == e.trim()) {
+                Some(v) => v.expr = text.clone(),
+                None => _ = m.bind.remove("t"),
+            }
         }
     }
-    for op in &mut doc.ops {
-        if !op.bind.contains_key("depth") && op.depth >= old - 1e-3 {
-            op.depth += new - old;
+    let mut stay = Vec::new();
+    for i in 0..doc.ops.len() {
+        let op = &doc.ops[i];
+        if op.bind.contains_key("depth") || op.depth < old - 1e-3 {
+            continue;
+        }
+        let here = |j: &usize| op.sheet_scope < 0 || op.sheet_scope as usize == *j;
+        let mut on: Vec<usize> = (0..changed.len()).filter(|&j| !doc.op_shape_ids_on(op, j as i32).is_empty()).collect();
+        if on.is_empty() {
+            on = (0..changed.len()).filter(here).collect(); // a 3D or imported toolpath has no vectors
+        }
+        if on.iter().all(|&j| changed[j]) {
+            doc.ops[i].depth += new - old;
+        } else if on.iter().any(|&j| changed[j]) {
+            stay.push(op.name.clone());
         }
     }
+    stay
 }
 
 // ---- Share to Community ------------------------------------------------------------------------------------------
@@ -314,13 +400,15 @@ struct Pic {
     jpeg: Vec<u8>,
     preview: egui::ColorImage,
     tex: Option<egui::TextureHandle>,
+    /// the simulated cut, not a photo
+    simulated: bool,
 }
 
 impl Pic {
     fn new(name: &str, jpeg: Vec<u8>) -> Option<Pic> {
         let small = image::load_from_memory(&jpeg).ok()?.thumbnail(220, 220).to_rgba8();
         let preview = egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw());
-        Some(Pic { name: name.into(), jpeg, preview, tex: None })
+        Some(Pic { name: name.into(), jpeg, preview, tex: None, simulated: false })
     }
 }
 
@@ -352,7 +440,7 @@ impl ShareDialog {
         if doc.ops.iter().zip(&gen.paths).all(|(_, p)| p.is_empty()) && !doc.ops.is_empty() {
             problems.push(i18n::t("The toolpaths cut nothing on this sheet.").to_string());
         }
-        let pics: Vec<Pic> = crate::setupsheet::carved(doc, &gen, 1_200_000).and_then(|(rgba, w, h, _)| jpeg(&rgba, w, h)).and_then(|j| Pic::new(i18n::t("Simulated cut"), j)).into_iter().collect();
+        let pics: Vec<Pic> = crate::setupsheet::carved(doc, &gen, 1_200_000).and_then(|(rgba, w, h, _)| jpeg(&rgba, w, h)).and_then(|j| Pic::new(i18n::t("Simulated cut"), j)).map(|p| Pic { simulated: true, ..p }).into_iter().collect();
         let title = name.trim_end_matches(".tlp").trim_end_matches(".crv").to_string();
         ShareDialog { title: if title == i18n::t("Untitled") { String::new() } else { title }, summary: String::new(), tags: String::new(), license: 0, author: String::new(), rights: false, show_name: true, pics, cover: 0, minutes: gen.minutes.iter().sum(), problems, sending: false, sent: None, want_photo: false }
     }
@@ -363,7 +451,7 @@ impl ShareDialog {
         }
         let pic = Pic::new(name, photo_jpeg(bytes)?).ok_or(i18n::t("Could not read the converted picture"))?;
         // the first real photo makes a better cover than the simulation
-        if self.cover == 0 && self.pics.len() == 1 && self.pics[0].name == "Simulated cut" {
+        if self.cover == 0 && self.pics.len() == 1 && self.pics[0].simulated {
             self.cover = 1;
         }
         self.pics.push(pic);
@@ -449,7 +537,7 @@ impl ShareDialog {
                                 }
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(if on { i18n::t("Cover") } else { "" }).small().color(crate::theme::accent()));
-                                    if p.name != "Simulated cut" && ui.small_button("✕").on_hover_text(i18n::t("Remove this photo")).clicked() {
+                                    if !p.simulated && ui.small_button("✕").on_hover_text(i18n::t("Remove this photo")).clicked() {
                                         gone = Some(i);
                                     }
                                 });
@@ -472,6 +560,7 @@ impl ShareDialog {
                 ui.end_row();
             });
             ui.add_space(6.0);
+            what_goes_along(ui);
             crate::widgets::checkbox(ui, &mut self.rights, i18n::t("I made this design, or I have the right to share it under this license"));
             let ready = host.cloud.signed_in() && self.problems.is_empty() && self.rights && self.title.trim().chars().count() >= 3 && !self.pics.is_empty() && !self.sending;
             match crate::widgets::buttons(ui, &[(i18n::t("Cancel"), false), (if self.sending { i18n::t("Sharing…") } else { i18n::t("Share") }, ready)]) {
@@ -519,13 +608,13 @@ impl ShareDialog {
             "minutes": (self.minutes * 10.0).round() / 10.0,
         });
         // the vectors of the active sheet, for people who use other software
-        let items: Vec<(&gcarve_core::geom::Contour, &str)> = doc.shapes.iter().filter(|s| s.sheet == doc.active_sheet && doc.layers.get(s.layer as usize).is_none_or(|l| !l.keep_out)).map(|s| (&s.c, doc.layers.get(s.layer as usize).map_or("0", |l| l.name.as_str()))).collect();
+        let items: Vec<(&gcarve_core::geom::Contour, &str)> = doc.shapes.iter().filter(|s| s.sheet == doc.active_sheet && doc.layers.get(s.layer as usize).is_none_or(|l| l.visible && !l.keep_out)).map(|s| (&s.c, doc.layers.get(s.layer as usize).map_or("0", |l| l.name.as_str()))).collect();
         let photos: Vec<serde_json::Value> = self.pics.iter().map(|p| serde_json::json!({"mime": "image/jpeg", "data": base64(&p.jpeg)})).collect();
         let show_author = self.show_name && !self.author.trim().is_empty();
         let tags: Vec<String> = self.tags.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).take(8).collect();
         serde_json::json!({
             "title": self.title.trim(), "summary": self.summary.trim(), "tags": tags, "license": LICENSES[self.license].0,
-            "author": self.author.trim(), "facts": facts, "project": gcarve_core::project::save_project(doc),
+            "author": self.author.trim(), "facts": facts, "project": gcarve_core::project::save_project(&for_sharing(doc)),
             "svg": gcarve_core::svg::export_svg(&items, doc.material.w, doc.material.h), "dxf": gcarve_core::dxf::export_dxf(&items),
             "photos": photos, "cover": self.cover.min(self.pics.len().saturating_sub(1)), "show_author": show_author, "rights": self.rights,
         })
@@ -571,6 +660,79 @@ mod tests {
         let a = Tool { kind: ToolType::VBit, diameter: 0.5, angle: 90.0, ..Default::default() };
         assert!(same_bit(&a, &Tool { name: "other".into(), ..a.clone() }));
         assert!(!same_bit(&a, &Tool { angle: 60.0, ..a.clone() }));
+        // the tip and a drawn form are what cuts
+        let taper = Tool { kind: ToolType::TaperedBall, diameter: 0.25, radius: 1.0 / 64.0, angle: 5.0, ..Default::default() };
+        assert!(!same_bit(&taper, &Tool { radius: 1.0 / 16.0, ..taper.clone() }));
+        let ball = Tool { kind: ToolType::BallNose, diameter: 0.5, ..Default::default() };
+        assert!(same_bit(&ball, &Tool { radius: 0.25, ..ball.clone() }) && !same_bit(&ball, &Tool { radius: 0.125, ..ball.clone() }));
+        let mill = Tool { diameter: 0.5, ..Default::default() };
+        assert!(!same_bit(&mill, &Tool { form: vec![[0.0, 0.0], [0.25, 0.2]], ..mill.clone() }));
+    }
+
+    #[test]
+    fn a_new_thickness_touches_only_the_boards_it_is_for() {
+        use gcarve_core::document::{Material, Shape, Variable};
+        use gcarve_core::geom::make_rect;
+        let shape = |id, sheet| Shape { id, sheet, c: make_rect(1.0, 1.0, 3.0, 3.0), ..Default::default() };
+        let mut d = Document::default();
+        d.material.t = 0.75;
+        d.sheets = vec![d.material.clone(), Material { t: 1.5, ..d.material.clone() }];
+        d.shapes = vec![shape(1, 0), shape(2, 1)];
+        let op = |name: &str, depth, ids: &[i32]| Op { name: name.into(), depth, shape_ids: ids.to_vec(), ..Default::default() };
+        d.ops = vec![op("thin", 0.75, &[1]), op("pocket", 0.9, &[2]), op("thick", 1.5, &[2]), op("both", 0.8, &[1, 2])];
+        assert_eq!(set_thickness(&mut d, 0.75, 0.5), ["both"]);
+        assert_eq!(d.ops.iter().map(|o| o.depth).collect::<Vec<_>>(), [0.5, 0.9, 1.5, 0.8]);
+        assert_eq!((d.sheets[0].t, d.sheets[1].t), (0.5, 1.5));
+        // the thickness is a variable: it changes, and what follows it
+        let mut c = crate::canvas::Canvas::default();
+        c.doc.variables = vec![Variable { name: "ply".into(), expr: "0.75".into() }];
+        c.doc.material.bind.insert("t".into(), "ply".into());
+        c.doc.ops = vec![op("cut", 0.75, &[]), op("bound", 0.75, &[])];
+        c.doc.ops[1].bind.insert("depth".into(), "ply".into());
+        c.doc.sync_sheet();
+        c.apply_bindings();
+        set_thickness(&mut c.doc, 0.75, 0.5);
+        c.apply_bindings();
+        assert!([c.doc.material.t, c.doc.ops[0].depth, c.doc.ops[1].depth].iter().all(|v| (v - 0.5).abs() < 1e-9), "{} {:?}", c.doc.material.t, c.doc.ops.iter().map(|o| o.depth).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn somebody_elses_table_and_rack_stay_there_and_ones_own_do_not_go_out() {
+        let bit = |n: &str, d, slot| Tool { name: n.into(), diameter: d, slot, ..Default::default() };
+        let mut d = Document::default();
+        (d.material.table_at, d.material.fixture, d.material.home) = ([20.0, 10.0], 55, Some([1.0, 2.0]));
+        (d.material.rate, d.material.price) = (85.0, 60.0);
+        d.sheets = vec![d.material.clone(); 2];
+        d.tools = vec![bit("1/8 mill", 0.125, 3), bit("1/4 mill", 0.25, 4)];
+        d.reliefs = vec![gcarve_core::document::Relief { id: 1, source: "/Users/x/a.stl".into(), ..Default::default() }];
+        d.pictures = vec![gcarve_core::document::Picture { sheet: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0, opacity: 1.0, data: gcarve_core::photo::b64_encode(b"no picture") }];
+        let out = for_sharing(&d);
+        let json = gcarve_core::project::save_project(&out);
+        for no in ["\"rate\"", "\"price\"", "/Users/", "tableAt", "\"fixture\"", "\"home\"", "no picture"] {
+            assert!(!json.contains(no), "{no}");
+        }
+        assert!(out.reliefs[0].source == "a.stl" && out.tools.iter().all(|t| t.slot == 0));
+        not_their_shop(&mut d, &[bit("mine", 0.25, 1)]);
+        assert!(d.sheets.iter().chain([&d.material]).all(|m| m.table_at == [0.0; 2] && m.fixture == 0 && m.home.is_none()));
+        assert_eq!(d.reliefs[0].source, "a.stl");
+        assert_eq!((d.tools[0].slot, d.tools[1].slot), (0, 1), "unknown here: no slot, so the export asks; known: one's own");
+    }
+
+    #[test]
+    fn a_shared_picture_loses_what_the_camera_wrote() {
+        let mut j = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 10, 10])).write_to(&mut j, image::ImageFormat::Jpeg).unwrap();
+        let mut j = j.into_inner();
+        let app1 = [&[0xff, 0xe1, 0, 16][..], b"Exif\0\0GPS-here"].concat();
+        j.splice(2..2, app1[..18].iter().copied());
+        let mut d = Document::default();
+        d.pictures = vec![gcarve_core::document::Picture { sheet: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0, opacity: 1.0, data: gcarve_core::photo::b64_encode(&j) }];
+        let out = gcarve_core::photo::b64_decode(&for_sharing(&d).pictures[0].data);
+        let mut w = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])).write_to(&mut w, image::ImageFormat::WebP).unwrap();
+        d.pictures[0].data = gcarve_core::photo::b64_encode(&w.into_inner());
+        assert!(gcarve_core::photo::b64_decode(&for_sharing(&d).pictures[0].data).starts_with(&[0xff, 0xd8]));
+        assert!(j.windows(3).any(|w| w == b"GPS") && !out.windows(3).any(|w| w == b"GPS") && image::load_from_memory(&out).is_ok());
     }
 }
 

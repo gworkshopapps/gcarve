@@ -77,9 +77,22 @@ pub struct AuthReply {
     confirm: bool,
 }
 
+/// The account's bits or machines (None = it holds none), its number for them (None: a server that doesn't count), and the
+/// number of the last list an app sent without saying which one it was made from (None: this server doesn't tell)
+#[derive(Clone, Debug)]
+pub struct LibraryList {
+    pub kind: String,
+    pub list: Option<serde_json::Value>,
+    pub rev: Option<i64>,
+    pub unbased: Option<i64>,
+}
+
 pub enum Reply {
-    /// the account took the bits or the machines (push_library)
-    LibrarySaved,
+    /// `who`'s account took the bits or the machines (push_library): what was sent, and the account's number for it (None:
+    /// a server that doesn't count)
+    LibrarySaved { who: String, kind: String, list: serde_json::Value, rev: Option<i64> },
+    /// not taken: the account's list is another one by now (its number; no list = it holds none)
+    LibraryStale { who: String, l: LibraryList },
     Auth(AuthReply),
     SignedOut,
     Expired,
@@ -106,7 +119,9 @@ pub enum Reply {
     /// Help ▸ Request a Change: Ok = stored (message id), Err = why not
     RequestSent(Result<i64, String>),
     /// the account's bits and machines (library.rs); None = never saved there
-    Library { bits: Option<serde_json::Value>, machines: Option<serde_json::Value> },
+    /// (the numbers: None from a server that doesn't count)
+    /// `unbased`: the number of the last list that came from an old app, which doesn't say what it was made from
+    Library { who: String, kinds: [LibraryList; 2] },
     /// things shared with this account, waiting to be added or turned down
     Shares(Vec<ShareInfo>),
     /// a share was sent (message for the status bar)
@@ -644,20 +659,33 @@ impl Cloud {
 
     /// GET /api/account/library -> Reply::Library
     pub fn fetch_library(&mut self, ctx: &egui::Context) {
-        self.request(ctx, "GET", "/api/account/library", None, |status, text| {
+        let who = self.user.as_ref().map(|u| u.email.clone()).unwrap_or_default();
+        self.request(ctx, "GET", "/api/account/library", None, move |status, text| {
             if status >= 400 {
                 return Reply::Error(error_of(status, text));
             }
             let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
             let get = |k: &str| v.get(k).filter(|x| !x.is_null()).cloned();
-            Reply::Library { bits: get("bits"), machines: get("machines") }
+            let num = |k: String| v.get(&k).and_then(serde_json::Value::as_i64);
+            Reply::Library { who, kinds: ["bits", "machines"].map(|k| LibraryList { kind: k.into(), list: get(k), rev: num(format!("{k}Rev")), unbased: num(format!("{k}Unbased")) }) }
         });
     }
 
-    /// PUT /api/account/library/{bits|machines}
-    pub fn push_library(&mut self, ctx: &egui::Context, kind: &str, value: serde_json::Value) {
-        if self.signed_in() {
-            self.request(ctx, "PUT", &format!("/api/account/library/{kind}"), Some(value), |status, text| if status < 400 { Reply::LibrarySaved } else { Reply::Error(error_of(status, text)) });
+    /// PUT /api/account/library/{bits|machines}: `base` = the number of the account's list this one was made from. It is only
+    /// taken while that is still the account's list, else `LibraryStale` brings the newer one.
+    pub fn push_library(&mut self, ctx: &egui::Context, kind: &str, value: serde_json::Value, base: Option<i64>) {
+        if let Some(who) = self.user.as_ref().map(|u| u.email.clone()) {
+            let (kind, list) = (kind.to_string(), value.clone());
+            let path = format!("/api/account/library/{kind}{}", base.map_or(String::new(), |b| format!("?base={b}")));
+            self.request(ctx, "PUT", &path, Some(value), move |status, text| {
+                let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                let rev = v.get("rev").and_then(serde_json::Value::as_i64);
+                match (status, rev) {
+                    (409, Some(rev)) => Reply::LibraryStale { who, l: LibraryList { kind, list: v.get("data").filter(|d| !d.is_null()).cloned(), rev: Some(rev), unbased: v.get("unbased").and_then(serde_json::Value::as_i64) } },
+                    (s, rev) if s < 400 => Reply::LibrarySaved { who, kind, list, rev },
+                    _ => Reply::Error(error_of(status, text)),
+                }
+            });
         }
     }
 
@@ -1300,7 +1328,7 @@ mod live {
         let code = c.device.as_ref().unwrap().code.clone();
         let page = send("GET", &format!("/api/auth/device?code={code}"), "text/plain", String::new(), &cookie);
         assert!(page.status == 200 && page.text().unwrap_or("").contains(&code), "page: {}", page.status);
-        let ok = send("POST", "/api/auth/device/allow", "application/x-www-form-urlencoded", format!("ok=1&code={code}"), &cookie);
+        let ok = send("POST", "/api/auth/device/allow", "application/x-www-form-urlencoded", format!("ok=1&code={code}&typed={code}"), &cookie);
         assert_eq!(ok.status, 200);
         pump(&mut c, &ctx, |c| c.signed_in());
         assert_eq!(c.user.as_ref().unwrap().email, "browser@example.com");
@@ -1323,11 +1351,11 @@ mod live {
         a.register(&ctx, "share-a@example.com", "correct-horse-battery", &i1);
         pump(&mut a, &ctx, |c| c.signed_in());
         let bits = serde_json::json!([{ "name": "Shared 1/8 ball", "diameter": 0.125 }]);
-        a.push_library(&ctx, "bits", bits.clone());
+        a.push_library(&ctx, "bits", bits.clone(), None);
         pump(&mut a, &ctx, |_| true);
         a.fetch_library(&ctx);
         let ev = pump(&mut a, &ctx, |_| true);
-        assert!(ev.iter().any(|e| matches!(e, Reply::Library { bits: Some(v), .. } if v.to_string().contains("Shared 1/8 ball"))), "library back");
+        assert!(ev.iter().any(|e| matches!(e, Reply::Library { kinds, .. } if kinds[0].list.iter().any(|v| v.to_string().contains("Shared 1/8 ball")))), "library back");
         a.share(&ctx, "share-b@example.com", "bits", "My ball bit", bits);
         let ev = pump(&mut a, &ctx, |_| true);
         assert!(ev.iter().any(|e| matches!(e, Reply::Shared(_))), "shared: {}", a.error);

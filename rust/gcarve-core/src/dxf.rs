@@ -506,12 +506,19 @@ fn convert(ents: &[(String, Entity)], blocks: &HashMap<String, Block>, xf: Affin
                 let name = e.iter().find(|p| p.0 == 2).map(|p| p.1.as_str()).unwrap_or("");
                 match blocks.get(name) {
                     Some(b) if depth < 6 && rest.inserts < 200_000 => {
-                        rest.inserts += 1;
                         let (sx, sy) = (get(e, 41, 1.0), get(e, 42, 1.0));
-                        let m = xf * Affine::scale(if behind(e) { -1.0 } else { 1.0 }, 1.0) * Affine::translate(get(e, 10, 0.0), get(e, 20, 0.0)) * Affine::rotate(get(e, 50, 0.0).to_radians()) * Affine::scale(sx, sy) * Affine::translate(-b.base.x, -b.base.y);
                         let own = e.iter().rev().find(|p| p.0 == 8).map_or("", |p| p.1.as_str());
                         let layer = if own == "0" || own.is_empty() { inherit.to_string() } else { own.to_string() };
-                        convert(&b.ents, blocks, m, &layer, depth + 1, out, rest);
+                        // (AutoCAD's MINSERT: columns and rows of the block, along its own axes)
+                        let count = |code| (get(e, code, 1.0) as i32).clamp(1, 1000);
+                        for (row, col) in (0..count(71)).flat_map(|r| (0..count(70)).map(move |c| (r, c))) {
+                            rest.inserts += 1;
+                            if rest.inserts > 200_000 {
+                                break;
+                            }
+                            let m = xf * Affine::scale(if behind(e) { -1.0 } else { 1.0 }, 1.0) * Affine::translate(get(e, 10, 0.0), get(e, 20, 0.0)) * Affine::rotate(get(e, 50, 0.0).to_radians()) * Affine::translate(f64::from(col) * get(e, 44, 0.0), f64::from(row) * get(e, 45, 0.0)) * Affine::scale(sx, sy) * Affine::translate(-b.base.x, -b.base.y);
+                            convert(&b.ents, blocks, m, &layer, depth + 1, out, rest);
+                        }
                     }
                     _ => *rest.skipped.entry(kind.clone()).or_default() += 1,
                 }
@@ -535,13 +542,16 @@ fn convert(ents: &[(String, Entity)], blocks: &HashMap<String, Block>, xf: Affin
                 let mut v = Vec::new();
                 let mut j = i + 1;
                 while j < ents.len() && ents[j].0 != "SEQEND" {
-                    if ents[j].0 == "VERTEX" {
+                    // (16: the frame a fitted spline hangs on, not a point of it)
+                    if ents[j].0 == "VERTEX" && get(&ents[j].1, 70, 0.0) as i32 & 16 == 0 {
                         let ve = &ents[j].1;
                         v.push(Vtx { p: pt(get(ve, 10, 0.0), get(ve, 20, 0.0)), bulge: get(ve, 42, 0.0) });
                     }
                     j += 1;
                 }
-                if v.len() >= 2 {
+                if get(e, 70, 0.0) as i32 & (16 | 64) != 0 {
+                    *rest.skipped.entry("POLYLINE mesh".into()).or_default() += 1; // a 3D surface, no outline
+                } else if v.len() >= 2 {
                     push(out, polyline(&v, get(e, 70, 0.0) as i32 & 1 != 0), e);
                 }
                 i = j;
@@ -654,6 +664,7 @@ fn spline_points(e: &Entity) -> Option<(Vec<Pt>, bool)> {
 /// 0.001 in, the layer name on each entity.
 pub fn export_dxf(items: &[(&Contour, &str)]) -> String {
     let mut out = String::from("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+    let names = crate::svg::layer_names(items, |c| c.is_ascii_alphanumeric(), str::eq_ignore_ascii_case);
     for (c, layer) in items {
         let mut p = crate::geom::flatten(c, 0.001);
         if c.closed && p.len() > 2 && dist(p[0], p[p.len() - 1]) < 1e-9 {
@@ -662,7 +673,7 @@ pub fn export_dxf(items: &[(&Contour, &str)]) -> String {
         if p.len() < 2 {
             continue;
         }
-        let layer: String = if layer.is_empty() { "0".into() } else { layer.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' }).collect() };
+        let layer = names.iter().find(|(l, n)| l == layer && !n.is_empty()).map_or("0", |(_, n)| n);
         out += &format!("0\nPOLYLINE\n8\n{layer}\n66\n1\n70\n{}\n", i32::from(c.closed));
         for q in p {
             out += &format!("0\nVERTEX\n8\n{layer}\n10\n{:.5}\n20\n{:.5}\n", q.x, q.y);
@@ -772,5 +783,27 @@ mod curve_tests {
         let k = by("L").expect("the block's layer 0 entity takes the INSERT's layer");
         let b = bounds(&r.contours[k]);
         assert!((b.x0 - 9.0).abs() < 1e-6 && (b.x1 - 11.0).abs() < 1e-6 && (b.y0 - 9.0).abs() < 1e-6 && (b.y1 - 11.0).abs() < 1e-6, "{b:?}");
+    }
+}
+
+#[cfg(test)]
+mod array_tests {
+    use super::*;
+
+    #[test]
+    fn block_arrays_and_fitted_polylines() {
+        let hole = "0\nBLOCK\n2\nHOLE\n10\n0\n20\n0\n0\nCIRCLE\n8\n0\n10\n0\n20\n0\n40\n0.25\n0\nENDBLK\n";
+        let file = |ents: &str| format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n{hole}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{ents}0\nENDSEC\n0\nEOF\n");
+        let r = import_dxf(&file("0\nINSERT\n2\nHOLE\n8\nL\n10\n1\n20\n1\n70\n4\n71\n3\n44\n2.0\n45\n1.5\n"));
+        assert_eq!(r.contours.len(), 12, "{}", r.note);
+        let mut b = crate::geom::Rect::default();
+        r.contours.iter().for_each(|c| b.add_rect(&crate::geom::bounds(c)));
+        assert!((b.w() - 6.5).abs() < 1e-3 && (b.h() - 3.5).abs() < 1e-3, "{b:?}");
+        let v = |x: f64, y: f64, flag: i32| format!("0\nVERTEX\n8\nL\n10\n{x}\n20\n{y}\n70\n{flag}\n");
+        let poly = |flag: i32, v: &[String]| format!("0\nPOLYLINE\n8\nL\n66\n1\n70\n{flag}\n{}0\nSEQEND\n", v.concat());
+        let r = import_dxf(&file(&poly(4, &[v(0.0, 0.0, 16), v(2.0, 9.0, 16), v(4.0, 0.0, 16), v(0.0, 0.0, 8), v(2.0, 1.0, 8), v(4.0, 0.0, 8)])));
+        assert!(r.contours.len() == 1 && crate::geom::bounds(&r.contours[0]).h() < 1.1, "the frame is no part of the curve");
+        let r = import_dxf(&file(&(poly(64, &[v(0.0, 0.0, 192), v(1.0, 0.0, 192), v(1.0, 1.0, 192)]) + "0\nCIRCLE\n8\nL\n10\n0\n20\n0\n40\n1\n")));
+        assert!(r.contours.len() == 1 && r.note.contains("mesh"), "{}", r.note);
     }
 }

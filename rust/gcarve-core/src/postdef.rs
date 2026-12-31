@@ -21,6 +21,14 @@ use crate::geom::{dist, pt, Pt, Rect};
 use crate::job::{Job, Move, MoveType};
 use crate::wincnc::{num, post_wincnc};
 
+/// Uploaded .pp files are kept translated: raise this when the translation is corrected, and an export says that the
+/// file has to be uploaded again. 1 = 2026-12-30 (feeds, G1 after arcs, [91] brackets, tool names).
+pub const PP_TRANSLATION: u32 = 1;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// Same fields and JSON keys as the C++ struct (user posts are saved as this JSON).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -86,6 +94,9 @@ pub struct PostDef {
     /// omit unchanged axes in {X}{Y}{Z}
     pub modal_axes: bool,
     pub crlf: bool,
+    /// which `PP_TRANSLATION` made it from a Vectric .pp file
+    #[serde(skip_serializing_if = "is_zero")]
+    pub translated: u32,
     /// {SAFEZ} in the post's units when set; unset = the job's lift height (Job Setup)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safe_z: Option<f64>,
@@ -142,6 +153,7 @@ impl Default for PostDef {
             line_number_step: 10,
             modal_axes: true,
             crlf: false,
+            translated: 0,
             safe_z: None,
             home_x: None,
             home_y: None,
@@ -195,9 +207,12 @@ fn substituted(d: &PostDef, s: &str) -> String {
     // the header says how this post writes comments when `comment` (the notes' style) is left out
     let opens = |t: &str| t.lines().find_map(|l| l.trim_start().chars().next().filter(|c| matches!(c, '(' | '[')));
     let style = opens(&d.comment).or_else(|| opens(&d.header)).or_else(|| opens(&d.tool_change));
+    // or a name stands in brackets further on in a line ("N20 T1 ({TOOLNAME})")
+    let inside = |open: char| [&d.header, &d.tool_change, &d.path_start, &d.footer].iter().flat_map(|t| t.lines()).any(|l| l.find(open).is_some_and(|at| ["{TOOLNAME}", "{PATHNAME}", "{FILENAME}"].iter().any(|n| l[at..].contains(n))));
+    let (round, square) = (style == Some('(') || inside('('), style == Some('[') || inside('['));
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { pairs.as_chunks::<2>().0.iter().fold(c, |c, p| if c == p[0] { p[1] } else { c }) })
-        .filter(|c| !matches!((style, c), (Some('('), '(' | ')') | (Some('['), '[' | ']')))
+        .filter(|c| !(round && matches!(c, '(' | ')') || square && matches!(c, '[' | ']')))
         .collect()
 }
 
@@ -224,7 +239,9 @@ struct Ctx<'a> {
     f: Option<f64>,
     /// the job's lift height: where the bit is taken to be until the file has named a Z
     lift: f64,
+    /// what the last move was: the next straight cut may need the block that says G1
     after_rapid: bool,
+    after_arc: bool,
     /// rotary job: Y carries A-axis degrees, never scaled to mm
     a_axis: bool,
 }
@@ -374,7 +391,9 @@ fn emit_move(out: &mut String, c: &mut Ctx, m: &Move, feed_xy: f64, feed_z: f64)
     if z_only && m.kind == MoveType::Rapid && !d.retract.is_empty() && c.z.zip(m.z).is_some_and(|(cz, mz)| mz > cz) {
         tpl = &d.retract;
     }
-    if m.kind == MoveType::Linear && c.after_rapid && !d.first_linear.is_empty() {
+    // after an arc only where the other blocks leave the G1 to it: in a laser's or plasma's first block the beam goes on
+    let says_g = |t: &str| t.to_ascii_uppercase().contains('G');
+    if m.kind == MoveType::Linear && !d.first_linear.is_empty() && (c.after_rapid || c.after_arc && !says_g(tpl) && says_g(&d.first_linear)) {
         tpl = &d.first_linear;
     }
     // the lift before anything else (`lift_first`), nobody knows yet where the bit stands
@@ -430,7 +449,8 @@ fn emit_move(out: &mut String, c: &mut Ctx, m: &Move, feed_xy: f64, feed_z: f64)
     if m.kind != MoveType::Rapid {
         c.f = Some(feed);
     }
-    c.after_rapid = m.kind == MoveType::Rapid;
+    // (after an arc too: 150 of Vectric's posts name G1 in the first block only, and the line was cut as an arc)
+    (c.after_rapid, c.after_arc) = (m.kind == MoveType::Rapid, arc);
 }
 
 fn emit_job(out: &mut String, c: &mut Ctx, job: &Job, tool_num: i32) {
@@ -696,7 +716,7 @@ pub fn post_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         let still = if combined { jobs.iter().all(|j| j.rpm <= 0) } else { jobs.get(k).is_some_and(|j| j.rpm <= 0) };
         if still {
             let mc = multicam(def);
-            o.text = o.text.split_inclusive('\n').filter(|l| !spindle_on(l) && !(mc && has_word(l, &["M12"], true, true))).collect();
+            o.text = o.text.split_inclusive('\n').map(|l| if spindle_on(l) || mc && has_word(l, &["M12"], true, true) { without_spindle(l) } else { l.to_string() }).collect();
         }
         // rotary: the Y words carry A-axis degrees (cam::wrap_jobs); written as A
         if let Some(j) = jobs.first().filter(|j| j.a_axis) {
@@ -715,53 +735,91 @@ pub fn post_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
 /// none gets a line of its own before the first move.
 fn with_fixture(text: &str, f: u8) -> String {
     let want = format!("G{f}");
-    let words = ["G54", "G55", "G56", "G57", "G58", "G59"];
     let mut found = false;
     let mut out: String = text
         .split_inclusive('\n')
         .map(|l| {
-            if !has_word(l, &words, true, true) {
-                return l.to_string();
+            // (however tightly it is written: "N50G90G54" kept its G54, and a G55 of its own stood uselessly at the top)
+            let mut s = l.to_string();
+            for (a, z, _) in g_words(l).into_iter().rev().filter(|w| (54.0..=59.0).contains(&w.2) && w.2.fract() == 0.0) {
+                s.replace_range(a..z, &want);
+                found = true;
             }
-            // replace whole words only, outside comments
-            let b = l.as_bytes();
-            let mut s: Vec<u8> = Vec::with_capacity(l.len());
-            let (mut i, mut comment) = (0, false);
-            while i < b.len() {
-                match b[i] {
-                    b'(' | b'[' | b';' => comment = true,
-                    b')' | b']' => comment = false,
-                    _ => {}
-                }
-                let start = i == 0 || !b[i - 1].is_ascii_alphanumeric();
-                if !comment && start && i + 3 <= b.len() && words.iter().any(|w| b[i..i + 3].eq_ignore_ascii_case(w.as_bytes())) && b.get(i + 3).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'.') {
-                    s.extend_from_slice(want.as_bytes());
-                    found = true;
-                    i += 3;
-                    continue;
-                }
-                s.push(b[i]);
-                i += 1;
-            }
-            String::from_utf8_lossy(&s).into_owned()
+            s
         })
         .collect();
     if !found {
-        // before the first line that moves (G0 / G1 / G2 / G3 or a bare axis word), else at the top
-        let moves = |l: &str| has_word(l, &["G0", "G00", "G1", "G01", "G2", "G02", "G3", "G03"], true, true) || l.trim_start().starts_with(['X', 'Y', 'Z', 'x', 'y', 'z']);
-        let mut at = 0;
+        // before the first line that moves (G0 / G1 / G2 / G3 or a bare axis word), else at the top, but behind the
+        // lines that open a file ("%", ":1248", "O1000")
+        let moves = |l: &str| g_words(l).iter().any(|w| (0.0..=3.0).contains(&w.2) && w.2.fract() == 0.0) || l.trim_start().starts_with(['X', 'Y', 'Z', 'x', 'y', 'z']);
+        let (mut at, mut top) = (0, 0);
         for l in out.split_inclusive('\n') {
             if moves(l) {
                 break;
             }
+            if top == at && l.trim_start().starts_with(['%', ':', 'O']) {
+                top += l.len();
+            }
             at += l.len();
         }
         if at >= out.len() {
-            at = 0;
+            at = top;
         }
         out.insert_str(at, &format!("{want}\n"));
     }
     out
+}
+
+/// The G words of a line outside its comments, however tightly it is written: (from, to, number)
+fn g_words(l: &str) -> Vec<(usize, usize, f64)> {
+    let b = l.as_bytes();
+    let (mut out, mut comment) = (Vec::new(), false);
+    for i in 0..b.len() {
+        match b[i] {
+            b'(' | b'[' | b';' => comment = true,
+            b')' | b']' => comment = false,
+            _ => {}
+        }
+        if comment || !b[i].eq_ignore_ascii_case(&b'G') || i > 0 && b[i - 1].is_ascii_alphabetic() {
+            continue;
+        }
+        let n = b[i + 1..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+        if let Ok(v) = l[i + 1..i + 1 + n].parse::<f64>() {
+            out.push((i, i + 1 + n, v));
+        }
+    }
+    out
+}
+
+/// A line for a bit that never turns: without its spindle-on words (M3 / M4 and S). What else stands on it stays: the work
+/// offset ("G17G55M03S0") or the call of the bit itself ("T2 M3"). Other machines' words for it (ShopBot, Roland) are a
+/// line of their own.
+fn without_spindle(l: &str) -> String {
+    if !m_code(l, &[3, 4]) {
+        return String::new();
+    }
+    let (b, mut out, mut comment, mut i, mut left) = (l.as_bytes(), String::new(), false, 0, false);
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b';' => comment = true,
+            b')' | b']' => comment = false,
+            _ => {}
+        }
+        let gap = b[i + 1..].iter().take_while(|c| **c == b' ').count();
+        let n = b[i + 1 + gap..].iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+        let end = i + 1 + gap + n;
+        let word = !comment && n > 0 && b[i].is_ascii_alphabetic() && (i == 0 || !b[i - 1].is_ascii_alphabetic());
+        let c = b[i].to_ascii_uppercase();
+        if word && (c == b'S' || c == b'M' && matches!(l[i + 1 + gap..end].parse::<u32>(), Ok(3 | 4))) {
+            i = end;
+            continue;
+        }
+        left |= word && c != b'N';
+        let ch = l[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    if left { out } else { String::new() }
 }
 
 /// "G1 X1.5 Y90.0 Z-0.1" -> "G1 X1.5 A90.0 Z-0.1": a Y axis word (Y then a number, not inside a word or comment
@@ -802,6 +860,37 @@ fn spindle_on(l: &str) -> bool {
     let so: String = l.split('\'').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
     let shopbot = so.strip_prefix("SO,").and_then(|r| r.split_once(',')).is_some_and(|(n, v)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && v == "1");
     (m_code(l, &[3, 4]) || shopbot || has_word(l, &["C6", "!MC1"], true, true) || kosy_spindle(l) == Some(true)) && !spindle_off(l)
+}
+
+/// The words of a template line without its comment and line number: "N{N} G90 M6 T{TOOLNUM} (x)" = G90, M6, T{TOOLNUM}
+fn code_words(l: &str) -> Vec<String> {
+    let (mut out, mut inside, mut comment): (Vec<String>, bool, bool) = (Vec::new(), false, false);
+    for c in l.replace("N{N}", "").chars() {
+        match c {
+            ';' => break,
+            '(' | '[' => comment = true,
+            ')' | ']' => comment = false,
+            _ if comment => {}
+            '{' | '}' => {
+                // a place-holder of its own ("{X}" writes "X1.0") begins a word, one behind a letter belongs to it
+                let owned = out.last().is_some_and(|w| w.len() == 1 || inside);
+                if c == '{' && !owned {
+                    out.push(String::new());
+                }
+                inside = c == '{';
+                if let Some(w) = out.last_mut() {
+                    w.push(c);
+                }
+            }
+            _ if c.is_whitespace() => {}
+            _ if c.is_ascii_alphabetic() && !inside => out.push(c.to_ascii_uppercase().to_string()),
+            _ => match out.last_mut() {
+                Some(w) => w.push(c),
+                None => out.push(c.to_string()),
+            },
+        }
+    }
+    out
 }
 
 /// The T number of each job: the bit's slot, else a number of its own that no slot uses; the same bit has the same
@@ -867,7 +956,7 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             ("FEEDXY", fmt(j.toolpaths.first().map_or(0.0, |t| t.feed_xy) * scale * def.feed_scale, def.feed_decimals)),
             ("FEEDZ", fmt(j.toolpaths.first().map_or(0.0, |t| t.feed_z) * scale * def.feed_scale, def.feed_decimals)),
         ];
-        Ctx { def, scale, vars: vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), x: None, y: None, z: None, f: None, lift: j.safe_z, after_rapid: true, a_axis: j.a_axis }
+        Ctx { def, scale, vars: vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), x: None, y: None, z: None, f: None, lift: j.safe_z, after_rapid: true, after_arc: false, a_axis: j.a_axis }
     };
     if def.tool_change.is_empty() {
         for (&num, j) in numbers.iter().zip(jobs) {
@@ -885,8 +974,11 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
         let mut c = make_ctx(&jobs[0], numbers[0]);
         let mut out = String::new();
         let mut base = jobs[0].filename.as_str();
-        if let Some(us) = base.find('_').filter(|&us| us <= 2) {
-            base = &base[us + 1..];
+        // the file number goes ("01_V-Bit"), not a short project's name ("P1_01_V-Bit": P2 wrote over P1's file) or one
+        // that is a number itself ("12_01_V-Bit")
+        let numbered = |s: &str| s.len() > 3 && s.as_bytes()[..2].iter().all(u8::is_ascii_digit) && s.as_bytes()[2] == b'_';
+        if numbered(base) && !numbered(&base[3..]) {
+            base = &base[3..];
         }
         c.set("FILENAME", substituted(def, base));
         c.emit_lines(&mut out, &def.header);
@@ -900,20 +992,48 @@ fn render_jobs(jobs: &[Job], def: &PostDef) -> Vec<PostOutput> {
             Some(k) => lines[k..].join("\n"),
             None => format!("{}\n{change}", def.header),
         };
-        for (&num, j) in numbers.iter().zip(jobs) {
+        // a header that fetches the first bit itself: of the change block only what the header lacks after that. (The bit was
+        // called twice; with a change by hand the operator was asked for it again, the spindle just started)
+        let bare = |l: &str| l.replace("N{N}", "").split_whitespace().collect::<String>();
+        let head: Vec<&str> = getlines(&def.header).collect();
+        let first = head.iter().position(|l| m_code(l, &[6])).zip(lines.iter().rposition(|l| m_code(l, &[6]))).filter(|_| jobs[0].rpm > 0 && head.iter().filter(|l| m_code(l, &[6])).count() == 1).and_then(|(h, k)| {
+            // it must be this job's bit (one maker's header fetches T2, whatever the job wants), and the change's own line
+            // must say nothing the header doesn't. Whatever looks otherwise: the whole block, as before
+            let ours = head[h.saturating_sub(3)..head.len().min(h + 3)].iter().any(|l| l.contains("{TOOLNUM"));
+            let all = bare(&head.join(" "));
+            let known = code_words(lines[k]).iter().all(|w| w.contains("{TOOLNUM") || m_code(w, &[6]) || all.contains(w.as_str()));
+            let have: Vec<String> = head[h..].iter().map(|l| bare(l)).collect();
+            // a way out of the rack makes sense only behind the way into it
+            let (away, rest): (Vec<&str>, Vec<&str>) = lines[k + 1..].iter().filter(|l| !have.contains(&bare(l))).partition(|l| code_words(l).iter().any(|w| w == "G91" || w.starts_with(['X', 'Y']) || ["{X", "{Y", "{x}", "{y}"].iter().any(|p| w.contains(p))));
+            // (nothing else may go with it: "G0 G90 G54 X0 Y0", or "G04 X5.", which is a pause)
+            let needed = away.iter().flat_map(|l| code_words(l)).any(|w| !(["G0", "G00", "G91"].contains(&w.as_str()) || w.starts_with(['X', 'Y', '{']) || all.contains(&w)));
+            (ours && known && !needed).then(|| {
+                let rest: String = rest.iter().map(|l| format!("{l}\n")).collect();
+                let after = format!("{}\n{rest}", head[h..].join("\n"));
+                (rest, after)
+            })
+        });
+        for (n, (&num, j)) in numbers.iter().zip(jobs).enumerate() {
+            let (change, after) = first.as_ref().filter(|_| n == 0).map_or((&change, &after), |(c, a)| (c, a));
             c.set("TOOLNAME", substituted(def, &j.tool));
             c.set("TOOLNUM", num.to_string());
             c.set("TOOLNUM3", format!("{num:03}"));
             c.set("RPM", j.rpm.to_string());
+            // the change block may name the feeds and the toolpath: the new bit's, not those of the bit that just came out
+            if let Some(tp) = j.toolpaths.first() {
+                c.set("PATHNAME", substituted(def, &tp.name));
+                c.set("FEEDXY", fmt(tp.feed_xy * c.scale * def.feed_scale, def.feed_decimals));
+                c.set("FEEDZ", fmt(tp.feed_z * c.scale * def.feed_scale, def.feed_decimals));
+            }
             let at = out.len();
-            c.emit_lines(&mut out, &change);
+            c.emit_lines(&mut out, change);
             (c.x, c.y, c.z, c.f, c.after_rapid, c.lift) = (None, None, None, None, true, j.safe_z);
-            emit_job(&mut out, &mut c, &lift_first(j, &after), num);
+            emit_job(&mut out, &mut c, &lift_first(j, after), num);
             if j.rpm <= 0 {
                 // a drag knife among spinning bits: its part of the file loses every spindle-on line (the change block
                 // has stopped the spindle before it)
                 let mc = multicam(def);
-                let part: String = out[at..].split_inclusive('\n').filter(|l| !spindle_on(l) && !(mc && has_word(l, &["M12"], true, true))).collect();
+                let part: String = out[at..].split_inclusive('\n').map(|l| if spindle_on(l) || mc && has_word(l, &["M12"], true, true) { without_spindle(l) } else { l.to_string() }).collect();
                 out.truncate(at);
                 out.push_str(&part);
             }
@@ -1513,6 +1633,9 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
                 if parts.len() >= 3 {
                     vr.prefix = parts[2].to_string();
                 }
+                if parts.get(3).is_some_and(|f| f.contains(',')) {
+                    return Err("this post writes numbers with a decimal comma, which GCarve can't write".into());
+                }
                 if parts.len() >= 4 {
                     decimals = parts[3].find('.').map_or(0, |dot| atoi(&parts[3][dot + 1..]));
                 }
@@ -1527,11 +1650,16 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
                             }
                             d.feed_scale = m;
                         }
+                        "SPINDLE_SPEED" => return Err("this post writes the spindle speed in other units than RPM, which GCarve can't write".into()),
+                        "INVERSE_TIME" => {}
                         "X_POSITION" => d.axis_scale[0] = m,
                         "Y_POSITION" => d.axis_scale[1] = m,
                         "Z_POSITION" => d.axis_scale[2] = m,
                         _ => {} // laser power, home positions: not written by GCarve's moves
                     }
+                }
+                if name == "INVERSE_TIME" {
+                    return Err("this post writes inverse time feeds (G93), which GCarve can't write".into());
                 }
                 if name == "X_POSITION" {
                     d.decimals = decimals;
@@ -1544,6 +1672,11 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
             _ => {}
         }
     }
+    let letter = |axis: &str| vars.iter().find(|v| v.token.eq_ignore_ascii_case(axis)).map(|v| v.prefix.trim().to_ascii_uppercase()).filter(|p| !p.is_empty());
+    let axes = [letter("X"), letter("Y"), letter("Z")];
+    if (0..3).any(|i| axes[i].is_some() && axes[i] == axes[(i + 1) % 3]) {
+        return Err("this post gives two axes the same letter".into());
+    }
     // VCarve 12 keeps its posts in a database (postp.ppdb) where the name is stored apart: those files have no
     // POST_NAME line. A file with post blocks is still a post; the caller names it after the file.
     if d.name.is_empty() && blocks.is_empty() {
@@ -1551,16 +1684,47 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
     }
     d.id = if d.name.is_empty() { String::new() } else { "pp-".to_string() + &d.name.bytes().map(|c| if c.is_ascii_alphanumeric() { c as char } else { '-' }).collect::<String>() };
     d.controller = "Vectric .pp".into();
+    d.translated = PP_TRANSLATION;
     d.machines = d.name.clone();
     // translate [VAR] tokens into our placeholders. Axis vars: A (always) -> prefix + bare number, C (changed) -> modal word.
+    // [91] = the character of that number: "[91]LIFT Z[93]" is a WinCNC comment, and without its brackets it was code
+    let coded = |line: &str| -> String {
+        let mut out = String::new();
+        let mut rest = line;
+        while let Some(a) = rest.find('[') {
+            let b = rest[a..].find(']').map(|b| a + b);
+            match b.and_then(|b| rest[a + 1..b].parse::<u8>().ok().map(|n| (b, n))) {
+                Some((b, n)) => {
+                    out.push_str(&rest[..a]);
+                    match n {
+                        10 | 13 if out.ends_with('\n') => {}
+                        10 | 13 => out.push('\n'),
+                        _ if n >= 32 => out.push(char::from_u32(0xE000 + u32::from(n)).unwrap_or(' ')), // a bracket is no [NAME] below
+                        _ => {}
+                    }
+                    rest = &rest[b + 1..];
+                }
+                None => {
+                    out.push_str(&rest[..=a]);
+                    rest = &rest[a + 1..];
+                }
+            }
+        }
+        out + rest
+    };
+    let plain = |s: String| -> String { s.chars().map(|c| if (0xE000..0xE100).contains(&u32::from(c)) { char::from(u32::from(c) as u8) } else { c }).collect() };
     let xlate = |line: &str| -> String {
-        let mut s = line.to_string();
+        let mut s = coded(line);
         for v in &vars {
             let up = v.token.to_ascii_uppercase();
             let p = &v.prefix;
             let rep = match up.as_str() {
                 "X" | "Y" | "Z" | "I" | "J" => {
-                    if v.always {
+                    if !v.always && p.trim().is_empty() {
+                        s = s.replace(&format!("{up}[{}]", v.token), &format!("{{{up}}}")); // the letter stands in the block
+                    }
+                    // "Z=": a word of its own form, written every time
+                    if v.always || !p.trim().is_empty() && !p.trim().eq_ignore_ascii_case(&up) {
                         format!("{p}{{{}}}", up.to_ascii_lowercase())
                     } else {
                         format!("{{{up}}}")
@@ -1570,6 +1734,9 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
                     if v.always {
                         format!("{p}{{f:{up}}}")
                     } else {
+                        if p.trim().is_empty() {
+                            s = s.replace(&format!("F[{}]", v.token), "{F}");
+                        }
                         "{F}".into()
                     }
                 }
@@ -1583,6 +1750,10 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
             s = s.replace(&format!("[{}]", v.token), &rep);
         }
         const FIXED: &[(&str, &str)] = &[
+            // no VAR line of their own: the bare number, with the letter in the block ("F[FC] XY", CAMaster)
+            ("F[FC]", "F{f:FC}"),
+            ("F[FP]", "F{f:FP}"),
+            ("[TOOLNAME]", "{TOOLNAME}"),
             ("[X]", "{X}"),
             ("[Y]", "{Y}"),
             ("[Z]", "{Z}"),
@@ -1638,7 +1809,7 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
     // the toolpath's cutting / plunge feed, which the move feed's place-holder never printed there
     let in_move = |s: String| s.replace("{f:FC}", "{f}").replace("{f:FP}", "{f}").replace("{f:F}", "{f}");
     let in_block = |s: String| s.replace("{f:FC}", "{FEEDXY}").replace("{f:FP}", "{FEEDZ}").replace("{f:F}", "{FEEDXY}");
-    let xlate = |line: &str| -> String { xlate(line) };
+    let xlate = |line: &str| -> String { plain(xlate(line)) };
     let join = |key: &str| -> String { blocks.get(key).map_or(String::new(), |ls| ls.iter().map(|l| in_block(xlate(l)) + "\n").collect()) };
     d.header = join("HEADER");
     d.footer = join("FOOTER");
@@ -1657,13 +1828,24 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
             _ => def.to_string(),
         }
     };
+    let says_g = |t: &str| t.to_ascii_uppercase().contains('G');
     d.rapid = move_tpl("RAPID_MOVE", "G0 {X} {Y} {Z}");
+    // G0 only in the first of several rapids: every one says it
+    let first = move_tpl("FIRST_RAPID_MOVE", "");
+    if says_g(&first) && !says_g(&d.rapid) {
+        d.rapid = first;
+    }
     d.linear = move_tpl("FEED_MOVE", "G1 {X} {Y} {Z} {F}");
     d.plunge = move_tpl("PLUNGE_MOVE", "");
     d.retract = move_tpl("RETRACT_MOVE", "");
     d.first_linear = move_tpl("FIRST_FEED_MOVE", "");
-    d.arc_cw = move_tpl("CW_ARC_MOVE", "");
-    d.arc_ccw = move_tpl("CCW_ARC_MOVE", "");
+    // G2 / G3 only in the first of several arcs (KOMO, Warthog): every arc says it, as it never does harm
+    let arc_tpl = |dir: &str| {
+        let (first, next) = (move_tpl(&format!("FIRST_{dir}_ARC_MOVE"), ""), move_tpl(&format!("{dir}_ARC_MOVE"), ""));
+        if says_g(&first) && !says_g(&next) { first } else { next }
+    };
+    d.arc_cw = arc_tpl("CW");
+    d.arc_ccw = arc_tpl("CCW");
     // centres we can't write (absolute, a radius) were dropped above: such an arc is no arc
     let centred = |t: &str| (t.contains("{I}") || t.contains("{i}")) && (t.contains("{J}") || t.contains("{j}"));
     if !centred(&d.arc_cw) || !centred(&d.arc_ccw) || !d.arcs {
@@ -1672,6 +1854,96 @@ pub fn post_from_vectric_pp(text: &str) -> Result<PostDef, String> {
         d.arc_ccw = d.linear.clone();
     }
     Ok(d)
+}
+
+/// What a control would make of this style, tried on a small job of its own (plunge, line, arc, line, plunge, a second
+/// toolpath with other feeds): what comes out wrong, in words for the person. For styles of the user's own; ours are
+/// tested. Styles that are no G-code (ShopBot, HPGL) can't be judged this way and answer nothing.
+/// (2026-12-30: of the 824 posts Vectric ships, 155 cut a line as an arc and 58 named no feed.)
+pub fn style_faults(def: &PostDef) -> Vec<&'static str> {
+    use crate::job::Toolpath;
+    let arc = |x: f64, y: f64, i: f64, j: f64| Move { kind: MoveType::ArcCcw, x: Some(x), y: Some(y), z: None, i, j };
+    let go = |x: f64, y: f64| Move::linear(Some(x), Some(y), None);
+    let path = |dy: f64, feed_xy: f64, feed_z: f64| Toolpath {
+        name: "Cut".into(),
+        feed_xy,
+        feed_z,
+        moves: vec![
+            Move::rapid(Some(0.0), Some(dy), Some(0.2)),
+            Move::linear(None, None, Some(-0.4)),
+            go(1.0, dy),
+            arc(2.0, dy + 1.0, 0.0, 1.0),
+            go(2.0, dy + 3.0),
+            arc(1.0, dy + 4.0, -1.0, 0.0),
+            Move::linear(None, None, Some(-0.6)),
+            go(0.0, dy + 4.0),
+            Move::rapid(None, None, Some(0.2)),
+        ],
+        ..Default::default()
+    };
+    let job = |tool: &str, rpm: i32, toolpaths: Vec<Toolpath>| Job { filename: tool.into(), tool: tool.into(), rpm, toolpaths, safe_z: 0.8, board: [12.0, 12.0, 0.75], ..Default::default() };
+    // a second bit: what its change block says is part of the file too
+    let jobs = [job("End Mill", 12000, vec![path(0.0, 100.0, 50.0), path(6.0, 40.0, 20.0)]), job("V-Bit", 9000, vec![path(1.0, 70.0, 35.0)])];
+    let text = post_jobs(&jobs, def).into_iter().map(|f| f.text).collect::<Vec<_>>().join("\n");
+    let (mut modal, mut kinds, mut feeds, mut moves) = (0, Vec::<i32>::new(), Vec::<f64>::new(), 0);
+    let (mut g_code, mut holes) = (false, false);
+    for line in text.lines() {
+        let (mut code, mut level) = (String::new(), 0);
+        for c in line.to_uppercase().chars() {
+            match c {
+                ';' if level == 0 => break,
+                '(' | '[' | '<' => level += 1,
+                ')' | ']' | '>' => level -= 1,
+                _ if level <= 0 => code.push(c),
+                _ => {}
+            }
+        }
+        // "{X}" where the maker's post has the first point, or a name we don't know, in a block that is no move
+        holes |= line.match_indices('{').any(|(i, _)| line[i + 1..].split_once('}').is_some_and(|(n, _)| ["X", "Y", "Z", "I", "J", "F", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"].iter().any(|k| n.eq_ignore_ascii_case(k)))) && code.contains('{');
+        let b = code.as_bytes();
+        let word = |l: u8| -> Vec<f64> {
+            let at = (0..b.len()).filter(|&i| b[i] == l && (i == 0 || !b[i - 1].is_ascii_alphabetic()));
+            at.filter_map(|i| code.get(i + 1..)?.trim_start().trim_start_matches('=').chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect::<String>().parse().ok()).collect()
+        };
+        let g = word(b'G');
+        g_code |= g.contains(&1.0);
+        feeds.extend(word(b'F').iter().filter(|f| **f > 0.0));
+        if let Some(v) = g.iter().rev().find(|v| [0.0, 1.0, 2.0, 3.0].contains(v)) {
+            modal = *v as i32;
+        }
+        if g.iter().any(|v| [4.0, 10.0, 28.0, 52.0, 53.0, 92.0].contains(v)) {
+            continue; // no move of the job
+        }
+        if b"XYZ".iter().any(|&l| !word(l).is_empty()) {
+            moves += 1;
+            if kinds.last() != Some(&modal) {
+                kinds.push(modal);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if holes {
+        out.push("it leaves place-holders like {X} in the file");
+    }
+    if !g_code || moves < 6 {
+        return out;
+    }
+    let cut: &[i32] = if def.arcs { &[1, 3, 1, 3, 1] } else { &[1] };
+    let whole = [&[0], cut, &[0]].concat();
+    let count = |want: &[i32]| kinds.windows(want.len()).filter(|w| *w == want).count();
+    let odd = !def.arcs && kinds.iter().any(|k| *k > 1);
+    if count(&whole) + usize::from(kinds.first() != Some(&0)) < 2 || odd {
+        // (a fast move under G1 is slow and safe; under G2 it is an arc)
+        out.push(if !odd && count(cut) >= if def.arcs { 3 } else { 1 } { "it makes its fast moves at the cutting feed" } else { "it doesn't say after an arc that the next move is a straight line" });
+    }
+    let k = if def.inches { 1.0 } else { 25.4 } * def.feed_scale;
+    let has = |f: f64| feeds.iter().any(|v| (v - f * k).abs() <= (f * k * 0.02).max(0.6));
+    if feeds.is_empty() {
+        out.push("it writes no feed rate");
+    } else if !has(100.0) || !has(40.0) || !has(70.0) {
+        out.push("it doesn't write the feed rate of every toolpath");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1885,6 +2157,13 @@ mod tests {
         assert_eq!(atoi("x"), 0);
     }
     /// Ticket #61: the Onefinity Redline controller starts in mm and wants M3 with its speed on one line.
+    #[test]
+    fn a_still_bit_keeps_everything_but_the_spindle() {
+        for (l, want) in [("T2 M3\n", "T2 "), ("N10 S0 M3\n", ""), ("N20G17G55M03S0\n", "N20G17G55"), ("M3 S16000\n", ""), ("N5 T2 M06 S0 M 3\n", "N5 T2 M06"), ("M3 (S3 T2)\n", ""), ("SO,1,1\n", "")] {
+            assert_eq!(without_spindle(l).trim_end(), want.trim_end(), "{l}");
+        }
+    }
+
     #[test]
     fn the_redline_post_states_units_starts_the_spindle_with_its_speed_and_ends_with_it_off() {
         let tp = crate::job::Toolpath { name: "Cut".into(), feed_xy: 100.0, feed_z: 30.0, moves: vec![Move::rapid(Some(1.0), Some(0.0), Some(0.5)), Move::linear(None, None, Some(-0.1)), Move { kind: MoveType::ArcCcw, x: Some(1.0), y: Some(0.0), z: None, i: -1.0, j: 0.0 }, Move::rapid(None, None, Some(0.5))], ..Default::default() };

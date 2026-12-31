@@ -128,8 +128,17 @@ pub fn order_blocks_after(starts: &[Pt], ends: &[Pt], home: Pt, after: &[Vec<usi
     order
 }
 
-/// In place; keeps each block's internal order.
+/// `optimize_order_wide` for paths whose cuts have no width to speak of
 pub fn optimize_order(tp: &mut Toolpath, home: Pt) {
+    optimize_order_wide(tp, home, 0.0);
+}
+
+/// In place; keeps each block's internal order. `bit`: the bit's diameter: a deeper pass may run over ground that a
+/// neighbouring stretch of the pass above cleared with its edge.
+pub fn optimize_order_wide(tp: &mut Toolpath, home: Pt, bit: f64) {
+    if tp.planned {
+        return;
+    }
     let segs = split_segments(tp);
     if segs.len() < 3 {
         return;
@@ -152,16 +161,22 @@ pub fn optimize_order(tp: &mut Toolpath, home: Pt) {
     if blocks.len() < 3 {
         return;
     }
-    // a block going deeper over ground an earlier block cuts stays after it: passes keep their depth order
+    // A block going deeper over ground an earlier block cuts stays after it: passes keep their depth order. Deeper than ANY
+    // part of the earlier one: a block often holds the end of one pass and the start of the next, and by its lowest point
+    // alone a shape's second pass could be cut before its first (blind review 2026-12-30: 0.5 in at once in solid wood).
     let boxes: Vec<Rect> = blocks.iter().map(|&(a, z)| {
         let mut r = Rect::default();
         for s in &segs[a..=z] {
             r.add_rect(&s.bbox);
         }
+        r.add(pt(r.x0 - bit / 2.0, r.y0 - bit / 2.0)); // (two of them: a whole bit apart)
+        r.add(pt(r.x1 + bit / 2.0, r.y1 + bit / 2.0));
         r
     }).collect();
-    let low: Vec<f64> = blocks.iter().map(|&(a, z)| tp.moves[segs[a].first..=segs[z].last].iter().filter_map(|m| m.z).fold(f64::MAX, f64::min)).collect();
-    let after: Vec<Vec<usize>> = (0..blocks.len()).map(|b| (0..b).filter(|&p| low[b] < low[p] - 1e-9 && boxes[p].intersects(&boxes[b])).collect()).collect();
+    let floors = floors(tp, &segs);
+    let low: Vec<f64> = blocks.iter().map(|&(a, z)| floors[a..=z].iter().map(|f| f.0).fold(f64::MAX, f64::min)).collect();
+    let high: Vec<f64> = blocks.iter().map(|&(a, z)| floors[a..=z].iter().map(|f| f.1).fold(f64::MIN, f64::max)).collect();
+    let after: Vec<Vec<usize>> = (0..blocks.len()).map(|b| (0..b).filter(|&p| low[b] < high[p] - 1e-9 && boxes[p].intersects(&boxes[b])).collect()).collect();
     let mut out: Vec<Move> = Vec::with_capacity(tp.moves.len());
     for bi in order_blocks_after(&starts, &ends, home, &after) {
         for s in &segs[blocks[bi].0..=blocks[bi].1] {
@@ -169,6 +184,30 @@ pub fn optimize_order(tp: &mut Toolpath, home: Pt) {
         }
     }
     tp.moves = out;
+}
+
+/// How deep each segment goes, and the highest level it cuts at: one that goes from a pass into the next without a lift
+/// has both (a ramp counts by the level it ends on; without any level cut the two are the same).
+fn floors(tp: &Toolpath, segs: &[Segment]) -> Vec<(f64, f64)> {
+    let mut z = f64::MAX; // (a segment may go on at the depth it was left at)
+    segs.iter().map(|s| {
+        let (mut low, mut level) = (f64::MAX, f64::MIN);
+        for m in &tp.moves[s.first..=s.last] {
+            let was = z;
+            z = m.z.unwrap_or(z);
+            low = low.min(z);
+            if m.kind != MoveType::Rapid && (m.x.is_some() || m.y.is_some()) && was == z {
+                level = level.max(z);
+            }
+        }
+        (low, if level == f64::MIN { low } else { level })
+    }).collect()
+}
+
+/// The highest of the depths a path cuts down to, over its separate stretches: anything deeper over the same ground has to
+/// come after all of it.
+pub(crate) fn highest_floor(tp: &Toolpath) -> f64 {
+    floors(tp, &split_segments(tp)).into_iter().map(|f| f.1).fold(f64::MIN, f64::max)
 }
 
 /// Where a path cuts (XY of its feed moves).
@@ -190,21 +229,42 @@ pub(crate) fn cut_box(tp: &Toolpath) -> Rect {
 /// (inbox #241). A tour with nothing inside anything comes back unchanged.
 /// ponytail: "inside" is by bounding box, so an L-shaped part's box can claim a neighbour sitting in its notch; that
 /// only costs travel. Polygon tests if it ever matters.
-pub(crate) fn inside_first(tour: Vec<usize>, boxes: &[Rect]) -> Vec<usize> {
-    fn emit(k: usize, tour: &[usize], boxes: &[Rect], done: &mut [bool], out: &mut Vec<usize>) {
+/// `after[k]`: what `k` cuts over again and so has to follow, whatever lies inside what (empty = nothing).
+pub(crate) fn inside_first(tour: Vec<usize>, boxes: &[Rect], after: &[Vec<usize>]) -> Vec<usize> {
+    // has `j` to follow one of those that are begun and not written yet?
+    fn waits(j: usize, open: &[usize], after: &[Vec<usize>]) -> bool {
+        let (mut ask, mut seen) = (vec![j], std::collections::HashSet::new());
+        while let Some(q) = ask.pop() {
+            for &p in after.get(q).into_iter().flatten() {
+                if open.contains(&p) {
+                    return true;
+                }
+                if seen.insert(p) {
+                    ask.push(p);
+                }
+            }
+        }
+        false
+    }
+    fn emit(k: usize, tour: &[usize], boxes: &[Rect], after: &[Vec<usize>], (done, open): (&mut [bool], &mut Vec<usize>), out: &mut Vec<usize>) {
         if std::mem::replace(&mut done[k], true) {
             return;
         }
+        for &p in after.get(k).into_iter().flatten() {
+            emit(p, tour, boxes, after, (&mut *done, &mut *open), out);
+        }
+        open.push(k);
         for &j in tour {
-            if !done[j] && boxes[k].contains(&boxes[j]) && boxes[j].w() * boxes[j].h() < boxes[k].w() * boxes[k].h() {
-                emit(j, tour, boxes, done, out);
+            if !done[j] && boxes[k].contains(&boxes[j]) && boxes[j].w() * boxes[j].h() < boxes[k].w() * boxes[k].h() && !waits(j, open, after) {
+                emit(j, tour, boxes, after, (&mut *done, &mut *open), out);
             }
         }
+        open.pop();
         out.push(k);
     }
     let (mut done, mut out) = (vec![false; boxes.len()], Vec::with_capacity(tour.len()));
     for &k in &tour {
-        emit(k, &tour, boxes, &mut done, &mut out);
+        emit(k, &tour, boxes, after, (&mut done, &mut Vec::new()), &mut out);
     }
     out
 }
@@ -234,7 +294,7 @@ pub fn order_toolpaths(paths: &mut [Toolpath], home: Pt, holes_first: bool) {
         }
         let mut ord = order_blocks(&starts, &ends, home);
         if holes_first {
-            ord = inside_first(ord, &idx.iter().map(|&i| cut_box(&paths[i])).collect::<Vec<_>>());
+            ord = inside_first(ord, &idx.iter().map(|&i| cut_box(&paths[i])).collect::<Vec<_>>(), &[]);
         }
         let picked: Vec<Toolpath> = ord.iter().map(|&o| std::mem::take(&mut paths[idx[o]])).collect();
         for (k, tp) in picked.into_iter().enumerate() {
@@ -328,4 +388,25 @@ pub fn move_minutes(tp: &Toolpath, feed_xy: f64, feed_z: f64, m: Motion) -> Vec<
         out[segs[k].0] = move_seconds(segs[k].2, v0, v1, segs[k].3, m.accel) / 60.0;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A finishing lap inside a groove inside the pocket that roughs for it: called up by the groove, it came first.
+    #[test]
+    fn an_inside_waits_for_whatever_is_begun() {
+        let b = |a: f64| { let mut r = Rect::default(); r.add(pt(a, a)); r.add(pt(10.0 - a, 10.0 - a)); r };
+        let boxes = [b(0.0), b(3.0), b(4.0)];
+        for tour in [vec![0, 1, 2], vec![1, 0, 2]] {
+            let o = inside_first(tour, &boxes, &[vec![], vec![], vec![0]]);
+            assert!(o.iter().position(|x| *x == 0) < o.iter().position(|x| *x == 2) && o.len() == 3, "{o:?}");
+        }
+        assert_eq!(inside_first(vec![0, 1, 2], &boxes, &[]), [2, 1, 0]);
+        // thirty along one line: no endless asking
+        let n = 30;
+        let after: Vec<Vec<usize>> = (0..n).map(|i| (0..i).collect()).collect();
+        assert_eq!(inside_first((0..n).collect(), &vec![b(1.0); n], &after), (0..n).collect::<Vec<_>>());
+    }
 }

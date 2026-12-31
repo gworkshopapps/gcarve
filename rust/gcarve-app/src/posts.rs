@@ -17,8 +17,19 @@ impl UserPosts {
         let posts = crate::store::load(KEY).and_then(|t| serde_json::from_str::<Vec<PostDef>>(&t).ok()).unwrap_or_default();
         UserPosts { posts }
     }
-    fn save(&self) {
-        crate::store::save(KEY, &serde_json::to_string_pretty(&self.posts).unwrap_or_default());
+    /// Only `change` goes into the saved list: another window may have added a style since this one read it, and a list
+    /// that can't be read is kept beside it.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<PostDef>)) -> Result<(), String> {
+        crate::store::keep_unreadable(KEY);
+        if let Some(l) = crate::store::load(KEY).filter(|_| !crate::store::frozen()).and_then(|t| serde_json::from_str(&t).ok()) {
+            self.posts = l;
+        }
+        change(&mut self.posts);
+        if crate::store::try_save(KEY, &serde_json::to_string_pretty(&self.posts).unwrap_or_default()) {
+            Ok(())
+        } else {
+            Err(i18n::tf("Cannot write {p}: {e}", &[("p", &KEY), ("e", &i18n::t("is the disk full, or the file read-only?"))]))
+        }
     }
     pub fn find(&self, id: &str) -> Option<PostDef> {
         self.posts.iter().find(|p| p.id == id).cloned()
@@ -29,8 +40,10 @@ impl UserPosts {
         // by what is in the file, not its name (error log 2026-11-26: a Vectric post saved under another ending was read as JSON)
         let text = text.trim_start_matches('\u{feff}'); // a UTF-8 byte-order mark hid the first line (error log #362)
         let mut p = if text.trim_start().starts_with('{') { post_from_json(text)? } else { post_from_vectric_pp(text)? };
+        // a style brought as JSON is as somebody wrote it, whatever it was made from: judged by what it writes
+        p.translated = gcarve_core::postdef::PP_TRANSLATION;
         if p.id.is_empty() || p.id == "custom" || post_library().iter().any(|b| b.id == p.id) {
-            p.id = name.rsplit_once('.').map(|(a, _)| a).unwrap_or(name).to_ascii_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            p.id = name.rsplit_once('.').map(|(a, _)| a).unwrap_or(name).to_lowercase().replace(|c: char| !c.is_alphanumeric(), "-");
         }
         if !p.id.starts_with("user-") {
             p.id = format!("user-{}", p.id);
@@ -39,14 +52,14 @@ impl UserPosts {
             p.name = p.id.clone();
         }
         let id = p.id.clone();
-        self.posts.retain(|x| x.id != id);
-        self.posts.push(p);
-        self.save();
+        self.change(|l| {
+            l.retain(|x| x.id != p.id);
+            l.push(p);
+        })?;
         Ok(id)
     }
-    pub fn remove(&mut self, id: &str) {
-        self.posts.retain(|p| p.id != id);
-        self.save();
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.change(|l| l.retain(|p| p.id != id))
     }
     /// Built-ins then user posts (`custom` = true).
     pub fn all(&self) -> Vec<(PostDef, bool)> {
@@ -87,6 +100,23 @@ pub fn score(p: &PostDef, q: &str) -> Option<u32> {
 mod tests {
     use super::score;
     use gcarve_core::postdef::{find_post, post_library};
+
+    #[test]
+    fn two_windows_keep_each_others_styles() {
+        crate::store::in_memory();
+        let post = |n: &str| format!(r#"{{"id":"{n}","name":"{n}","footer":"M5\n"}}"#);
+        let (mut a, mut b) = (super::UserPosts::load(), super::UserPosts::load());
+        b.add("x.json", &post("shop")).unwrap();
+        a.add("y.json", &post("other")).unwrap();
+        b.remove("user-other").unwrap();
+        assert!(super::UserPosts::load().find("user-shop").is_some() && super::UserPosts::load().posts.len() == 1);
+        // names in another script are different names
+        let id = |u: &mut super::UserPosts, n: &str| u.add(n, r#"{"footer":"M5\n"}"#).unwrap();
+        assert_ne!(id(&mut a, "木工.json"), id(&mut a, "金工.json"));
+        crate::store::refuse_in_memory(&[super::KEY]);
+        assert!(a.add("z.json", &post("z")).is_err());
+        crate::store::refuse_in_memory(&[]);
+    }
 
     #[test]
     fn an_uploaded_post_is_read_by_its_content_whatever_its_name() {

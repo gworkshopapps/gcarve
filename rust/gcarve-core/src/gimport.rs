@@ -9,7 +9,7 @@
 
 use crate::cam::origin_shift;
 use crate::document::{Document, FeedPreset, Material, Op, OpType, Tool, ToolType};
-use crate::gcode::{interpret_line, motion_points, GMotion, GState};
+use crate::gcode::{interpret_line, motion_points, GMotion, GState, LineEffect, Vec3};
 use crate::geom::{pt, Contour, Node};
 use crate::job::{Move, MoveType, Toolpath};
 
@@ -62,6 +62,8 @@ pub struct ImportedProgram {
     pub z_zero_table: Option<bool>,
     /// "line N: ..." lines that were skipped
     pub errors: Vec<String>,
+    /// "line N: ..." lines that decide where the bit goes and can't be read: this file is not to be imported
+    pub blocked: Vec<String>,
 }
 
 /// Comments of a line (`( )`, `[ ]` WinCNC, after `;`) and the code left over. Nested brackets stay in the comment.
@@ -152,10 +154,10 @@ pub fn guess_from_text(text: &str) -> ToolGuess {
             }
         }
     }
-    // Fusion: D=6.35 (mm unless the program is inches; Fusion writes the unit of the program, assume mm when > 1.5)
+    // Fusion: D=6.35, in the program's unit (`read_program` knows it and says "mm"); without that, mm when > 1.5
     if let Some(k) = low.find("d=") {
-        if let Some((v, _)) = num_at(&low[k + 2..]) {
-            g.diameter = Some(if v > 1.5 { v / 25.4 } else { v });
+        if let Some((v, n)) = num_at(&low[k + 2..]) {
+            g.diameter = Some(if unit_at(&low[k + 2 + n..]).unwrap_or(v > 1.5) { v / 25.4 } else { v });
         }
     }
     // inside parentheses / after the angle: (0.25 inch) (1/4") (0.375) (0.5") — not "CL 1 inch" (cut length)
@@ -221,6 +223,13 @@ pub fn guess_from_name(name: &str) -> ToolGuess {
     g
 }
 
+/// The unit written behind a number: true = mm, false = inch
+fn unit_at(rest: &str) -> Option<bool> {
+    let r = rest.trim_start().to_ascii_lowercase();
+    let word = |w: &str| r.strip_prefix(w).is_some_and(|a| !a.starts_with(|c: char| c.is_alphanumeric()));
+    if word("mm") { Some(true) } else { (r.starts_with('"') || word("in") || word("inch") || word("inches")).then_some(false) }
+}
+
 /// Fills what `a` doesn't know from `b`.
 fn merge(mut a: ToolGuess, b: &ToolGuess) -> ToolGuess {
     let had = a.kind.is_some() || a.diameter.is_some() || a.angle.is_some() || a.form;
@@ -269,6 +278,9 @@ fn fmt(v: f64) -> String {
 
 /// Industrial dialects → the words the interpreter knows: G70/G71 (OSAI, Fagor, Siemens inch/mm) → G20/G21;
 /// dropped: G43 (length offset), O (program number), D (tool offset), N handled by the interpreter.
+fn known_m(v: f64) -> bool {
+    v == 30.0 || v.fract() == 0.0 && v <= 9.0
+}
 fn normalize_dialect(code: &str) -> String {
     let b = code.as_bytes();
     let (mut out, mut k) = (String::new(), 0);
@@ -295,7 +307,20 @@ fn normalize_dialect(code: &str) -> String {
         match (b[start], v) {
             (b'G', Some(70.0)) => out.push_str("G20"),
             (b'G', Some(71.0)) => out.push_str("G21"),
-            (b'G', Some(43.0)) => {}
+            // nothing that moves the bit elsewhere: length offset, polar and scaling off, rotation off, S in RPM, the
+            // canned cycles' way back
+            (b'G', Some(43.0 | 15.0 | 69.0 | 97.0 | 98.0 | 99.0 | 5.1 | 8.0 | 9.0 | 61.1 | 103.0 | 187.0)) => {}
+            (b'E', _) if words_of(code, b'G').contains(&187.0) => {}
+            // an axis the machine may have, never turned
+            (b'A' | b'B' | b'C' | b'U' | b'V' | b'W', Some(0.0)) => {}
+            // switches of the machine beside a G word, whose line counts. (Alone the line is skipped with a note: M92 X80
+            // names no place. M97 / M98 call a subprogram)
+            (b'M', Some(v)) if has_letter(code, b'G') && !known_m(v) && ![97.0, 98.0, 99.0].contains(&v) => {}
+            (b'G', Some(50.0)) if !b"XYZ".iter().any(|&l| has_letter(code, l)) => {}
+            // G64 P0.001 Q0.001, G5.1 Q1: how closely corners are followed
+            (b'Q', _) if words_of(code, b'G').iter().any(|v| [64.0, 5.1].contains(v)) => {}
+            // one work offset is as good as another here (`fixture` watches for a change)
+            (b'G', Some(v)) if (55.0..=59.0).contains(&v) && v.fract() == 0.0 => out.push_str("G54"),
             (b'O' | b'D', _) => {}
             _ => out.push_str(&code[start..k]),
         }
@@ -310,6 +335,39 @@ fn code_numbers(code: &str, letter: u8) -> impl Iterator<Item = i32> + '_ {
         let n: String = code.get(i + 1..)?.trim_start_matches(' ').chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
         n.parse().ok()
     })
+}
+/// A line without some of its words (letter, number): the rest of it still counts, its units above all.
+fn without(code: &str, drop: impl Fn(u8, f64) -> bool) -> String {
+    let b = code.as_bytes();
+    let (mut out, mut k) = (String::new(), 0);
+    while k < b.len() {
+        let start = k;
+        k += 1;
+        if b[start].is_ascii_alphabetic() {
+            while k < b.len() && b[k] == b' ' {
+                k += 1;
+            }
+            let num = k;
+            while k < b.len() && (b[k].is_ascii_digit() || matches!(b[k], b'.' | b'-' | b'+')) {
+                k += 1;
+            }
+            if code.get(num..k).and_then(|n| n.parse::<f64>().ok()).is_some_and(|v| drop(b[start], v)) {
+                continue;
+            }
+        }
+        while k < b.len() && !code.is_char_boundary(k) {
+            k += 1;
+        }
+        out.push_str(code.get(start..k).unwrap_or(""));
+    }
+    out
+}
+
+/// Every G (or other) word with its decimals: "G90.1" is not G90.
+fn words_of(code: &str, letter: u8) -> Vec<f64> {
+    let b = code.as_bytes();
+    let at = (0..b.len()).filter(|&i| b[i] == letter && (i == 0 || !b[i - 1].is_ascii_alphabetic()));
+    at.filter_map(|i| code.get(i + 1..)?.trim_start_matches(' ').chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect::<String>().parse().ok()).collect()
 }
 fn code_number(code: &str, letter: u8) -> Option<i32> {
     code_numbers(code, letter).next()
@@ -338,6 +396,13 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
     let any_m6 = text.lines().any(|l| has_code(&split_comments(l).0.to_uppercase(), b'M', 6));
     let mut next_t: Option<i32> = None;
     let mut z_known = false; // the file has named a height in work coordinates
+    // the bit went up in the machine's own coordinates (G28, G53): until the program names a height again it is up there
+    let mut lifted = false;
+    let mut said: Vec<(i32, String)> = Vec::new(); // the comment each T number came with
+    let mut moved = (0.0, 0.0, 0.0); // G92: what the program calls a place, and where that was before
+    let (mut fixture, mut cut_in) = (54, None); // the work offset in force (G54 without a word), and the one the file has cut in
+    let mut ended = None; // M99: what comes after it is another program's
+    let mut touched = false; // the operator was at the machine (M0, another bit): where the tip is now, nobody knows
     for (ln, raw) in text.lines().enumerate() {
         let line_no = ln as i32 + 1;
         let (code, comments) = split_comments(raw);
@@ -383,30 +448,75 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
         let m6 = has_code(&codeu, b'M', 6);
         // in a file with M6 a T on its own only gets the next bit ready
         let change = m6 || (!any_m6 && t_here.is_some_and(|t| t != tnum));
-        if change && b.started {
+        // M0 with the bit up: the operator does something here (another bit, a clamp), so a part of its own
+        let stop = !change && has_code(&codeu, b'M', 0) && b.started && (lifted || st.pos.z >= dz);
+        touched |= change || stop || has_code(&codeu, b'M', 0);
+        if (change || stop) && b.started {
             sections.push(std::mem::take(&mut b));
+        }
+        if stop {
+            b.sec.hints.push(format!("The file stops before this part (M0, line {line_no}){}: export it as a file of its own if the bit changes there.", comments.first().map_or(String::new(), |c| format!(": “{c}”"))));
         }
         if change || !any_m6 {
             tnum = next_t.unwrap_or(tnum);
         }
-        // G28 (Fusion's "G28 G91 Z0") = go home: treat like a lift to the top
-        if codeu.contains("G28") {
-            st.absolute = true;
-            continue;
-        }
-        // Siemens "SUPA G0 Z0" / OSAI "G79" = machine-coordinate lift, like G53
-        if codeu.contains("SUPA") || codeu.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "G79") {
+        // G28 (Fusion's "G28 G91 Z0"), G30 = go home: treat like a lift to the top. Siemens "SUPA G0 Z0" / OSAI "G79" =
+        // machine-coordinate lift, like G53. The rest of the line (units, G90 / G91) counts.
+        let home = |v: &f64| [28.0, 28.1, 30.0, 30.1, 79.0].contains(v);
+        if codeu.contains("SUPA") || words_of(&codeu, b'G').iter().any(home) {
             if b.started {
                 b.out.push_str("LIFT\n");
             }
+            lifted = true;
+            let rest = without(&normalize_dialect(&codeu.trim_start_matches([' ', '/']).replace("SUPA", "")), |l, v| b"XYZUVWABC".contains(&l) || l == b'G' && (home(&v) || [0.0, 1.0].contains(&v)));
+            if let Err(e) = interpret_line(&rest, &mut st, &mut Vec::new(), line_no) {
+                p.blocked.push(format!("line {line_no}: {e}"));
+            }
             continue;
         }
-        let code = normalize_dialect(&codeu);
+        let mut code = normalize_dialect(&codeu);
+        if let Some(&f) = words_of(&codeu, b'G').iter().find(|v| (54.0..=59.0).contains(*v) && v.fract() == 0.0) {
+            fixture = f as i32;
+        }
+        // G92.1, G92.2: the names the places had before
+        if words_of(&code, b'G').iter().any(|v| [92.1, 92.2].contains(v)) {
+            st.pos = Vec3 { x: st.pos.x + moved.0, y: st.pos.y + moved.1, z: st.pos.z + moved.2 };
+            moved = (0.0, 0.0, 0.0);
+            // (places named beside it are no move, unless the line says so)
+            let moves = words_of(&code, b'G').iter().any(|v| [0.0, 1.0, 2.0, 3.0].contains(v));
+            code = without(&code, |l, v| l == b'G' && [92.1, 92.2].contains(&v) || !moves && b"XYZ".contains(&l));
+        }
+        // G52 X0 Y0: no shift
+        if has_code(&code, b'G', 52) && b"XYZ".iter().all(|&l| words_of(&code, l).iter().all(|v| *v == 0.0)) {
+            code = without(&code, |l, v| b"XYZ".contains(&l) || l == b'G' && v == 52.0);
+        }
+        // a subprogram's end, or the end of a file that is one
+        if words_of(&code, b'M').contains(&99.0) {
+            code = without(&code, |l, _| l == b'M' || l == b'P');
+            ended = Some(line_no);
+        }
         let before_feed = st.feed;
         let mut mv: Vec<GMotion> = Vec::new();
-        if let Err(e) = interpret_line(&code, &mut st, &mut mv, line_no) {
-            p.errors.push(format!("line {line_no}: {e}"));
-            continue;
+        let was = st.pos;
+        match interpret_line(&code, &mut st, &mut mv, line_no) {
+            Err(e) => {
+                // left out, these change where the rest of the file cuts: units, plane, arc centres, a move
+                // (G90.1, G54.1 P2, G68 R45, G16, a subprogram: also on a line of their own)
+                let matters = words_of(&code, b'G').iter().any(|v| ![4.0, 8.0, 9.0, 27.0, 40.0, 49.0, 61.0, 61.1, 64.0, 80.0, 94.0, 103.0, 187.0].contains(v)) || words_of(&code, b'M').iter().any(|v| [97.0, 98.0].contains(v)) || b"XYZ".iter().any(|&l| has_letter(&code, l));
+                if matters { &mut p.blocked } else { &mut p.errors }.push(format!("line {line_no}: {e}"));
+                continue;
+            }
+            Ok(LineEffect { set_work: Some(w), .. }) if z_known || b.started || !sections.is_empty() => {
+                // the same places go on under new names
+                let tip = touched && has_letter(&code, b'Z'); // a new bit touched off: its depths are what the file says
+                moved = (moved.0 + was.x - w.x, moved.1 + was.y - w.y, if tip { 0.0 } else { moved.2 + was.z - w.z });
+                let sideways = b"XY".iter().any(|&l| has_letter(&code, l));
+                if (lifted || touched) && sideways || lifted && !tip {
+                    // set by hand after a bit change, or meant as a shift: the file doesn't tell
+                    p.blocked.push(format!("line {line_no}: a new zero (G92) where the file doesn't say where the bit is"));
+                }
+            }
+            Ok(_) => {}
         }
         let plain_feed = st.feed != before_feed;
         z_known |= mv.iter().any(|g| !g.machine_coords) && has_letter(&code, b'Z');
@@ -416,6 +526,7 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
                 if b.started {
                     b.out.push_str("LIFT\n");
                 }
+                lifted = true;
                 continue;
             }
             if !b.started {
@@ -424,9 +535,12 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
                 }
                 b.started = true;
                 b.sec.tnum = tnum;
-                b.sec.rpm = st.rpm;
                 let table = tool_table.iter().find(|(t, _)| *t == tnum && tnum > 0).map(|(_, s)| s.clone());
-                b.sec.tool_text = table.unwrap_or_else(|| pending_tool.clone());
+                // a comment names the bit that comes after it, not every later one too; the same T number is the same bit
+                let own = std::mem::take(&mut pending_tool);
+                let before = said.iter().rev().find(|(t, _)| *t == tnum).map(|(_, s)| s.clone());
+                b.sec.tool_text = table.unwrap_or(if own.is_empty() { before.unwrap_or_default() } else { own });
+                said.push((tnum, b.sec.tool_text.clone()));
                 b.sec.name = pending_name.clone();
                 b.sec.min_z = 1e300;
                 b.sec.max_z = -1e300;
@@ -435,14 +549,34 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
                 b.out.push_str(&format!("(TP {})\n", pending_name));
                 pending_name.clear();
             }
-            let (x, y, z) = (g.to.x - dx, g.to.y - dy, g.to.z - dz);
-            if !z_known && g.kind == MoveType::Rapid {
+            if g.kind != MoveType::Rapid && b.sec.rpm == 0.0 {
+                b.sec.rpm = st.rpm; // (at the first rapid the S word may not have come yet)
+            }
+            let (x, y, z) = (g.to.x + moved.0 - dx, g.to.y + moved.1 - dy, g.to.z + moved.2 - dz);
+            if lifted && !st.absolute {
+                p.blocked.push(format!("line {line_no}: a relative move (G91) from the machine's own height, so it is not known where it goes"));
+            }
+            lifted &= !has_letter(&code, b'Z');
+            touched &= !has_letter(&code, b'Z');
+            if g.kind != MoveType::Rapid {
+                if let Some(before) = cut_in.filter(|c| *c != fixture) {
+                    p.blocked.push(format!("line {line_no}: the file goes on from another work offset (G{fixture} after G{before})"));
+                }
+                cut_in = Some(fixture);
+                if let Some(end) = ended {
+                    p.blocked.push(format!("line {line_no}: it cuts after the program's end (M99 in line {end}): a subprogram"));
+                }
+            }
+            if lifted && g.kind != MoveType::Rapid {
+                p.blocked.push(format!("line {line_no}: a cut from the machine's own height (after G28 or G53), so its depth is not known"));
+            }
+            if lifted || !z_known && g.kind == MoveType::Rapid {
                 // "G0 X Y" before any Z: at whatever height the bit is; written as the lift, never as Z 0 (the table?)
                 b.out.push_str(&format!("G0 X{} Y{} ZLIFT\n", fmt(x), fmt(y)));
                 continue;
             }
-            b.sec.min_z = b.sec.min_z.min(g.to.z);
-            b.sec.max_z = b.sec.max_z.max(g.to.z);
+            b.sec.min_z = b.sec.min_z.min(g.to.z + moved.2);
+            b.sec.max_z = b.sec.max_z.max(g.to.z + moved.2);
             lift_z = lift_z.max(z);
             let sideways = (g.to.x - g.from.x).hypot(g.to.y - g.from.y);
             let dzm = g.to.z - g.from.z;
@@ -501,12 +635,27 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
         sections.push(b);
     }
     let lift = lift_z.max(0.2);
+    // the unit the file names first
+    let mm = text.lines().find_map(|l| {
+        let c = split_comments(l).0.to_uppercase();
+        if [21, 71].iter().any(|&n| has_code(&c, b'G', n)) { Some(true) } else { [20, 70].iter().any(|&n| has_code(&c, b'G', n)).then_some(false) }
+    });
     for (k, mut b) in sections.into_iter().enumerate() {
+        // what is cut after this part starts with a rapid: never from down in the wood
+        if b.out.lines().next_back().and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix('Z'))).and_then(|z| z.parse::<f64>().ok()).is_some_and(|z| z < 0.0) {
+            b.out.push_str("LIFT\n");
+        }
         b.sec.gcode = b.out.replace("ZLIFT\n", &format!("Z{}\n", fmt(lift))).replace("LIFT\n", &format!("G0 Z{}\n", fmt(lift)));
         if b.sec.name.is_empty() {
             b.sec.name = if b.sec.tnum > 0 { format!("{stem} T{}", b.sec.tnum) } else if k == 0 { stem.to_string() } else { format!("{stem} {}", k + 1) };
         }
-        let mut g = guess_from_text(&b.sec.tool_text);
+        // "D=6.35" is in the file's unit, unless the comment names its own. (ASCII capitals keep every letter's place.)
+        let at = b.sec.tool_text.to_ascii_uppercase().find("D=").map(|at| at + 2);
+        let end = at.and_then(|at| num_at(&b.sec.tool_text[at..]).map(|n| at + n.1));
+        let mut g = guess_from_text(&match (end, mm) {
+            (Some(end), Some(mm)) if unit_at(&b.sec.tool_text[end..]).is_none() => format!("{}{} {}", &b.sec.tool_text[..end], if mm { "mm" } else { "in" }, &b.sec.tool_text[end..]),
+            _ => b.sec.tool_text.clone(),
+        });
         if b.sec.tool_text.is_empty() {
             g = ToolGuess::default();
         }
@@ -548,7 +697,7 @@ pub fn read_program(text: &str, stem: &str, m: &Material) -> ImportedProgram {
 pub fn section_toolpaths(gcode: &str, name: &str) -> Vec<Toolpath> {
     let mut out: Vec<Toolpath> = Vec::new();
     let mut cur = Toolpath { name: name.into(), tool: -1, ..Default::default() };
-    let (mut x, mut y) = (f64::NAN, f64::NAN);
+    let (mut x, mut y, mut z) = (f64::NAN, f64::NAN, f64::NAN);
     let flush = |cur: &mut Toolpath, out: &mut Vec<Toolpath>, next: String| {
         let next = Toolpath { name: next, tool: -1, ..Default::default() };
         let done = std::mem::replace(cur, next);
@@ -599,9 +748,16 @@ pub fn section_toolpaths(gcode: &str, name: &str) -> Vec<Toolpath> {
                 if sideways || kind != MoveType::Linear { cur.feed_xy = f } else { cur.feed_z = f }
             }
         }
-        cur.moves.push(Move { kind, x: w[0], y: w[1], z: w[2], i: w[3].unwrap_or(0.0), j: w[4].unwrap_or(0.0) });
-        x = w[0].unwrap_or(x);
-        y = w[1].unwrap_or(y);
+        let to = Vec3 { x: w[0].unwrap_or(x), y: w[1].unwrap_or(y), z: w[2].unwrap_or(z) };
+        if matches!(kind, MoveType::ArcCw | MoveType::ArcCcw) && !(x + y + z + to.z).is_nan() {
+            // generated toolpaths are straight pieces until the export fits its arcs, and everything that looks at them
+            // before that (simulation, clamps, the board's edge, times) took an arc for its chord; a helix goes down evenly
+            let arc = GMotion { kind, from: Vec3 { x, y, z }, to, i: w[3].unwrap_or(0.0), j: w[4].unwrap_or(0.0), ..Default::default() };
+            cur.moves.extend(motion_points(&arc, 0.0002).iter().skip(1).map(|p| Move::linear(Some(p.x), Some(p.y), Some(p.z))));
+        } else {
+            cur.moves.push(Move { kind, x: w[0], y: w[1], z: w[2], i: w[3].unwrap_or(0.0), j: w[4].unwrap_or(0.0) });
+        }
+        (x, y, z) = (to.x, to.y, to.z);
     }
     flush(&mut cur, &mut out, String::new());
     for tp in &mut out {
@@ -675,6 +831,9 @@ pub fn apply_import(doc: &mut Document, text: &str, stem: &str, bits: &[Option<u
         doc.sync_sheet();
     }
     let p = read_program(text, stem, &doc.material); // in this board's coordinates
+    if let Some(why) = p.blocked.first() {
+        return format!("{stem} was not imported, it would cut differently here: {why}");
+    }
     let (mut paths, mut shapes) = (0, 0);
     for (i, s) in p.sections.iter().enumerate() {
         let tool = match bits.get(i).copied().flatten().filter(|&t| t < doc.tools.len()) {
@@ -914,13 +1073,13 @@ fn import_survey() {
         let text = String::from_utf8_lossy(&std::fs::read(f).unwrap()).to_string();
         let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         let p = read_program(&text, &stem, &crate::document::Material::default());
-        errs += p.errors.len();
+        errs += p.errors.len() + p.blocked.len();
         for s in &p.sections {
             secs += 1;
             let g = &s.guess;
             let ok = g.kind.is_some() && (g.diameter.is_some() || g.angle.is_some()) || g.form;
             known += usize::from(ok);
-            if !ok || !p.errors.is_empty() || s.hints.iter().any(|h| h.contains("check the bit")) {
+            if !ok || !p.blocked.is_empty() || !p.errors.is_empty() || s.hints.iter().any(|h| h.contains("check the bit")) {
                 println!("{stem} | {} | tool '{}' | {:?} | {:?} | {:?}", s.name, s.tool_text, g, s.hints, p.errors.first());
             }
         }

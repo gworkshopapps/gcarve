@@ -323,7 +323,7 @@ mod tests {
         for def in crate::postdef::post_library().iter().filter(|d| !d.plasma.is_empty()) {
             for ghost in [false, true] {
                 let mut dry = vec![j.clone()];
-                if ghost { crate::cam::make_ghost(&mut dry, 1.0) } else { crate::cam::make_air_cut(&mut dry, 1.0) }
+                if ghost { crate::cam::make_ghost(&mut dry, 1.0) } else { crate::cam::make_air_cut(&mut dry, 1.0) };
                 let text = &crate::postdef::post_jobs(&dry, def)[0].text;
                 assert!(!text.lines().any(|l| l == "M3" || l.starts_with("M3 ")) && !text.contains("G4") && text.contains("DRY RUN") && text.lines().filter(|l| l.starts_with("G1 X")).count() > 8, "{}: {text}", def.id);
             }

@@ -297,3 +297,13 @@ fn a_v_bit_pocket_ramps_only_when_ramp_is_chosen() {
     };
     assert!(straight_down(Entry::Plunge) && straight_down(Entry::Spiral) && !straight_down(Entry::Ramp));
 }
+
+/// 224 bits of the database (surfacing, roundover, T-slot) were told to go deeper in one pass than their cutting edge is long.
+#[test]
+fn a_suggested_pass_is_never_deeper_than_the_cutting_edge() {
+    let d = doc(board(12.0, 12.0), vec![], vec![]);
+    let step = |cut_length| pipeline::suggest(&d, &Tool { diameter: 1.0, cut_length, ..mill() }).stepdown;
+    let free = step(0.0);
+    assert!(free > 0.25, "{free}");
+    assert_eq!((step(0.25), step(2.0)), (0.25, free));
+}

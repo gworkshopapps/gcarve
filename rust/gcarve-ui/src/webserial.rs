@@ -5,14 +5,16 @@
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
-let live = null, inbox = [], state = "", gen = 0, onHide = null, heldOnHide = false, napped = false, last = null;
+let live = null, inbox = [], state = "", gen = 0, onHide = null, heldOnHide = false, napped = false, last = null, onGone = null;
 // a hidden tab gets no frames, so nothing feeds the controller: send the app's "pause" bytes the moment the page hides
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden && live && onHide && onHide.length) {
-    live({ bytes: onHide });
-    heldOnHide = true;
-  }
-});
+const holdNow = () => { if (live && onHide && onHide.length) { live({ bytes: onHide }); heldOnHide = true; } };
+document.addEventListener("visibilitychange", () => { if (document.hidden) holdNow(); });
+// "Leave this page?" stops the page for as long as somebody thinks about it, with the job running dry behind it; it is
+// also the last moment with time enough for a byte to go out (GBurn's idea)
+addEventListener("beforeunload", holdNow);
+// the tab is closed, reloaded or left: nobody can stop the machine from here after this, so the app's "stop" goes out now.
+// The browser may end the page before the port has taken it, and a killed browser sends nothing: best effort
+addEventListener("pagehide", () => { if (live && onGone) live({ bytes: onGone }); });
 // One open port. Runs in the page, or (open_paced) from its own source text in a worker, so it uses nothing outside itself.
 // With `pace` it keeps GRBL's buffer full answer by answer, like GBurn's desktop thread (laser.rs `Paced`): a page only
 // looks once a frame, and a picture's short lines run faster than that (GBurn ticket #469). Realtime bytes go out at
@@ -249,9 +251,10 @@ export function gc_serial_napped() { const n = napped; napped = false; return n;
 export function gc_serial_wake() { if (live) live({ wake: true }); }
 export function gc_serial_drop(answers) { if (live) live({ drop: answers }); }
 export function gc_serial_on_hide(bytes) { onHide = bytes.length ? Uint8Array.from(bytes) : null; }
+export function gc_serial_on_gone(bytes) { onGone = bytes.length ? Uint8Array.from(bytes) : null; }
 export function gc_serial_held_on_hide() { const h = heldOnHide; heldOnHide = false; return h; }
 export function gc_serial_close() {
-  gen++; state = ""; onHide = null; inbox = [];
+  gen++; state = ""; onHide = onGone = null; inbox = [];
   const l = live;
   live = null;
   if (l) shut(l);
@@ -272,6 +275,7 @@ extern "C" {
     fn gc_serial_write(bytes: &[u8]) -> bool;
     fn gc_serial_close();
     fn gc_serial_on_hide(bytes: &[u8]);
+    fn gc_serial_on_gone(bytes: &[u8]);
     fn gc_serial_held_on_hide() -> bool;
 }
 
@@ -363,6 +367,11 @@ pub fn close() {
 /// Bytes the page writes by itself the moment it is hidden (a hidden tab gets no frames to keep a job fed); empty = none.
 pub fn on_hide(bytes: &[u8]) {
     gc_serial_on_hide(bytes);
+}
+/// Bytes the page writes by itself when it goes away (closed, reloaded, another address); empty = none. Best effort: the
+/// browser may be gone before the port has taken them.
+pub fn on_gone(bytes: &[u8]) {
+    gc_serial_on_gone(bytes);
 }
 /// true once after the page wrote the `on_hide` bytes (hidden, or a paced job when the computer woke from sleep)
 pub fn held_on_hide() -> bool {

@@ -116,6 +116,9 @@ impl NestRun {
     }
 }
 
+/// The ids of the shapes a result was made from; the results of one lot share it.
+type MadeFrom = std::rc::Rc<[i32]>;
+
 impl Canvas {
     /// After every document change (Qt Canvas::mutated): constraints, orphans, dimensions, selection validity.
     /// Live drags skip the regenerate (set `gen_stale`); the release calls `touch()`.
@@ -613,33 +616,103 @@ impl Canvas {
         self.transform_selection(&(Affine::translate(c.x, c.y) * Affine::rotate(PI / 2.0) * Affine::translate(-c.x, -c.y)));
     }
 
-    /// Replaces the selected shapes with `result` (same layer); toolpaths that used the old shapes move to the new ones.
+    /// Replaces the selected shapes with `result`, all of them made from all of the selection (a weld): one layer, and every
+    /// toolpath that used one of the old shapes takes the new ones.
     pub fn replace_selection(&mut self, result: Vec<Contour>, what: &str, keep_original: bool) {
+        let all: MadeFrom = self.sel.iter().copied().collect();
+        self.replace_made_from(result.into_iter().map(|c| (c, all.clone())).collect(), what, keep_original);
+    }
+
+    /// One result for each selected shape, in their order (Simplify, Dogbone …)
+    fn replace_each(&mut self, result: Vec<Contour>, what: &str) {
+        let ids: Vec<i32> = self.sel.iter().copied().collect();
+        self.replace_made_from(result.into_iter().zip(ids).map(|(c, id)| (c, [id].into())).collect(), what, false);
+    }
+
+    /// The selection in lots of one layer and the same toolpaths: what is offset or rounded together. (An outline and the
+    /// recess in it with a toolpath each must not become one: the pocket then cleared the face round the recess.)
+    fn selected_lots(&self) -> Vec<Vec<i32>> {
+        #[allow(clippy::type_complexity)] // (layer, its toolpaths, how deep inside others) and the shapes
+        let mut lots: Vec<((i32, Vec<bool>, usize), Vec<i32>)> = Vec::new();
+        // a shape inside another is a lot of its own: worked on together, the hole of a plate was swallowed by the plate
+        let flat: Vec<(i32, Vec<Pt>, Rect)> = self.sel.iter().filter_map(|id| self.doc.find(*id)).filter(|s| s.c.closed).map(|s| {
+            let p = gcarve_core::geom::flatten(&s.c, 0.01);
+            let mut b = Rect::default();
+            p.iter().for_each(|q| b.add(*q));
+            (s.id, p, b)
+        }).collect();
+        // (inside with all of it: two that overlap are worked on together and become one)
+        let within = |p: &[Pt], q: &[Pt]| !p.is_empty() && p.iter().all(|a| gcarve_core::geom::point_in_poly(*a, q.len(), |k| (q[k].x, q[k].y)));
+        let depth = |id: i32| flat.iter().find(|f| f.0 == id).map_or(0, |f| flat.iter().filter(|(o, q, b)| *o != id && b.contains(&f.2) && within(&f.1, q)).count());
+        for id in self.sel.iter().copied() {
+            let Some(s) = self.doc.find(id) else { continue };
+            let key = (s.layer, self.doc.ops.iter().map(|o| o.shape_ids.contains(&id)).collect::<Vec<_>>(), depth(id));
+            match lots.iter_mut().find(|l| l.0 == key) {
+                Some(l) => l.1.push(id),
+                None => lots.push((key, vec![id])),
+            }
+        }
+        lots.into_iter().map(|l| l.1).collect()
+    }
+
+    /// Replaces the selected shapes with results that name the shapes they were made from: each goes onto the layer of the
+    /// first of those, and into the toolpaths that used one of them.
+    ///
+    /// (The results of one lot share the list: a copy of it, let alone of the shapes, for each of 3,000 dots took gigabytes.)
+    fn replace_made_from(&mut self, result: Vec<(Contour, MadeFrom)>, what: &str, keep_original: bool) {
         if result.is_empty() {
             self.status = format!("{what}: no result (shapes don't overlap, or the offset is too large).");
             return;
         }
         // booleans and offsets leave every arc as hundreds of points: give the curves back so nodes stay editable
-        let result: Vec<Contour> = result.iter().map(|c| gcarve_core::vecops::refit_arcs(c, 0.001)).collect();
+        let result: Vec<(Contour, MadeFrom)> = result.into_iter().map(|(c, from)| (gcarve_core::vecops::refit_arcs(&c, 0.001), from)).collect();
         self.doc.checkpoint();
-        let layer = self.selected().and_then(|id| self.doc.find(id)).map(|s| s.layer).unwrap_or(self.doc.active_layer);
+        // What the new shape keeps of the old: the group all of them share (a toolpath may cut that group). Made from one
+        // shape alone and just as large, also its sizes tied to variables: one with a dogbone's ears or an offset would be
+        // squeezed back at the next change of a variable.
+        let alike = |a: &Rect, b: &Rect| [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)].iter().all(|(p, q)| (p - q).abs() < 1e-3);
+        let shapes: std::collections::HashMap<i32, &gcarve_core::document::Shape> = self.doc.shapes.iter().map(|s| (s.id, s)).collect();
+        // each list once: how many results it has, its layer and the group it shares
+        #[allow(clippy::type_complexity)] // list, results, layer, group
+        let mut lists: std::collections::HashMap<*const i32, (MadeFrom, usize, i32, i32)> = Default::default();
+        for (_, from) in &result {
+            lists.entry(from.as_ptr()).or_insert_with(|| {
+                let layer = from.iter().min().and_then(|id| shapes.get(id)).map_or(self.doc.active_layer, |s| s.layer);
+                let group = from.first().and_then(|id| shapes.get(id)).map_or(0, |s| s.group);
+                let shared = from.iter().filter_map(|id| shapes.get(id)).all(|s| s.group == group);
+                (from.clone(), 0, layer, if shared { group } else { 0 })
+            }).1 += 1;
+        }
+        let mut results_of: std::collections::HashMap<i32, usize> = Default::default();
+        for (from, n, ..) in lists.values() {
+            from.iter().for_each(|id| *results_of.entry(*id).or_default() += n);
+        }
+        let kept: Vec<(i32, i32, i32, gcarve_core::document::Bind)> = result.iter().map(|(c, from)| {
+            let (_, _, layer, group) = lists[&from.as_ptr()];
+            let one = from.first().and_then(|id| shapes.get(id)).filter(|s| from.len() == 1 && results_of[&s.id] == 1 && alike(&bounds(c), &bounds(&s.c)));
+            (layer, group, one.map_or(0, |s| s.anchor), one.map(|s| s.bind.iter().filter(|(k, _)| matches!(k.as_str(), "x" | "y" | "w" | "h")).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default())
+        }).collect();
+        drop(shapes);
         let old = std::mem::take(&mut self.sel);
         if !keep_original {
             self.doc.shapes.retain(|s| !old.contains(&s.id));
         }
         let n = result.len();
-        for c in result {
+        let mut made: Vec<(i32, *const i32)> = Vec::new();
+        for ((c, from), (layer, group, anchor, bind)) in result.into_iter().zip(kept) {
             let id = self.doc.add(c, Some(layer));
+            if let Some(s) = self.doc.find_mut(id).filter(|_| !keep_original) {
+                (s.group, s.anchor, s.bind) = (group, anchor, bind);
+            }
             self.sel.insert(id);
+            made.push((id, from.as_ptr()));
         }
         if !keep_original {
-            let new_ids: Vec<i32> = self.sel.iter().copied().collect();
             for op in &mut self.doc.ops {
-                let before = op.shape_ids.len();
+                let had: BTreeSet<i32> = op.shape_ids.iter().copied().filter(|id| old.contains(id)).collect();
+                let takes: std::collections::HashSet<*const i32> = lists.iter().filter(|(_, l)| l.0.iter().any(|f| had.contains(f))).map(|(p, _)| *p).collect();
                 op.shape_ids.retain(|id| !old.contains(id));
-                if op.shape_ids.len() != before {
-                    op.shape_ids.extend(&new_ids);
-                }
+                op.shape_ids.extend(made.iter().filter(|(_, from)| takes.contains(from)).map(|(id, _)| *id));
             }
         }
         self.status = format!("{what}: {n} shape(s)");
@@ -667,31 +740,57 @@ impl Canvas {
         self.doc.contours_of(&ids)
     }
 
+    /// Weld, Subtract and Intersect work on closed shapes: open lines in the selection stay as they are (they were deleted,
+    /// and their toolpath went to the welded outline). How many.
+    fn leave_open_ones(&mut self) -> Vec<i32> {
+        let open: Vec<i32> = self.sel.iter().copied().filter(|id| self.doc.find(*id).is_some_and(|s| !s.c.closed)).collect();
+        self.sel.retain(|id| !open.contains(id));
+        open
+    }
+    /// `done`: something came of it. If not, the selection is what it was.
+    fn say_left_open(&mut self, open: Vec<i32>, done: bool) {
+        if !done {
+            self.sel.extend(open);
+        } else if !open.is_empty() {
+            self.status += &format!(" · {}", i18n::tf("{n} open line(s) left as they are", &[("n", &open.len())]));
+        }
+    }
+
     pub fn weld_selection(&mut self) {
+        let open = self.leave_open_ones();
         if self.sel.len() < 2 {
             self.status = i18n::t("Select two or more closed shapes to weld.").into();
+            self.say_left_open(open, false);
             return;
         }
         let r = boolean_op(BoolOp::Weld, &self.sel_contours(), &[]);
+        let done = !r.is_empty();
         self.replace_selection(r, i18n::t("Weld"), false);
+        self.say_left_open(open, done);
     }
 
     /// The largest shape keeps, the others are cut out of it.
     pub fn subtract_selection(&mut self) {
+        let open = self.leave_open_ones();
         if self.sel.len() < 2 {
             self.status = i18n::t("Select the shape to keep plus the shapes to cut out.").into();
+            self.say_left_open(open, false);
             return;
         }
         let mut all = self.sel_contours();
         let big = (0..all.len()).max_by(|&a, &b| contour_area(&all[a]).total_cmp(&contour_area(&all[b]))).unwrap();
         let subj = all.remove(big);
         let r = boolean_op(BoolOp::Subtract, &[subj], &all);
+        let done = !r.is_empty();
         self.replace_selection(r, i18n::t("Subtract"), false);
+        self.say_left_open(open, done);
     }
 
     pub fn intersect_selection(&mut self) {
+        let open = self.leave_open_ones();
         if self.sel.len() < 2 {
             self.status = i18n::t("Select two or more closed shapes to intersect.").into();
+            self.say_left_open(open, false);
             return;
         }
         let all = self.sel_contours();
@@ -702,7 +801,9 @@ impl Canvas {
             }
             acc = boolean_op(BoolOp::Intersect, &acc, std::slice::from_ref(c));
         }
+        let done = !acc.is_empty();
         self.replace_selection(acc, i18n::t("Intersect"), false);
+        self.say_left_open(open, done);
     }
 
     /// delta in inches (+ out, - in)
@@ -710,8 +811,12 @@ impl Canvas {
         if self.sel.is_empty() || delta == 0.0 {
             return;
         }
-        let r = offset_contours(&gcarve_core::vecops::same_direction(&self.sel_contours()), delta, round_corners);
-        self.replace_selection(r, i18n::t("Offset"), keep_original);
+        let each = |lot: Vec<i32>| {
+            let from: MadeFrom = lot.into();
+            offset_contours(&gcarve_core::vecops::same_direction(&self.doc.contours_of(&from)), delta, round_corners).into_iter().map(|c| (c, from.clone())).collect::<Vec<_>>()
+        };
+        let r = self.selected_lots().into_iter().flat_map(each).collect();
+        self.replace_made_from(r, i18n::t("Offset"), keep_original);
     }
 
     /// tool_dia in inches
@@ -721,7 +826,7 @@ impl Canvas {
         }
         let r = tool_dia / 2.0 + 0.0005; // a hair over the bit radius so it fits the lobe
         let out: Vec<Contour> = self.sel_contours().iter().map(|c| dogbone(c, r, inside, tbone)).collect();
-        self.replace_selection(out, if tbone { i18n::t("T-bone") } else { i18n::t("Dogbone") }, false);
+        self.replace_each(out, if tbone { i18n::t("T-bone") } else { i18n::t("Dogbone") });
     }
 
     /// radius in inches; which corners: outer (stick out), inner (go in)
@@ -729,12 +834,27 @@ impl Canvas {
         if self.sel.is_empty() || radius <= 0.0 {
             return;
         }
-        let out = fillet_contours(&gcarve_core::vecops::same_direction(&self.sel_contours()), radius, outer, inner);
+        // each shape for itself (a hole was swallowed by its plate); an open line, or one too small for the radius, stays
+        let mut out: Vec<(Contour, MadeFrom)> = Vec::new();
+        let mut stay: Vec<i32> = Vec::new();
+        for id in self.sel.iter().copied() {
+            let one = self.doc.contours_of(&[id]);
+            let done = if one.iter().all(|c| c.closed) { fillet_contours(&gcarve_core::vecops::same_direction(&one), radius, outer, inner) } else { Vec::new() };
+            if done.is_empty() {
+                stay.push(id);
+            }
+            let from: MadeFrom = [id].into();
+            out.extend(done.into_iter().map(|c| (c, from.clone())));
+        }
         if out.is_empty() {
             self.status = i18n::t("Fillet: nothing left (select closed vectors; the radius must fit inside them).").into();
             return;
         }
-        self.replace_selection(out, i18n::t("Fillet"), false);
+        self.sel.retain(|id| !stay.contains(id));
+        self.replace_made_from(out, i18n::t("Fillet"), false);
+        if !stay.is_empty() {
+            self.status += &format!(" · {}", i18n::tf("{n} left as they are (open, or too small for this radius)", &[("n", &stay.len())]));
+        }
     }
 
     /// Right-click ▸ Trim Here: the piece of the vector under the pointer, between the crossings either side of
@@ -776,7 +896,7 @@ impl Canvas {
             self.status = i18n::tf("Simplify: nothing to remove at this tolerance ({before} nodes).", &[("before", &before)]);
             return;
         }
-        self.replace_selection(out, i18n::t("Simplify"), false);
+        self.replace_each(out, i18n::t("Simplify"));
         self.status = i18n::tf("Simplify: {before} → {after} nodes.", &[("before", &before), ("after", &after)]);
     }
 
@@ -1342,7 +1462,7 @@ impl Canvas {
             self.status = i18n::tf("Fit curves: nothing to fit at this tolerance ({before} nodes).", &[("before", &before)]);
             return;
         }
-        self.replace_selection(out, i18n::t("Fit curves"), false);
+        self.replace_each(out, i18n::t("Fit curves"));
         self.status = i18n::tf("Fit curves: {before} → {after} nodes.", &[("before", &before), ("after", &after)]);
     }
 
@@ -1398,17 +1518,31 @@ impl Canvas {
     }
 
     pub fn join_selection(&mut self) {
+        let was = self.sel.clone();
+        self.sel.retain(|id| self.doc.find(*id).is_some_and(|s| !s.c.closed)); // (closed ones have no ends)
         if self.sel.len() < 2 {
+            self.sel = was;
             self.status = i18n::t("Select the open vectors to join.").into();
             return;
         }
         let input = self.sel_contours();
         let out = join_open(&input, 0.02);
         if out.len() == input.len() {
+            self.sel = was;
             self.status = i18n::t("Join: no ends close enough to each other.").into();
             return;
         }
-        self.replace_selection(out, i18n::t("Join"), false);
+        // a joined line was made from those whose points it goes through (ends move by the 0.02 at most); one that found
+        // no partner is itself
+        let ids: Vec<i32> = self.sel.iter().copied().collect();
+        let same = |c: &Contour| ids.iter().zip(&input).find(|(_, i)| i.closed == c.closed && i.nodes.len() == c.nodes.len() && i.nodes.iter().zip(&c.nodes).all(|(a, b)| gcarve_core::geom::dist(a.p, b.p) < 1e-9)).map(|(id, _)| *id);
+        let through = |c: &Contour, id: i32| self.doc.find(id).is_some_and(|s| s.c.nodes.iter().all(|n| c.nodes.iter().any(|m| gcarve_core::geom::dist(n.p, m.p) < 0.021)));
+        let all: MadeFrom = ids.as_slice().into();
+        let r = out.into_iter().map(|c| {
+            let from: Vec<i32> = same(&c).map_or_else(|| ids.iter().copied().filter(|id| through(&c, *id)).collect(), |id| vec![id]);
+            (c, if from.is_empty() { all.clone() } else { from.into() })
+        }).collect();
+        self.replace_made_from(r, i18n::t("Join"), false);
     }
 
     pub fn close_selection(&mut self) {
@@ -1416,7 +1550,7 @@ impl Canvas {
             return;
         }
         let out: Vec<Contour> = self.sel_contours().into_iter().map(|c| if c.closed { c } else { close_contour(c) }).collect();
-        self.replace_selection(out, i18n::t("Close"), false);
+        self.replace_each(out, i18n::t("Close"));
     }
 
     /// Align the selection (as one block) to the board: left/right/top/bottom/centerH/centerV/center.
@@ -2023,6 +2157,133 @@ mod tests {
         d.delete_selected();
         assert_eq!(d.doc.shapes.len(), 2);
         assert!(d.doc.ops.iter().all(|op| !op.shape_ids.is_empty()));
+    }
+
+    /// Blind review 2026-12-30: select all, Simplify, and the pocket cleared the face round the recess.
+    #[test]
+    fn every_shape_keeps_its_toolpaths_and_its_layer() {
+        type Edit = fn(&mut Canvas);
+        let edits: [(&str, Edit); 5] = [
+            ("dogbone", |c| c.dogbone_selection(0.25, true, false)),
+            ("fillet", |c| c.fillet_selection(0.2, true, true)),
+            ("offset", |c| c.offset_selection(0.1, true, false)),
+            ("close", |c| c.close_selection()),
+            ("join", |c| c.join_selection()),
+        ];
+        for (name, edit) in edits {
+            let mut c = Canvas::default();
+            let a = c.add_shape(make_rect(0.0, 0.0, 10.0, 6.0));
+            let b = c.add_shape(make_rect(3.0, 2.0, 7.0, 4.0));
+            let l = c.doc.layer_named("Recess");
+            c.doc.find_mut(b).unwrap().layer = l;
+            c.doc.ops = vec![gcarve_core::document::Op { shape_ids: vec![a], ..Default::default() }, gcarve_core::document::Op { shape_ids: vec![b], ..Default::default() }];
+            c.sel = [a, b].into();
+            if name == "join" {
+                // two pairs of lines, a toolpath each
+                let line = |x: f64, y: f64| gcarve_core::geom::make_polyline(&[pt(x, y), pt(x + 1.0, y)], false);
+                let ids: Vec<i32> = [(0.0, 8.0), (1.0, 8.0), (0.0, 9.0), (1.0, 9.0)].into_iter().map(|(x, y)| c.add_shape(line(x, y))).collect();
+                (c.doc.ops[0].shape_ids, c.doc.ops[1].shape_ids) = (ids[..2].to_vec(), ids[2..].to_vec());
+                ids[2..].iter().for_each(|i| c.doc.find_mut(*i).unwrap().layer = l);
+                c.sel = ids.into_iter().collect();
+            }
+            c.sel_changed();
+            edit(&mut c);
+            let of = |c: &Canvas, k: usize| c.doc.ops[k].shape_ids.iter().map(|i| { let s = c.doc.find(*i).unwrap(); (gcarve_core::geom::bounds(&s.c).y0.round() as i32, s.layer) }).collect::<Vec<_>>();
+            let want = if name == "join" { [(8, 0), (9, l)] } else { [(0, 0), (2, l)] };
+            assert_eq!((of(&c, 0), of(&c, 1)), (vec![want[0]], vec![want[1]]), "{name}: {}", c.status);
+        }
+    }
+
+    /// A plate with a hole, an engraved line and a tiny circle on one layer, all selected: the hole, the line and the circle
+    /// were gone after Fillet, the hole after Offset.
+    #[test]
+    fn fillet_and_offset_lose_no_shape() {
+        let mut c = Canvas::default();
+        let ids = [make_rect(0.0, 0.0, 10.0, 6.0), make_ellipse(5.0, 3.0, 1.0, 1.0), make_ellipse(12.0, 3.0, 0.2, 0.2), gcarve_core::geom::make_polyline(&[pt(1.0, 1.0), pt(2.0, 1.0)], false)].map(|k| c.add_shape(k));
+        c.sel = ids.into();
+        c.sel_changed();
+        c.fillet_selection(0.25, true, true);
+        assert!(c.doc.shapes.len() == 4 && c.doc.find(ids[2]).is_some() && c.doc.find(ids[3]).is_some(), "{} {}", c.doc.shapes.len(), c.status);
+        c.sel = c.doc.shapes.iter().filter(|s| s.c.closed).map(|s| s.id).collect();
+        c.sel_changed();
+        c.offset_selection(0.1, true, false);
+        assert_eq!(c.doc.shapes.len(), 4, "{}", c.status);
+        let one = c.add_shape(make_rect(0.0, 10.0, 4.0, 14.0));
+        c.doc.find_mut(one).unwrap().bind.insert("w".into(), "4".into());
+        c.sel = [one].into();
+        c.sel_changed();
+        c.offset_selection(0.5, true, false);
+        c.apply_bindings();
+        c.sel_changed();
+        assert!((c.sel_rect.w() - 5.0).abs() < 0.01, "{}", c.sel_rect.w());
+        // a weld that can't be done leaves the selection and its size alone
+        let mut c = Canvas::default();
+        let ids = [make_rect(0.0, 0.0, 4.0, 4.0), gcarve_core::geom::make_polyline(&[pt(0.0, 1.0), pt(7.0, 1.0)], false)].map(|k| c.add_shape(k));
+        c.sel = ids.into();
+        c.sel_changed();
+        c.weld_selection();
+        assert!(c.sel == ids.into() && (c.sel_rect.w() - 7.0).abs() < 1e-9);
+        // a group stays one, with the toolpath that cuts it; a width tied to a variable stays tied
+        let mut c = Canvas::default();
+        let ids = [make_rect(0.0, 0.0, 4.0, 4.0), make_rect(5.0, 0.0, 9.0, 4.0)].map(|k| c.add_shape(k));
+        for id in ids {
+            c.doc.find_mut(id).unwrap().group = 3;
+        }
+        c.doc.find_mut(ids[0]).unwrap().bind.insert("w".into(), "4".into());
+        c.doc.ops = vec![gcarve_core::document::Op { group_scope: 3, ..Default::default() }];
+        c.sel = ids.into();
+        c.sel_changed();
+        c.dogbone_selection(0.25, true, false);
+        assert!(c.doc.op_shape_ids(&c.doc.ops[0]).len() == 2);
+        // every size stays what the edit made it, whatever a variable does later
+        for edit in [|c: &mut Canvas| c.dogbone_selection(0.5, true, false), |c: &mut Canvas| c.fillet_selection(0.3, true, true), |c: &mut Canvas| c.simplify_selection(0.001), |c: &mut Canvas| c.close_selection()] {
+            let mut c = Canvas::default();
+            let id = c.add_shape(gcarve_core::geom::make_polyline(&[pt(0.0, 0.0), pt(2.0, 0.0), pt(4.0, 0.0), pt(4.0, 3.0), pt(0.0, 3.0)], true));
+            c.doc.find_mut(id).unwrap().bind.insert("w".into(), "4".into());
+            c.sel = [id].into();
+            c.sel_changed();
+            edit(&mut c);
+            let was = c.sel_rect;
+            c.apply_bindings();
+            c.sel_changed();
+            assert!((c.sel_rect.w() - was.w()).abs() < 1e-3 && (was.w() > 4.01 || c.doc.shapes[0].bind.contains_key("w")), "{was:?} {:?}", c.sel_rect);
+        }
+        // two that overlap become one, wherever their outlines start
+        for turn in 0..4 {
+            let mut c = Canvas::default();
+            let mut b = make_rect(3.0, 1.0, 7.0, 3.0);
+            b.nodes.rotate_left(turn);
+            let ids = [make_rect(0.0, 0.0, 4.0, 4.0), b].map(|k| c.add_shape(k));
+            c.sel = ids.into();
+            c.sel_changed();
+            c.offset_selection(0.1, true, false);
+            assert_eq!(c.doc.shapes.len(), 1, "turn {turn}");
+        }
+        // two lines joined beside a frame with its diagonal
+        let line = |a: (f64, f64), b: (f64, f64)| gcarve_core::geom::make_polyline(&[pt(a.0, a.1), pt(b.0, b.1)], false);
+        let mut c = Canvas::default();
+        let ids = [line((0.0, 0.0), (4.0, 4.0)), make_rect(0.0, 0.0, 4.0, 4.0), line((6.0, 0.0), (7.0, 0.0)), line((7.0, 0.0), (8.0, 0.0))].map(|k| c.add_shape(k));
+        c.doc.ops = vec![gcarve_core::document::Op { shape_ids: vec![ids[1]], ..Default::default() }, gcarve_core::document::Op { shape_ids: vec![ids[0]], ..Default::default() }];
+        c.sel = ids.into();
+        c.sel_changed();
+        c.join_selection();
+        assert!(c.doc.shapes.len() == 3 && c.doc.ops[0].shape_ids == [ids[1]] && c.doc.ops[1].shape_ids.len() == 1, "{:?} {}", c.doc.ops.iter().map(|o| o.shape_ids.clone()).collect::<Vec<_>>(), c.status);
+    }
+
+    /// An engraved line across two boards that are welded: it was deleted.
+    #[test]
+    fn weld_leaves_open_lines_alone() {
+        for edit in [Canvas::weld_selection as fn(&mut Canvas), Canvas::subtract_selection, Canvas::intersect_selection] {
+            let mut c = Canvas::default();
+            let a = c.add_shape(make_rect(0.0, 0.0, 4.0, 4.0));
+            let b = c.add_shape(make_rect(3.0, 1.0, 7.0, 3.0));
+            let line = c.add_shape(gcarve_core::geom::make_polyline(&[pt(0.0, 2.0), pt(7.0, 2.0)], false));
+            c.doc.ops = vec![gcarve_core::document::Op { shape_ids: vec![line], ..Default::default() }];
+            c.sel = [a, b, line].into();
+            c.sel_changed();
+            edit(&mut c);
+            assert!(c.doc.find(line).is_some() && c.doc.ops[0].shape_ids == [line] && c.doc.shapes.len() == 2, "{}", c.status);
+        }
     }
 
     #[test]
@@ -2745,5 +3006,28 @@ mod rotary_sample {
         (op.depth, op.tool) = (0.25, tool);
         c.doc.ops.push(op);
         std::fs::write(out, gcarve_core::project::save_project(&c.doc)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod many_shapes_tests {
+    use super::*;
+    /// 2026-12-31: every result kept a copy of every shape of its lot: 3,000 dots took gigabytes.
+    #[test]
+    fn thousands_of_shapes_are_offset_and_welded_quickly() {
+        let n: usize = std::env::var("MANY").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+        for weld in [false, true] {
+            let mut c = Canvas::default();
+            for i in 0..n {
+                let (x, y) = ((i % 100) as f64 * 0.2, (i / 100) as f64 * 0.2);
+                let id = c.doc.add(gcarve_core::geom::make_ellipse(x, y, 0.05, 0.05), None);
+                c.sel.insert(id);
+            }
+            let t = std::time::Instant::now();
+            if weld { c.weld_selection() } else { c.offset_selection(0.01, true, false) }
+            println!("{n} weld {weld}: {:.2} s, {} shapes", t.elapsed().as_secs_f64(), c.doc.shapes.len());
+            assert_eq!(c.doc.shapes.len(), n);
+            assert!(t.elapsed().as_secs() < 20);
+        }
     }
 }

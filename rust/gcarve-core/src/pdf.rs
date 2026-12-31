@@ -701,6 +701,10 @@ pub fn import_eps(bytes: &[u8]) -> ImportResult {
 /// Painted paths (points) → the import: duplicates dropped, inches, artwork's corner at 0, 0.
 fn finish(mut paths: Vec<Contour>, mut texts: Vec<ImportText>, empty: &str) -> ImportResult {
     let mut r = ImportResult::default();
+    // (a damaged number: before the sizes are taken, or one of them moves everything out of the world)
+    let place = |p: &crate::geom::Pt| p.x.abs() < 1e8 && p.y.abs() < 1e8;
+    paths.retain(|c| c.nodes.iter().all(|n| place(&n.p) && place(&n.inh) && place(&n.out)));
+    texts.retain(|t| place(&t.at));
     // identical paths drawn twice (fill, then stroke) count once
     let mut seen = std::collections::HashSet::new();
     paths.retain(|c| seen.insert(c.nodes.iter().flat_map(|n| [(n.p.x * 100.0).round() as i64, (n.p.y * 100.0).round() as i64]).chain([i64::from(c.closed)]).collect::<Vec<_>>()));

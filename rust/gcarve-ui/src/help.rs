@@ -393,6 +393,8 @@ pub fn stopped() {
 #[derive(Default)]
 pub struct Help {
     report: Option<Report>,
+    /// a report is on its way (true: a crash's), whether its window is still open or not
+    under_way: Option<bool>,
     pub update_open: bool,
     told: bool,
     told_dev: bool,
@@ -437,14 +439,15 @@ impl Help {
 
     /// Reply::RequestSent
     pub fn on_reply(&mut self, r: Result<i64, String>) {
-        if let Some(d) = &mut self.report {
+        if self.under_way.take() == Some(true) && r.is_ok() {
+            crate::store::remove("crash.txt");
+        }
+        // (another report may be open by now: its words stay)
+        if let Some(d) = self.report.as_mut().filter(|d| d.sending) {
             d.sending = false;
             // sent without an address (owner 2026-12-15: a report may go without one): nothing can come back
             let anon = d.email.trim().is_empty();
             d.result = Some(r.map(|id| if anon { i18n::tf("Sent (#{id}). Thanks!", &[("id", &id)]) } else { i18n::tf("Sent (#{id}). Thanks! The answer comes by email and on your account page.", &[("id", &id)]) }));
-            if d.crash && matches!(d.result, Some(Ok(_))) {
-                crate::store::remove("crash.txt");
-            }
             if matches!(d.result, Some(Ok(_))) {
                 d.subject.clear();
                 d.body.clear();
@@ -455,6 +458,11 @@ impl Help {
     /// Call once per frame. `quiet` = no start-up check (screenshots, local testing); returns a one-line notice the first
     /// time a newer version is known.
     pub fn ui(&mut self, ctx: &egui::Context, cloud: &mut Cloud, quiet: bool) -> Option<String> {
+        // no connection, or the sign-in has run out: those answers are not a report's, and Send stayed grey for good
+        if self.under_way.is_some() && cloud.busy == 0 {
+            let why = if cloud.error.is_empty() { i18n::t("Not sent: no answer from the server. Your words are still here.").to_string() } else { cloud.error.clone() };
+            self.on_reply(Err(why));
+        }
         static STARTED: OnceLock<()> = OnceLock::new();
         if !quiet && !Cloud::web() && STARTED.set(()).is_ok() {
             check(ctx);
@@ -493,7 +501,9 @@ impl Help {
                 i18n::tf("Report a problem, ask for a feature or ask a question. It goes straight to the people building {app}. The version and system are added for you.", &[("app", &app)])
             };
             ui.add(egui::Label::new(RichText::new(intro).small().color(theme::text_dim())).wrap());
-            egui::Grid::new("req").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            // (typed while it is on its way, the words were gone with the answer)
+            let sending = d.sending;
+            ui.add_enabled_ui(!sending, |ui| egui::Grid::new("req").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label(crate::i18n::t("Type"));
                 let items = [("bug", crate::i18n::t("Problem / bug")), ("suggestion", crate::i18n::t("Feature or change")), ("question", crate::i18n::t("Question"))];
                 widgets::combo_box("req-kind").selected_text(items.iter().find(|i| i.0 == d.kind).map_or("", |i| i.1)).width(220.0).show_ui(ui, |ui| {
@@ -520,12 +530,12 @@ impl Help {
                     ui.add(widgets::field(&mut d.email).desired_width(330.0).hint_text(crate::i18n::t("optional, so we can answer")));
                     ui.end_row();
                 }
-            });
+            }));
             // with the problem attached the note is optional (the server wants a few words: the details count)
             let ok = (d.body.trim().len() >= 5 || !d.attached.is_empty()) && (signed_in || d.email.trim().is_empty() || d.email.contains('@'));
             ui.horizontal(|ui| {
-                if ui.add_enabled(ok && !d.sending, egui::Button::new(if d.sending { crate::i18n::t("Sending…") } else { crate::i18n::t("Send") })).clicked() {
-                    d.sending = true;
+                if ui.add_enabled(ok && self.under_way.is_none(), egui::Button::new(if d.sending { crate::i18n::t("Sending…") } else { crate::i18n::t("Send") })).clicked() {
+                    (d.sending, self.under_way) = (true, Some(d.crash));
                     d.result = None;
                     let sys = format!("\n\n— {app} {} · {} {}{}", version(), std::env::consts::OS, std::env::consts::ARCH, if Cloud::web() { crate::i18n::t(" · web") } else { "" });
                     let note = if d.body.trim().is_empty() { crate::i18n::t("(no note)") } else { d.body.trim() };
@@ -547,7 +557,7 @@ impl Help {
             }
         });
         if !open {
-            if self.report.as_ref().is_some_and(|d| d.crash) {
+            if self.report.as_ref().is_some_and(|d| d.crash && !d.sending) {
                 crate::store::remove("crash.txt"); // dismissed: don't ask again for that crash
             }
             self.report = None;
@@ -755,6 +765,41 @@ mod tests {
         assert!(super::parse("0.1.1") > super::parse("0.1.0"));
         assert!(super::parse("0.1.0") <= super::parse("0.1.0"));
     }
+
+    /// The answer to a report that was closed: the next one's words are not its own.
+    #[test]
+    fn an_answer_leaves_another_report_alone() {
+        let mut h = super::Help::default();
+        let cloud = crate::cloud::Cloud::new();
+        h.open_problem(&cloud, "x", false);
+        h.report.as_mut().unwrap().body = "typed".into();
+        h.on_reply(Ok(1));
+        assert_eq!(h.report.as_ref().unwrap().body, "typed");
+        h.report.as_mut().unwrap().sending = true;
+        h.on_reply(Ok(2));
+        assert!(h.report.as_ref().unwrap().body.is_empty());
+        // a crash's window closed while it was on its way: it arrived, so it isn't offered again
+        crate::store::in_memory();
+        crate::store::save("crash.txt", "x");
+        (h.report, h.under_way) = (None, Some(true));
+        h.on_reply(Err("no connection".into()));
+        assert!(crate::store::load("crash.txt").is_some());
+        h.under_way = Some(true);
+        h.on_reply(Ok(3));
+        assert!(crate::store::load("crash.txt").is_none());
+    }
+
+    /// Anybody can sign with our team's name in it; only Apple's certificate proves it.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_that_only_claims_our_team_is_refused() {
+        let f = std::env::temp_dir().join(format!("gc-sign-{}", std::process::id()));
+        std::fs::copy("/bin/echo", &f).unwrap();
+        let ok = std::process::Command::new("codesign").args(["-f", "-s", "-", "--team-identifier", "84BQNM2S7G"]).arg(&f).status().is_ok_and(|s| s.success());
+        let r = super::selfupdate::by_team(&f, "84BQNM2S7G");
+        let _ = std::fs::remove_file(&f);
+        assert!(ok && r == Err(super::selfupdate::WRONG_TEAM.to_string()), "{ok} {r:?}");
+    }
 }
 
 /// Putting a downloaded release in place of the running program (desktop).
@@ -796,6 +841,12 @@ mod selfupdate {
         if o.status.success() { Ok(text) } else { Err(format!("{cmd} failed: {}", text.trim())) }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn by_team(app: &Path, team: &str) -> Result<(), String> {
+        let need = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+        run("codesign", &["--verify".as_ref(), "--strict".as_ref(), "-R".as_ref(), need.as_ref(), app.as_os_str()]).map(|_| ()).map_err(|_| WRONG_TEAM.into())
+    }
+
     /// macOS: the .app in the disk image, signed by the same team as this one, swapped in for this bundle.
     #[cfg(target_os = "macos")]
     pub fn install(file: &Path, _bytes: &[u8]) -> Result<PathBuf, String> {
@@ -812,6 +863,8 @@ mod selfupdate {
                 return Err("the disk image doesn't hold this app".into());
             }
             run("codesign", &["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), new.as_os_str()])?;
+            // signed by Apple's word for it: anybody can write a team's name into a signature of their own
+            by_team(&new, &mine)?;
             if team(&new).as_deref() != Some(mine.as_str()) {
                 return Err(WRONG_TEAM.into());
             }

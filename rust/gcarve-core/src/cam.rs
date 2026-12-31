@@ -12,7 +12,7 @@ use clipper2_rust::{area, difference_d, inflate_paths_d, intersect_d, is_positiv
 use crate::arcfit::{fit_arcs, DEFAULT_MAX_SWEEP, DEFAULT_TOL};
 use crate::geom::{bounds, dist, dist_to_segment, flatten, lerp, make_polyline, make_rect, nearest, pt, transformed, Affine, Contour, Pt, Rect};
 use crate::job::{Job, Move, MoveType, Toolpath};
-use crate::order::{optimize_order, order_toolpaths};
+use crate::order::{optimize_order_wide, order_toolpaths};
 
 // ---- input types (mirror core/cam.h; to be deduped with document.rs) -------------------------------------------------
 
@@ -410,6 +410,27 @@ fn auto_stations(path: &[Pt], lens: &[f64], closed: bool, op: &Op, tool: &Tool) 
         .collect()
 }
 
+/// One lap of a profile: its points, and the stretch that is the part's edge when there are lead arcs at its ends
+type Ring = (Vec<Pt>, Option<(f64, f64)>);
+
+/// `auto_stations` of a cut with lead arcs at its ends: a tab on one of those would hold nothing
+fn tab_stations(path: &[Pt], lens: &[f64], closed: bool, part: Option<(f64, f64)>, op: &Op, tool: &Tool) -> Vec<f64> {
+    let w = op.tab_width + tool.diameter;
+    let mut at = auto_stations(path, lens, closed, op, tool);
+    if let Some((a, b)) = part.map(|(a, b)| (a + w / 2.0, b - w / 2.0)).filter(|(a, b)| a < b) {
+        at.iter_mut().for_each(|c| *c = c.clamp(a, b));
+    }
+    at
+}
+
+/// The point `s` along a path (`lens` = the length up to each of its points)
+fn point_at(path: &[Pt], lens: &[f64], s: f64) -> Pt {
+    let s = s.rem_euclid(*lens.last().unwrap());
+    let i = lens.partition_point(|&x| x <= s).clamp(1, path.len() - 1);
+    let t = (s - lens[i - 1]) / (lens[i] - lens[i - 1]).max(1e-12);
+    path[i - 1] + (path[i] - path[i - 1]) * t
+}
+
 /// The Tabs tool's starting point: about where the automatic tabs of `op` fall on this outline (measured on the
 /// outline, not the cutter path, so a little off for a wide bit), as points that can become by-hand tabs.
 pub fn auto_tab_points(outline: &Contour, op: &Op, tool: &Tool) -> Vec<Pt> {
@@ -420,12 +441,7 @@ pub fn auto_tab_points(outline: &Contour, op: &Op, tool: &Tool) -> Vec<Pt> {
     let lens = lengths(&path);
     auto_stations(&path, &lens, outline.closed, op, tool)
         .into_iter()
-        .map(|s| {
-            let s = s.rem_euclid(*lens.last().unwrap());
-            let i = lens.partition_point(|&x| x <= s).clamp(1, path.len() - 1);
-            let t = (s - lens[i - 1]) / (lens[i] - lens[i - 1]).max(1e-12);
-            path[i - 1] + (path[i] - path[i - 1]) * t
-        })
+        .map(|s| point_at(&path, &lens, s))
         .collect()
 }
 
@@ -464,16 +480,11 @@ fn cut_path(path: &[Pt], closed: bool, hole: bool, part: Option<(f64, f64)>, op:
     if !by_hand.is_empty() {
         spans = by_hand.iter().map(|&c| (c - w / 2.0, c + w / 2.0)).collect();
     } else if tabs && op.tab_count > 0 && op.tab_height > 0.0 && l > 0.0 {
-        let at = auto_stations(path, &lens, closed, op, tool);
+        let at = tab_stations(path, &lens, closed, part, op, tool);
         if at.is_empty() && !hole {
             warn.push(format!("{}: tabs don't fit, skipped", op.name));
         }
-        // one on a lead arc would hold nothing
-        let on = |c: f64| match part.map(|(a, b)| (a + w / 2.0, b - w / 2.0)) {
-            Some((a, b)) if a < b => c.clamp(a, b),
-            _ => c,
-        };
-        spans = at.iter().map(|&c| on(c)).map(|c| (c - w / 2.0, c + w / 2.0)).collect();
+        spans = at.iter().map(|&c| (c - w / 2.0, c + w / 2.0)).collect();
     }
     let ramp = if op.tab_ramped { op.tab_height.max(0.05) } else { 0.0 }; // 3D tabs: ~45 degree ramps, never shorter than 0.05"
     if closed && l > 0.0 {
@@ -647,7 +658,7 @@ fn cut_path(path: &[Pt], closed: bool, hole: bool, part: Option<(f64, f64)>, op:
         }
     }
 
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     rapid_to(&mut tp, out[0].xy, Some(m.retract_z));
     for p in &out {
         let last = tp.moves.last().unwrap();
@@ -830,9 +841,8 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         };
         let finish_op = if missed.iter().map(area).sum::<f64>().abs() > 1e-4 { op.clone() } else { Op { stepdown: op.depth, ..op.clone() } };
         let split = rough.len(); // rough rings first, then the finishing rings, all in one toolpath so they stay in order
-        let mut merged: Option<Toolpath> = None;
-        for (n, mut o) in rough.into_iter().chain(offs).enumerate() {
-            let op = if split > 0 && n >= split { &finish_op } else { op };
+        let mut rings: Vec<Ring> = Vec::new();
+        for mut o in rough.into_iter().chain(offs) {
             if is_positive(&o) != ccw {
                 o.reverse();
             }
@@ -876,6 +886,24 @@ pub fn generate_profile(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
                     None => res.warnings.push(format!("{}: no room for the lead-in in a small shape, plunging on the line there", op.name)),
                 }
             }
+            rings.push((pts, part));
+        }
+        // Evenly spaced tabs are counted along each ring, and the rough one is longer: with "one every 6 in" it could get
+        // three where the last pass had two, in other places, and nothing held the part. The last pass decides.
+        let mut rough_op = op.clone();
+        if split > 0 && op.tabs {
+            for (pts, part) in &rings[split..] {
+                let lens = lengths(pts);
+                // (a part with tabs placed by hand has them in both already; another part of this toolpath may have none)
+                if op.tab_points.iter().any(|p| along(pts, &lens, pt(p[0], p[1]), tool.diameter + 0.25).is_some()) {
+                    continue;
+                }
+                rough_op.tab_points.extend(tab_stations(pts, &lens, true, *part, op, tool).into_iter().map(|s| { let p = point_at(pts, &lens, s); [p.x, p.y] }));
+            }
+        }
+        let mut merged: Option<Toolpath> = None;
+        for (n, (pts, part)) in rings.into_iter().enumerate() {
+            let op = if split == 0 { op } else if n >= split { &finish_op } else { &rough_op };
             let mut tp = cut_path(&pts, true, hole, part, op, tool, m, &mut res.warnings);
             if op.cutter_comp && waste_outside.is_some() {
                 tp.comp = if op.climb { 41 } else { 42 };
@@ -1048,7 +1076,7 @@ pub fn generate_pocket(op: &Op, tool: &Tool, contours: &[Contour], m: &Material)
     let stepdown = step_down(op.stepdown, tool);
     let passes = passes_for(op.depth, stepdown);
     let pf = passes as f64;
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
 
     let mut cur = rings[0][0];
     rapid_to(&mut tp, cur, Some(m.retract_z));
@@ -1229,7 +1257,7 @@ fn pocket_adaptive(op: &Op, tool: &Tool, boundary: &PathsD, m: &Material) -> Res
     }
     let stepdown = step_down(op.stepdown, tool);
     let passes = passes_for(op.depth, stepdown);
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: if op.feed_boost { chip_thinning(params.engage, tool.diameter, tool.feed_xy, m) } else { tool.feed_xy }, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: if op.feed_boost { chip_thinning(params.engage, tool.diameter, tool.feed_xy, m) } else { tool.feed_xy }, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: true };
     let mut cur: Option<Pt> = None;
     for (g, p) in &parts {
         // the walls: one lap round every edge of this part (outer rings CCW, island rings CW = climb)
@@ -1339,7 +1367,7 @@ fn pocket_raster(op: &Op, tool: &Tool, boundary: &PathsD, step: f64, m: &Materia
     }
     let stepdown = step_down(op.stepdown, tool);
     let passes = passes_for(op.depth, stepdown);
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     for k in 0..passes {
         let (z_prev, z) = (-op.depth * k as f64 / passes as f64, -op.depth * (k + 1) as f64 / passes as f64);
         let mut cur: Option<Pt> = None;
@@ -1514,7 +1542,7 @@ fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m
         if p.len() < 2 {
             continue;
         }
-        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         for level in 1..=levels {
             let floor = -deepest * level as f64 / levels as f64;
             for (i, s) in offsets.iter().enumerate() {
@@ -1595,7 +1623,7 @@ pub fn generate_drag_knife(op: &Op, tool: &Tool, contours: &[Contour], m: &Mater
             pts.push(pts[1]); // once more along the first segment, so its corner gets its swivel too
         }
         let dir = |a: Pt, b: Pt| { let l = dist(a, b).max(1e-12); pt((b.x - a.x) / l, (b.y - a.y) / l) };
-        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         let start = pts[0] + dir(pts[0], pts[1]) * o;
         // where the pivot goes, once round
         let mut pivot = Vec::new();
@@ -1647,7 +1675,7 @@ pub fn generate_keyhole(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         if pts.len() < 2 {
             continue;
         }
-        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         rapid_to(&mut tp, pts[0], Some(m.retract_z));
         cut_to(&mut tp, pts[0], Some(-op.depth));
         for p in pts.iter().skip(1) {
@@ -1704,7 +1732,7 @@ pub fn generate_rounding(op: &Op, tool: &Tool, contours: &[Contour], m: &Materia
     }
     let turns = (span.w() / step).ceil().max(1.0) as usize;
     let dx = span.w() / turns as f64;
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     rapid_to(&mut tp, pt(span.x0, 0.0), Some(m.retract_z));
     let mut x = span.x0;
     for (k, z) in levels.iter().enumerate() {
@@ -1759,7 +1787,7 @@ pub fn generate_drill(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
             res.warnings.push(format!("{}: a hole is bigger than the drill, only its center is drilled", op.name));
         }
         let ctr = pt((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
-        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         peck_drill(&mut tp, ctr, op, m);
         res.paths.push(tp);
     }
@@ -2305,7 +2333,7 @@ pub fn generate_vcarve_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Mate
 
     res.warnings.extend(pre_warn);
 
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     let mut first = true;
     let mut cur = Pt::default();
     {
@@ -2526,7 +2554,7 @@ pub fn generate_flute(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
             a *= k;
             b *= k;
         }
-        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         rapid_to(&mut tp, pts[0], Some(m.retract_z));
         for p in 0..passes {
             let d = op.depth * (p as f64 + 1.0) / passes as f64;
@@ -2615,7 +2643,7 @@ pub fn generate_chamfer(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         if closed {
             pts.push(pts[0]);
         }
-        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         rapid_to(&mut tp, pts[0], Some(m.retract_z));
         for k in 0..passes {
             let z = -(start + d * (k as f64 + 1.0) / passes as f64);
@@ -2759,7 +2787,7 @@ pub fn generate_prism(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
         lp.rotate_left(s0);
         zs.rotate_left(s0);
         let passes = passes_for(ring_deep, stepdown);
-        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         rapid_to(&mut tp, lp[0], Some(m.retract_z));
         for k in 0..passes {
             let floor_z = if k + 1 == passes { -1e300 } else { -stepdown * (k as f64 + 1.0) };
@@ -2876,7 +2904,7 @@ pub fn generate_bore(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) -
         let ctr = pt((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
         let hole = b.w().min(b.h());
         let r = hole / 2.0 - tool.diameter / 2.0 - op.allowance;
-        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: indexed_name(&op.name, res.paths.len()), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         if r <= 1e-6 {
             // hole no bigger than the bit: straight (peck) drill instead
             res.warnings.push(format!("{}: hole is not larger than the bit, drilled straight", op.name));
@@ -2956,7 +2984,7 @@ pub fn generate_texture(op: &Op, tool: &Tool, contours: &[Contour], m: &Material
         seed ^= seed << 17;
         (seed >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     let mut row = 0;
     let mut v = v0 + spacing / 2.0;
     while v < v1 {
@@ -3054,7 +3082,7 @@ pub fn generate_photo(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) 
     let base = op.raster_angle as f64;
     let layers: Vec<(f64, Option<f64>)> = if op.sketch { vec![(base + 45.0, Some(0.2)), (base - 45.0, Some(0.42)), (base, Some(0.64)), (base + 90.0, Some(0.84))] } else { vec![(base, None)] };
     let spacing = if op.sketch { spacing * 3.0 } else { spacing };
-    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut tp = Toolpath { name: op.name.clone(), tool: -1, feed_xy: tool.feed_xy, feed_z: tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     for (angle, level) in layers {
         let (sa, ca) = angle.to_radians().sin_cos();
         let to_xy = |u: f64, v: f64| pt(u * ca - v * sa, u * sa + v * ca);
@@ -3212,10 +3240,11 @@ pub fn generate_with(op: &Op, tool: &Tool, contours: &[Contour], m: &Material, c
         _ => generate_profile(op, tool, contours, m),
     };
     let skin_name = format!("{} (skin)", op.name);
+    let widest = clear.iter().map(|c| c.1.diameter).fold(tool.diameter, f64::max);
     for tp in &mut r.paths {
         // (the skin laps are in order already, holes first: a shorter tour could free the part before its last hole)
         if !op.keep_order && tp.name != skin_name {
-            optimize_order(tp, Pt::default()); // shortest rapid travel between shapes; depth passes keep their order
+            optimize_order_wide(tp, Pt::default(), widest); // shortest rapid travel between shapes; depth passes keep their order
         }
         enforce_safe_rapids(tp, m.retract_z);
     }
@@ -3492,18 +3521,41 @@ pub fn air_cut_raise(m: &Material) -> f64 {
 /// Ghost run (owner 2026-10-22): the air cut with the spindle kept off, so the machine traces every move of the
 /// job in the air and anyone can watch what the real file will do. `_GHOST` names; the posts write no spindle-on
 /// for a job at 0 RPM.
-pub fn make_ghost(jobs: &mut [Job], dz: f64) {
-    make_air_cut(jobs, dz);
+pub fn make_ghost(jobs: &mut [Job], dz: f64) -> f64 {
+    let dz = make_air_cut(jobs, dz);
     for j in jobs {
         j.rpm = 0;
         j.filename = j.filename.replace("_AIRCUT", "_GHOST");
         j.notes.retain(|n| !n.starts_with("AIR CUT TEST"));
         j.notes.insert(0, "GHOST RUN - NOT FOR CUTTING: the spindle stays off, every move runs above the board".into());
     }
+    dz
 }
 
 /// Air-cut test: every Z raised by dz so the whole program runs above the board with the normal Z zero.
 /// Files get an _AIRCUT suffix and a header warning.
+/// The ground a set of toolpaths cuts, as cells of 0.05 in along the bit's middle: two that share one, or touch, run along
+/// the same line. (A hole and the outline round it stay at least a bit's width apart.)
+fn cut_cells(paths: &[Toolpath]) -> std::collections::HashSet<(i32, i32)> {
+    let mut out = std::collections::HashSet::new();
+    for tp in paths {
+        let mut cur: Option<Pt> = None;
+        for m in straight(tp) {
+            let from = cur.unwrap_or(pt(m.x.unwrap_or(0.0), m.y.unwrap_or(0.0)));
+            let to = pt(m.x.unwrap_or(from.x), m.y.unwrap_or(from.y));
+            if m.kind != MoveType::Rapid {
+                let n = (dist(from, to) / 0.05).ceil().clamp(1.0, 1e5) as i32;
+                for k in 0..=n {
+                    let q = from + (to - from) * (f64::from(k) / f64::from(n));
+                    out.insert(((q.x / 0.05).floor() as i32, (q.y / 0.05).floor() as i32));
+                }
+            }
+            cur = Some(to);
+        }
+    }
+    out
+}
+
 /// Merged toolpaths: each job's (one bit's) toolpaths, whatever operation made them, go in one shortest tour; the
 /// ones that cut down to the board's bottom (cut-outs: parts come loose) follow all the others, in their own tour.
 /// Each toolpath keeps its feeds. Z zero on the table puts the board's bottom at 0, else at -thickness (its own sheet's).
@@ -3533,8 +3585,20 @@ pub fn merge_jobs(jobs: &mut [Job]) {
             // and what lies inside a cut-out comes before it: that one frees the part
             let boxes: Vec<crate::geom::Rect> = group.iter().map(|u| u.iter().fold(crate::geom::Rect::default(), |mut r, tp| { r.add_rect(&crate::order::cut_box(tp)); r })).collect();
             let low: Vec<f64> = group.iter().map(|u| u.iter().flat_map(|tp| &tp.moves).filter_map(|m| m.z).fold(f64::MAX, f64::min)).collect();
-            let after: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| low[b] < low[p] - 1e-9 && boxes[p].intersects(&boxes[b])).collect()).collect();
-            let order = crate::order::inside_first(crate::order::order_blocks_after(&starts, &stops, at, &after), &boxes);
+            let high: Vec<f64> = group.iter().map(|u| u.iter().map(crate::order::highest_floor).fold(f64::MIN, f64::max)).collect();
+            // cut along the very same line (a finishing lap after its roughing, a hole through a pocket's floor): these
+            // keep the list's order whatever else is said, down to equal depth
+            let mut ground: Vec<Option<std::collections::HashSet<(i32, i32)>>> = vec![None; group.len()];
+            let mut again = |p: usize, b: usize| {
+                for k in [p, b] {
+                    ground[k].get_or_insert_with(|| cut_cells(&group[k]));
+                }
+                let (Some(a), Some(c)) = (&ground[p], &ground[b]) else { return false };
+                c.iter().any(|&(x, y)| (-1..=1).any(|i| (-1..=1).any(|j| a.contains(&(x + i, y + j)))))
+            };
+            let hard: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| low[b] <= high[p] + 1e-9 && boxes[p].intersects(&boxes[b]) && again(p, b)).collect()).collect();
+            let after: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| boxes[p].intersects(&boxes[b]) && low[b] < high[p] - 1e-9 || hard[b].contains(&p)).collect()).collect();
+            let order = crate::order::inside_first(crate::order::order_blocks_after(&starts, &stops, at, &after), &boxes, &hard);
             let mut group: Vec<Option<Vec<Toolpath>>> = group.into_iter().map(Some).collect();
             for k in order {
                 at = stops[k];
@@ -3621,7 +3685,14 @@ pub fn start_sideways(jobs: &mut [Job]) {
     }
 }
 
-pub fn make_air_cut(jobs: &mut [Job], dz: f64) {
+/// Raised by `dz`, or by more when a move goes that deep (a 3D model deeper than its board, an imported file): the moves
+/// themselves say how deep, not the toolpaths' settings. All jobs alike; returns the raise.
+pub fn make_air_cut(jobs: &mut [Job], dz: f64) -> f64 {
+    let deepest = |j: &Job| {
+        let top = if j.z_zero == "Table" { j.board[2] } else { 0.0 };
+        j.toolpaths.iter().flat_map(|t| &t.moves).filter_map(|m| m.z).fold(0.0, |d: f64, z| d.max(top - z))
+    };
+    let dz = jobs.iter().map(|j| deepest(j) + 0.25).fold(dz, f64::max);
     for j in jobs {
         for tp in &mut j.toolpaths {
             for mv in &mut tp.moves {
@@ -3634,6 +3705,7 @@ pub fn make_air_cut(jobs: &mut [Job], dz: f64) {
         let zero = if j.z_zero == "Table" { "table (spoilboard)" } else { "material" };
         j.notes.push(format!("Every Z is raised {dz:.3} in. Zero Z on the {zero} as usual: the bit stays above the board."));
     }
+    dz
 }
 
 /// Toolpath tiling (VCarve "Toolpath Tiling"): a board longer than the machine is cut in sections. Tile k covers
@@ -3858,7 +3930,7 @@ mod last_pass_tests {
     fn a_tile_edge_cuts_an_arc_along_the_arc_not_along_its_chord() {
         // a half circle of radius 2 round (5, 0) from (3, 0) over the top to (7, 0), tiles 4 long: the piece in the
         // first tile must end on the circle at x = 4, not on the chord (y = 0)
-        let mut tp = Toolpath { name: "arc".into(), tool: -1, feed_xy: 50.0, feed_z: 20.0, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut tp = Toolpath { name: "arc".into(), tool: -1, feed_xy: 50.0, feed_z: 20.0, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         rapid_to(&mut tp, pt(3.0, 0.0), Some(0.5));
         cut_to(&mut tp, pt(3.0, 0.0), Some(-0.1));
         tp.moves.push(Move { kind: MoveType::ArcCw, x: Some(7.0), y: Some(0.0), z: None, i: 2.0, j: 0.0 });

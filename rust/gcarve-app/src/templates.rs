@@ -73,7 +73,7 @@ impl Templates {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if std::fs::write(&e.key, json).is_ok() && std::path::Path::new(&e.key).file_stem().is_none_or(|s| s.to_string_lossy() != e.t.name) {
+        if gcarve_ui::store::write_file(std::path::Path::new(&e.key), json.as_bytes()).is_ok() && std::path::Path::new(&e.key).file_stem().is_none_or(|s| s.to_string_lossy() != e.t.name) {
             let _ = std::fs::rename(&e.key, free_path(&e.t.name));
         }
         self.persist();

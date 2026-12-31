@@ -62,8 +62,8 @@ fn every_builtin_post_matches_cpp_byte_for_byte() {
     }
     for pp in ["test-router", "mach3-like"] {
         let d = post_from_vectric_pp(&golden(&format!("{pp}.pp"))).unwrap();
-        // the C++ translation, read back through our JSON reader, is the same PostDef
-        assert_eq!(post_from_json(&golden(&format!("{pp}.json"))).unwrap(), d, "{pp}.pp translation differs from C++");
+        // the C++ translation, read back through our JSON reader, is the same PostDef (but for our mark on it)
+        assert_eq!(post_from_json(&golden(&format!("{pp}.json"))).unwrap(), gcarve_core::postdef::PostDef { translated: 0, ..d.clone() }, "{pp}.pp translation differs from C++");
         check_outputs(&format!("pp-{pp}"), &post_jobs(&jobs, &d), &index, &mut failures);
     }
     assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));

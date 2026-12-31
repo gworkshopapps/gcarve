@@ -258,7 +258,19 @@ fn arched(t: &TextItem, centre: Pt) -> (Vec<Contour>, String) {
     }).collect();
     let arc = gcarve_core::geom::make_polyline(&pts, false);
     let along = TextItem { start_offset: r * half - width / 2.0, above: true, ..t.clone() };
-    let (contours, mut note) = build(&along, centre, Some(&arc), None);
+    let (mut contours, mut note) = build(&along, centre, Some(&arc), None);
+    if t.angle != 0.0 {
+        let turn = Affine::translate(centre.x, centre.y) * Affine::rotate(t.angle.to_radians()) * Affine::translate(-centre.x, -centre.y);
+        contours = contours.iter().map(|c| transformed(c, &turn)).collect();
+    }
+    // its middle goes where the middle of other text goes: an edit puts it back there, and by the arc's top it crept
+    // upwards at every edit
+    let mut b = Rect::default();
+    contours.iter().for_each(|c| b.add_rect(&bounds(c)));
+    if !b.is_empty() {
+        let back = Affine::translate(centre.x - (b.x0 + b.x1) / 2.0, centre.y - (b.y0 + b.y1) / 2.0);
+        contours = contours.iter().map(|c| transformed(c, &back)).collect();
+    }
     if t.text.lines().count() > 1 {
         note = i18n::t("Arched text uses the first line only").into();
     }
@@ -427,6 +439,8 @@ impl Canvas {
                 t.angle = (t.angle + turn + 180.0).rem_euclid(360.0) - 180.0;
                 t.height *= k;
                 t.spacing *= k;
+                t.arch *= k;
+                t.kerns.iter_mut().for_each(|g| *g *= k);
             }
         }
     }
@@ -847,6 +861,28 @@ pub fn outline_bounds(t: &TextItem) -> Rect {
 #[cfg(test)]
 mod tests {
     /// inbox #362: fonts are found in font folders by their family name, one per family, built-in families left out
+    /// A size typed in Properties, and an arch scaled and turned: an edit of the words keeps them.
+    #[test]
+    fn a_text_keeps_its_size_and_turn_when_it_is_edited() {
+        for arch in [0.0, 5.0] {
+            let mut c = Canvas::default();
+            c.place_text(TextItem { text: "SMITH".into(), height: 1.0, arch, kerns: vec![0.1], ..Default::default() }, pt(10.0, 10.0), None);
+            c.sel = c.doc.shapes.iter().map(|s| s.id).collect();
+            c.sel_changed();
+            let w = c.sel_rect.w();
+            c.set_selection_field("w", &format!("{}", w * 2.0), true);
+            c.rotate90();
+            let was = c.sel_rect;
+            let t = c.doc.texts[0].clone();
+            assert!((t.height - 2.0).abs() < 1e-6 && (t.arch - 2.0 * arch).abs() < 1e-6 && (t.kerns[0] - 0.2).abs() < 1e-9 && (t.angle - 90.0).abs() < 1e-6, "{t:?}");
+            let (at, layer) = c.text_centre(t.id).unwrap();
+            c.place_text(t, at, Some(layer));
+            c.sel = c.doc.shapes.iter().map(|s| s.id).collect();
+            c.sel_changed();
+            assert!((c.sel_rect.w() - was.w()).abs() < 0.02 && (c.sel_rect.h() - was.h()).abs() < 0.02 && dist(c.text_centre(1).unwrap().0, at) < 1e-6, "arch {arch}: {was:?} {:?}", c.sel_rect);
+        }
+    }
+
     #[test]
     fn installed_fonts_are_found_by_family_and_the_built_in_ones_left_out() {
         let found = super::scan_fonts(&[std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../gcarve-ui/assets"))]);

@@ -18,7 +18,7 @@ def put(uuid, typ, obj):
 layer = {"name": "Parts", "visible": True}
 # a square by cubics (straight ones)
 sq = [[25.4, 25.4], [127, 25.4], [127, 127], [25.4, 127], [25.4, 25.4]]
-put("{e1}", "element", {"geometryType": "path", "id": "{e1}", "layer": layer, "position": [0, 0], "points": sq + [[0, 0]], "cp1": sq + [[0, 0]], "cp2": sq + [[0, 0]], "point_type": [0, 3, 3, 3, 3, 4]})
+put("{e1}", "element", {"geometryType": "path", "id": "{e1}", "tabs": [{"pos": 0.1}, {"pos": 0.4}, {"pos": 0.7}], "layer": layer, "position": [0, 0], "points": sq + [[0, 0]], "cp1": sq + [[0, 0]], "cp2": sq + [[0, 0]], "point_type": [0, 3, 3, 3, 3, 4]})
 # a wobbly ring of 600 points: its zlib data is bigger than a page
 ring = [[200 + (40 + 3 * math.sin(i * 1.7) + 2 * math.cos(i * 0.37)) * math.cos(i * 2 * math.pi / 600), 100 + (40 + 3 * math.sin(i * 1.3)) * math.sin(i * 2 * math.pi / 600)] for i in range(600)]
 ring = [[round(x, 6), round(y, 6)] for x, y in ring]

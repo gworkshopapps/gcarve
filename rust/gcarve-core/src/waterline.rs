@@ -241,6 +241,21 @@ mod tests {
     use crate::job::MoveType;
 
     /// a round boss: flat top 1 in across, sides at 60°, flat floor 0.5 in down
+    /// Rest machining after a pass that only took the steep sides: the flat floor counted as cut and stood there for good.
+    #[test]
+    fn rest_machining_knows_what_the_steep_pass_left() {
+        for angle in [0.0, 30.0] {
+            let mut d = boss();
+            d.ops[0].steep_angle = angle;
+            d.tools.push(Tool { kind: ToolType::BallNose, diameter: 0.125, stepdown: 1.0, feed_xy: 100.0, feed_z: 30.0, ..Default::default() });
+            d.ops.push(Op { kind: OpType::Relief, name: "Rest".into(), relief: 1, tool: 1, stepover: 0.3, rest: true, ..Default::default() });
+            let gen = crate::pipeline::regenerate(&d);
+            let sim: Vec<_> = gen.paths.iter().zip(&d.ops).flat_map(|(p, o)| p.iter().map(|t| (t, &d.tools[o.tool as usize])).collect::<Vec<_>>()).collect();
+            let hf = crate::sim::simulate(&sim, &d.material, 400_000);
+            assert!(hf.sample(1.4, 1.4) > 0.45, "{angle}: the floor stands {} in high", 0.5 - hf.sample(1.4, 1.4));
+        }
+    }
+
     fn boss() -> Document {
         let (n, w, depth) = (300, 4.0, 0.5);
         let height: Vec<f32> = (0..n * n)

@@ -225,9 +225,6 @@ fn a_new_bit_lifts_before_it_goes_sideways() {
     profile(&mut d, "P", 0, 2.0, 0.2);
     profile(&mut d, "Q", 1, 8.0, 0.2);
     for p in gcarve_core::post_library().iter().filter(|p| !p.tool_change.is_empty() && p.plasma.is_empty()) {
-        if p.id == "twotrees-ed1-mm" {
-            continue; // the maker's own change block goes home (X0 Y0) after its M6
-        }
         for (_, t) in files(&d, p) {
             let l = code(&t);
             for (i, _) in l.iter().enumerate().filter(|(_, l)| l.contains("M6") || l.contains("M06")) {

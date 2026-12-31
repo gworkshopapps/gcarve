@@ -1141,7 +1141,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
     let sample = 0.004_f64.max((r.w / r.nx as f64).min(r.h / r.ny as f64)); // along-line sampling
     let along_x = op.raster_angle % 180 == 0;
     if let (true, Some(rt)) = (op.rough, rough_tool) {
-        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+        let mut rough = Toolpath { name: format!("{} [rough]", op.name), tool: op.clear_tool, feed_xy: rt.feed_xy, feed_z: rt.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
         let sd = crate::cam::step_down(op.rough_stepdown, rt); // never 0: z -= 0 looped for ever
         let span = if op.relief_area == 2 && !picked { board } else { box_for(rt.cut_diameter() / 2.0) };
         let tips = (op.rough_way == 1).then(|| Tips::new(r, m, rt, op.allowance, sample, span, &inside_clip)).flatten();
@@ -1175,7 +1175,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
             let span = if op.relief_area == 2 && !picked { board } else { box_for(t.cut_diameter() / 2.0) };
             let done: Vec<(&Toolpath, &Tool)> = res.paths.iter().map(|p| (p, if p.tool == op.clear_tool { rt } else { more.iter().find(|b| b.0 == p.tool).map_or(rt, |b| b.1) })).collect();
             let mut stock = Stock::new(r, m, t, &done, None, sample, span);
-            let mut tp = Toolpath { name: format!("{} [rough {}]", op.name, n + 2), tool: index, feed_xy: t.feed_xy, feed_z: t.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+            let mut tp = Toolpath { name: format!("{} [rough {}]", op.name, n + 2), tool: index, feed_xy: t.feed_xy, feed_z: t.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
             let sd = crate::cam::step_down(op.clear_down.get(n).copied().unwrap_or(0.0), t);
             rough_layers(op, t, sd, r, m, sample, &|x, y| mask.at(x, y) > 0 && inside_clip(x, y), &mut stock, span, &mut tp);
             if !tp.moves.is_empty() {
@@ -1183,7 +1183,7 @@ pub fn generate_relief_rest(op: &Op, finish_tool: &Tool, rough_tool: Option<&Too
             }
         }
     }
-    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false };
+    let mut fin = Toolpath { name: op.name.clone(), tool: -1, feed_xy: finish_tool.feed_xy, feed_z: finish_tool.feed_z, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false };
     let rest = rest.filter(|_| !op.waterline);
     let mask = rest.filter(|e| !e.is_empty()).map(|e| RestMask::new(r, m, finish_tool, e));
     if op.finish_down > 0.0 {

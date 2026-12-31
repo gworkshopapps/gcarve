@@ -562,6 +562,11 @@ impl GrblSim {
                 return;
             }
         };
+        if ms.first().is_some_and(|m| crate::gcode::bare_circle(m, &l)) {
+            self.gs = before;
+            self.out += "error:26\r\n";
+            return;
+        }
         if let Some(w) = eff.set_work {
             // G10 L20 P1: work zero so the current machine position reads `w`
             self.st.wco = sub(self.st.mpos, w);
@@ -940,8 +945,9 @@ impl GrblStreamer {
 pub fn surfacing_program(w: f64, h: f64, dia: f64, stepover: f64, depth: f64, passes: u32, feed: f64, rpm: f64) -> String {
     let step = (dia * stepover.clamp(0.05, 0.95)).max(0.01);
     let rows = ((h / step).ceil() as usize).clamp(1, 10_000); // ponytail: cap keeps a typo from making a huge file
-    let mut g = format!("(Spoilboard surfacing: {w:.3} x {h:.3} in, {dia:.3} in bit, {passes} x {depth:.4} in)\nG90 G20 G17 G94\nM3 S{rpm:.0}\nG4 P3\nG0 Z0.25\n");
-    for p in 1..=passes.clamp(1, 50) {
+    let passes = passes.clamp(1, 50);
+    let mut g = format!("(Spoilboard surfacing: {w:.3} x {h:.3} in, {dia:.3} in bit, {passes} x {depth:.4} in)\nG90 G20 G17 G94\nG0 Z0.25\nM3 S{rpm:.0}\nG4 P3\n");
+    for p in 1..=passes {
         let z = -depth * f64::from(p);
         g += &format!("G0 X0 Y0\nG1 Z{z:.4} F{:.1}\n", (feed / 3.0).max(1.0));
         for r in 0..=rows {
@@ -976,7 +982,10 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
     let mut ms = Vec::new();
     // a G53 move goes to a place in machine coordinates: where that is in the work's own, nobody here knows. The axes
     // it named stay unknown until the program names them again.
-    let mut unknown = [false; 3];
+    // So are those it never named: the bit stood wherever it stood.
+    let (mut unknown, mut sideways) = ([true; 3], [false; 2]);
+    // the highest place the file itself moves fast at; the spindle and coolant words as they were
+    let (mut top, mut spin, mut speed_named, mut mist, mut flood) = (f64::MIN, 3, false, false, false);
     for (i, l) in program[..line - 1].iter().enumerate() {
         match interpret_line(l.as_ref(), &mut st, &mut ms, i as i32 + 1) {
             Ok(e) if e.set_work.is_none() => {}
@@ -984,14 +993,54 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
         }
         let w = crate::heightmap::words(l.as_ref());
         let g53 = w.iter().any(|(c, v)| *c == 'G' && v.parse::<f64>() == Ok(53.0));
-        for (k, axis) in ['X', 'Y', 'Z'].into_iter().enumerate() {
-            if w.iter().any(|(c, _)| *c == axis) {
-                unknown[k] = g53;
+        for (c, v) in &w {
+            match (c, v.parse::<f64>().unwrap_or(-1.0) as i32) {
+                ('M', m @ (3 | 4)) => spin = m,
+                ('M', 7) => mist = true,
+                ('M', 8) => flood = true,
+                ('M', 9) => (mist, flood) = (false, false),
+                ('S', _) => speed_named = true,
+                _ => {}
             }
         }
+        for (k, axis) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            if w.iter().any(|(c, _)| *c == axis) {
+                // (a relative move says where an axis is only when that was known)
+                if g53 || st.absolute {
+                    unknown[k] = g53;
+                    if k < 2 {
+                        sideways[k] = g53;
+                    }
+                }
+            }
+        }
+        if !unknown[2] {
+            top = ms.last().filter(|m| m.kind == crate::job::MoveType::Rapid && !m.machine_coords).map_or(top, |m| top.max(m.to.z));
+        }
     }
-    if unknown[0] || unknown[1] {
+    if st.spindle_on && !speed_named {
+        return Vec::new(); // no speed anywhere: nobody here may invent one
+    }
+    if sideways[0] || sideways[1] {
         return Vec::new(); // sent sideways in machine coordinates: no telling where the cut goes on from
+    }
+    if !unknown[2] && (unknown[0] || unknown[1]) && (top == f64::MIN || st.pos.z < top) {
+        return Vec::new(); // down into the wood, but the file never said where on X or Y: the machine may have been jogged
+    }
+    // the same for what comes: a file that never names Y starts where the machine stands, and that is another place by now
+    let (mut open, mut motion) = ([unknown[0], unknown[1]], st.motion);
+    for l in &program[line - 1..] {
+        let w = crate::heightmap::words(l.as_ref());
+        let has = |a: char| w.iter().any(|(c, _)| *c == a);
+        let g = |n: f64| w.iter().any(|(c, v)| *c == 'G' && v.parse::<f64>() == Ok(n));
+        motion = (0..=3).find(|n| g(f64::from(*n))).unwrap_or(motion);
+        open = [open[0] && !has('X'), open[1] && !has('Y')];
+        if open == [false; 2] {
+            break;
+        }
+        if motion > 0 && has('Z') && !g(53.0) {
+            return Vec::new();
+        }
     }
     if !st.absolute {
         return Vec::new(); // relative moves: where they land depends on every move before them
@@ -999,15 +1048,26 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
     let u = if st.inches { 1.0 } else { 25.4 };
     let mut out = vec![lift.to_string(), if st.inches { "G20" } else { "G21" }.to_string(), "G90".into()];
     if st.spindle_on {
-        out.push(format!("M3 S{:.0}", if st.rpm > 0.0 { st.rpm } else { 12000.0 }));
-        out.push("G4 P3".into()); // spin up before touching material
+        out.push(format!("M{spin} S{:.0}", st.rpm));
+        if st.rpm > 0.0 {
+            out.push("G4 P3".into()); // spin up before touching material
+        }
     }
-    out.push(format!("G0 X{:.4} Y{:.4}", st.pos.x * u, st.pos.y * u));
+    out.extend([(mist, "M7"), (flood, "M8")].iter().filter(|c| c.0).map(|c| c.1.to_string()));
+    let place: String = [(unknown[0], 'X', st.pos.x), (unknown[1], 'Y', st.pos.y)].iter().filter(|a| !a.0).map(|(_, c, v)| format!(" {c}{:.4}", v * u)).collect();
+    if !place.is_empty() {
+        out.push(format!("G0{place}"));
+    }
     // after a lift in machine coordinates (G53 Z between toolpaths) the bit stays up: the height the file knew last
     // is the depth of the cut before the lift, and going back down to it met uncut wood on the way to the next cut
     if !unknown[2] {
-        out.push(format!("G0 Z{:.4}", st.pos.z.max(0.0) * u + 0.2 * u));
-        out.push(format!("G1 Z{:.4} F{:.1}", st.pos.z * u, plunge_ipm * u));
+        // fast only down to where the file itself moves fast (Z zero may be the table: 0.2 over a depth is in the board)
+        if top >= st.pos.z - 1e-6 {
+            out.push(format!("G0 Z{:.4}", top * u));
+        }
+        if top < st.pos.z - 1e-6 || st.pos.z < top - 1e-6 {
+            out.push(format!("G1 Z{:.4} F{:.1}", st.pos.z * u, plunge_ipm * u));
+        }
     }
     if st.feed > 0.0 {
         out.push(format!("F{:.1}", st.feed * u));
@@ -1039,6 +1099,31 @@ pub fn resume_preamble<S: AsRef<str>>(program: &[S], line: usize, plunge_ipm: f6
 mod tests {
     use super::*;
     use crate::gcode::parse_program;
+
+    /// Review of 2026-12-30: Z zero on the table, stopped at the first cut. The resume went fast to X0 Y0 Z0.2: into the board.
+    #[test]
+    fn a_resume_near_the_start_makes_up_no_place_height_or_speed() {
+        let p = ["G90 G20", "M3 S18000", "(cut)", "G0 Z1.55", "G0 X2 Y2", "G1 Z0.5 F20", "G1 X3 F100"];
+        let own = |p: &[&str], line| { let v = resume_preamble(p, line, 20.0, "LIFT"); v[..v.len().saturating_sub(p.len() - line + 1)].to_vec() };
+        assert!(!own(&p, 3).iter().any(|l| l.contains('Z') || l.contains('X')), "{:?}", own(&p, 3));
+        assert!(own(&p, 7).contains(&"G0 Z1.5500".to_string()) && own(&p, 7).contains(&"G1 Z0.5000 F20.0".to_string()), "{:?}", own(&p, 7));
+        // no fast move of its own: down at the plunge feed all the way
+        let slow = own(&["G90 G20 M3 S9000", "G1 X1 Y1 F50", "G1 Z0.5 F20", "G1 X3 F100", "G1 X4"], 5);
+        assert!(!slow.is_empty() && !slow.iter().any(|l| l.starts_with("G0 Z")), "{slow:?}");
+        // Y was never named, and the machine may have been jogged since
+        let groove = ["G20 G90", "M3 S9000", "G0 Z0.2", "G1 Z-0.1 F20", "G1 X10 F60", "G1 X0"];
+        assert!(own(&groove, 6).is_empty() && own(&groove, 4).is_empty());
+        assert!(own(&["G20 G91 M3 S9000", "G0 Z0.5", "G90", "G0 X1 Y1", "G1 X3 F60"], 5).iter().all(|l| !l.contains('Z')));
+        // up at the file's own height: there at once, not at the plunge feed
+        let up = own(&["G20 G90 M3 S9000", "G0 Z1", "G0 X1 Y1", "G0 X2"], 4);
+        assert!(up.contains(&"G0 Z1.0000".to_string()) && !up.iter().any(|l| l.starts_with("G1 Z")), "{up:?}");
+        // the way round, the speed and the coolant are the file's
+        let m4 = own(&["G20 G90", "M4 S10000", "M8", "G0 X1 Y1 Z0.2", "G1 Z-0.1 F20", "G1 X3 F60"], 6);
+        assert!(m4.contains(&"M4 S10000".to_string()) && m4.contains(&"M8".to_string()), "{m4:?}");
+        let pen = own(&["G20 G90", "M3 S0", "G0 X1 Y1 Z0.2", "G1 Z-0.1 F20", "G1 X3 F60"], 5);
+        assert!(pen.contains(&"M3 S0".to_string()) && !pen.iter().any(|l| l.starts_with("G4")), "{pen:?}");
+        assert!(own(&["G20 G90", "M3", "G0 X1 Y1 Z0.2", "G1 Z-0.1 F20", "G1 X3 F60"], 5).is_empty());
+    }
 
     /// Hunt before 1.0 (2026-12-25): a file that lifts in machine coordinates between toolpaths (G53 G0 Z…). Resumed
     /// just after the lift, the bit went back down to the last cut's depth and the file's next rapid ran at that depth.

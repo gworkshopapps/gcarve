@@ -28,15 +28,45 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
 
 /// `key` is a file name like "tools.json"; env `<APP>_<KEY>_FILE` (desktop) overrides the path, as the Qt app does for tools.
 pub fn load(key: &str) -> Option<String> {
+    try_load(key).ok().flatten()
+}
+
+/// It is there, but could not be opened (another program holds it, no permission): nobody knows what is in it, so nothing
+/// may be written over it.
+#[derive(Debug, PartialEq)]
+pub struct Held;
+
+/// None = not there, or no text at all (`keep_unreadable` puts such a file aside before it is written anew)
+pub fn try_load(key: &str) -> Result<Option<String>, Held> {
+    if HELD.with_borrow_mut(|h| h.iter_mut().find(|h| h.0 == key && h.1 > 0).map(|h| h.1 -= 1).is_some()) {
+        return Err(Held);
+    }
+    if let Some(kept) = MEMORY.with_borrow(|m| m.as_ref().map(|m| m.get(key).cloned())) {
+        return Ok(kept);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let p = path_for(key)?;
+        let Some(p) = path_for(key) else { return Ok(None) };
         // (Notepad saves a byte-order mark in front: with it the file read as no JSON at all)
-        std::fs::read_to_string(p).ok().map(|s| s.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(s))
+        let mut text = std::fs::read_to_string(&p);
+        for _ in 0..4 {
+            // Windows: a virus scanner or a backup holds the file for a moment (writing waits for them, too)
+            if !cfg!(windows) || text.as_ref().map_or_else(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData), |_| true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            text = std::fs::read_to_string(&p);
+        }
+        match text {
+            Ok(s) => Ok(Some(s.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(s))),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData) => Ok(None),
+            Err(_) => Err(Held),
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        web_sys::window()?.local_storage().ok()??.get_item(&format!("{}.{key}", app().to_lowercase())).ok()?
+        let store = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).ok_or(Held)?;
+        store.get_item(&format!("{}.{key}", app().to_lowercase())).map_err(|_| Held)
     }
 }
 
@@ -45,6 +75,30 @@ static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// Stop writing preferences (tests and smoke runs that press every button must not change this computer's settings).
 pub fn freeze() {
     FROZEN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Vec<(String, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static REFUSED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static MEMORY: std::cell::RefCell<Option<std::collections::HashMap<String, String>>> = const { std::cell::RefCell::new(None) };
+}
+/// Tests of what is kept between starts: from here on this thread's settings live in memory, empty to begin with.
+pub fn in_memory() {
+    MEMORY.set(Some(Default::default()));
+}
+
+/// Tests: another program holds this setting for the next `times` reads.
+pub fn hold_in_memory(key: &str, times: u32) {
+    HELD.set(vec![(key.into(), times)]);
+}
+
+/// Tests: these settings can't be written (a full disk, a read-only file).
+pub fn refuse_in_memory(keys: &[&str]) {
+    REFUSED.set(keys.iter().map(|k| k.to_string()).collect());
+}
+/// Tests with several computers in one program: this thread's settings changed for another computer's.
+pub fn swap_memory(with: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    MEMORY.replace(Some(with)).unwrap_or_default()
 }
 
 /// true after `freeze`: also no pickers, downloads, browsers or other programs (UI tests press every button)
@@ -71,7 +125,8 @@ pub fn keep_unreadable(key: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn keep_unreadable_at(p: &std::path::Path) -> bool {
     let Ok(bytes) = std::fs::read(p) else { return false };
-    let text = String::from_utf8_lossy(&bytes);
+    // (saved in another encoding, "Ø6" in ANSI: `load` reads nothing of it, so it has to count as unreadable here too)
+    let text = std::str::from_utf8(&bytes).unwrap_or_default();
     if serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).is_ok() {
         return false;
     }
@@ -90,6 +145,9 @@ mod unreadable_tests {
         std::fs::write(&p, "{\"tools\": [{\"name\": \"My 1/4 in\",]}").unwrap(); // a slip of the hand
         assert!(super::keep_unreadable_at(&p));
         assert!(std::fs::read_to_string(dir.join("tools.json.bad")).unwrap().contains("My 1/4 in"));
+        std::fs::write(&p, b"{\"tools\":[{\"name\":\"\xd86 mm\"}]}").unwrap(); // good, but in ANSI
+        std::fs::remove_file(dir.join("tools.json.bad")).unwrap();
+        assert!(super::keep_unreadable_at(&p) && dir.join("tools.json.bad").exists());
         std::fs::write(&p, "\u{feff}{\"tools\": []}").unwrap(); // good, with Notepad's mark in front
         std::fs::remove_file(dir.join("tools.json.bad")).unwrap();
         assert!(!super::keep_unreadable_at(&p) && !dir.join("tools.json.bad").exists());
@@ -99,6 +157,12 @@ mod unreadable_tests {
 
 /// `save`, and whether it was written (the browser's storage and a disk can be full)
 pub fn try_save(key: &str, text: &str) -> bool {
+    if REFUSED.with_borrow(|r| r.iter().any(|k| k == key)) {
+        return false;
+    }
+    if MEMORY.with_borrow_mut(|m| m.as_mut().map(|m| m.insert(key.into(), text.into())).is_some()) {
+        return true;
+    }
     if FROZEN.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
@@ -230,6 +294,9 @@ fn path_for(key: &str) -> Option<std::path::PathBuf> {
 }
 
 pub fn remove(key: &str) {
+    if MEMORY.with_borrow_mut(|m| m.as_mut().map(|m| m.remove(key)).is_some()) {
+        return;
+    }
     if FROZEN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }

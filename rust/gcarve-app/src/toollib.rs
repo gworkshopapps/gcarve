@@ -8,45 +8,76 @@ use gcarve_core::document::{Tool, ToolType};
 use gcarve_core::project::{tool_library_from_json, tool_library_to_json};
 use serde_json::Value;
 
-const KEY: &str = "tools.json";
+pub const KEY: &str = "tools.json";
 
 pub fn load() -> Vec<Tool> {
     tool_library_from_json(&crate::store::load(KEY).unwrap_or_default())
 }
 
-pub fn save(tools: &[Tool]) {
-    crate::library::bits_changed(&load(), tools);
-    store(tools);
+/// The library file read once, changed and written. False = nothing was changed: it could not be opened or written (said
+/// by `App::sync_library`). Four stock bits and the change over a library nobody could read was the end of it.
+pub fn change(f: impl FnOnce(&mut Vec<Tool>)) -> bool {
+    let Ok(text) = crate::store::try_load(KEY) else { return crate::library::not_saved() };
+    crate::library::forget_unread("bits", text.as_deref());
+    let before = tool_library_from_json(text.as_deref().unwrap_or_default());
+    let mut tools = before.clone();
+    f(&mut tools);
+    crate::library::bits_changed(&before, &tools);
+    store(&tools) || crate::library::not_saved()
 }
 
-/// The file alone (`save` also notes what changed on this device).
-pub fn store(tools: &[Tool]) {
+#[cfg(test)]
+pub fn save(tools: &[Tool]) {
+    change(|l| *l = tools.to_vec());
+}
+
+/// The file alone (`change` also notes what changed on this device). False = it could not be written.
+pub fn store(tools: &[Tool]) -> bool {
     crate::store::keep_unreadable(KEY);
-    crate::store::save(KEY, &tool_library_to_json(tools));
+    let written = crate::store::try_save(KEY, &tool_library_to_json(tools));
     crate::library::touched(); // goes up to the account (App::sync_library)
+    written
 }
 
 /// The Tool Library edits the open project's bits: only what changed there goes into the saved library. (The project's
 /// whole list used to replace it: one edit in somebody else's project, and every bit of one's own was gone.)
-pub fn save_changes(before: &[Tool], after: &[Tool]) {
-    let mut lib = load();
-    apply_changes(&mut lib, before, after);
-    save(&lib);
+pub fn save_changes(before: &[Tool], after: &[Tool]) -> bool {
+    change(|lib| apply_changes(lib, before, after, |t| &t.name, false))
 }
 
-fn apply_changes(lib: &mut Vec<Tool>, before: &[Tool], after: &[Tool]) {
-    let mut put = |name: &str, t: &Tool| match lib.iter_mut().find(|x| x.name == name) {
-        Some(x) => *x = t.clone(),
+/// (the custom machines too: library.rs) `beside`: a new one goes beside another of its name that `before` didn't show.
+/// Not so a bit: the library's own stays, with the feeds the person gave it.
+pub fn apply_changes<T: Clone + PartialEq>(lib: &mut Vec<T>, before: &[T], after: &[T], name_of: impl Fn(&T) -> &str, beside: bool) {
+    // the very same one first: two may have one name
+    let place = |lib: &[T], t: &T| lib.iter().position(|x| x == t).or_else(|| lib.iter().position(|x| name_of(x) == name_of(t)));
+    let put = |lib: &mut Vec<T>, was: &T, t: &T| match place(lib, was) {
+        Some(k) => lib[k] = t.clone(),
         None => lib.push(t.clone()),
     };
     if before.len() == after.len() {
         // edited, perhaps renamed: found by the name it had
-        before.iter().zip(after).filter(|(b, a)| b != a).for_each(|(b, a)| put(&b.name, a));
+        before.iter().zip(after).filter(|(b, a)| b != a).for_each(|(b, a)| put(lib, b, a));
         return;
     }
-    after.iter().filter(|t| !before.contains(t)).for_each(|t| put(&t.name, t));
-    for b in before.iter().filter(|b| !after.iter().any(|a| a.name == b.name)) {
-        lib.retain(|x| x.name != b.name);
+    let named = |l: &[T], t: &T| l.iter().filter(|x| name_of(x) == name_of(t)).count();
+    // each of `after` is one of `before`, or new or edited; twins count one by one
+    let mut fresh = after.to_vec();
+    let lost: Vec<&T> = before.iter().filter(|b| fresh.iter().position(|a| a == *b).map(|k| fresh.remove(k)).is_none()).collect();
+    // deletions first: an edited twin has another's place otherwise
+    for (i, b) in lost.iter().enumerate() {
+        let taken = lost[..i].iter().filter(|x| name_of(x) == name_of(b)).count();
+        if named(after, b) + taken < named(before, b) {
+            if let Some(k) = place(lib, b) {
+                lib.remove(k);
+            }
+        }
+    }
+    for t in &fresh {
+        if named(after, t) <= named(before, t) {
+            put(lib, t, t);
+        } else if named(before, t) > 0 || !lib.contains(t) && (beside || named(lib, t) == 0) {
+            lib.push(t.clone());
+        }
     }
 }
 
@@ -166,7 +197,7 @@ mod tests {
         let lib = vec![t("A", 2), t("B", 2), t("C", 2)];
         let run = |before: &[Tool], after: &[Tool]| {
             let mut l = lib.clone();
-            apply_changes(&mut l, before, after);
+            apply_changes(&mut l, before, after, |t| &t.name, false);
             names(&l)
         };
         assert_eq!(run(&[t("X", 2)], &[t("X", 3)]), "A2 B2 C2 X3", "a new bit's edit");
@@ -175,6 +206,20 @@ mod tests {
         assert_eq!(run(&[t("X", 2), t("B", 2)], &[t("X", 2)]), "A2 C2", "deleted");
         assert_eq!(run(&[t("X", 2)], &[t("X", 2), t("X copy", 2)]), "A2 B2 C2 X copy2", "duplicated");
         assert_eq!(run(&lib, &[t("A", 2), t("C", 2)]), "A2 C2");
+        assert_eq!(run(&[t("X", 2)], &[t("X", 2), t("B", 2)]), "A2 B2 C2", "added to a project, and the library has it");
+        assert_eq!(run(&[t("X", 2)], &[t("X", 2), t("B", 9)]), "A2 B2 C2", "… with the person's own feeds");
+        // twins
+        let twins = |lib: &[Tool], before: &[Tool], after: &[Tool]| {
+            let mut l = lib.to_vec();
+            apply_changes(&mut l, before, after, |t| &t.name, true);
+            names(&l)
+        };
+        let two = [t("X", 1), t("X", 2)];
+        assert_eq!(twins(&two, &two, &[t("X", 20)]), "X20", "one deleted, the other edited");
+        assert_eq!(twins(&two, &two, &two[..1]), "X1");
+        assert_eq!(twins(&[t("X", 1), t("X", 1)], &[t("X", 1), t("X", 1)], &[t("X", 1)]), "X1", "the very same twice");
+        assert_eq!(twins(&two, &two, &[]), "");
+        assert_eq!(twins(&[t("X", 5)], &[], &[t("X", 1)]), "X5 X1", "another computer's machine of that name stays");
     }
 
     #[test]

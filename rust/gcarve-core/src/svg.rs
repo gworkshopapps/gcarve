@@ -25,6 +25,28 @@ pub struct ImportResult {
     pub groups: Vec<u32>,
 }
 
+impl ImportResult {
+    /// Without the shapes of a damaged file whose numbers are no places ("1e999"): one of them makes every size endless.
+    pub(crate) fn sound(mut self) -> ImportResult {
+        let ok = |c: &Contour| c.nodes.iter().all(|n| [n.p, n.inh, n.out].iter().all(|p| p.x.abs() < 1e6 && p.y.abs() < 1e6));
+        let keep: Vec<bool> = self.contours.iter().map(ok).collect();
+        if keep.iter().all(|k| *k) {
+            return self;
+        }
+        let mut k = keep.iter();
+        self.contours.retain(|_| *k.next().unwrap());
+        if self.layers.len() == keep.len() {
+            let mut k = keep.iter();
+            self.layers.retain(|_| *k.next().unwrap());
+        }
+        if self.groups.len() == keep.len() {
+            let mut k = keep.iter();
+            self.groups.retain(|_| *k.next().unwrap());
+        }
+        self
+    }
+}
+
 /// A picture embedded in a drawing: the file's bytes as base64 (PNG, JPEG…) and where its corners land.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportImage {
@@ -202,12 +224,7 @@ fn attr<'a>(a: &'a Attrs, k: &str) -> &'a str {
 }
 
 fn num_attr(a: &Attrs, k: &str, def: f64) -> f64 {
-    let v = attr(a, k);
-    if v.is_empty() {
-        def
-    } else {
-        atof(v)
-    }
+    length_px(attr(a, k)).unwrap_or(def) // (width="50mm" was read as 50 px: a quarter of the size)
 }
 
 /// "12mm" -> px (1/96 in). Unitless and em are treated as px; a percentage is of the page it is shown on: no size.
@@ -219,13 +236,13 @@ fn length_px(v: &str) -> Option<f64> {
     if used == 0 {
         return None;
     }
-    let k = match &v[used..] {
+    let k = match v[used..].trim() {
         "in" => 96.0,
         "cm" => 96.0 / 2.54,
         "mm" => 96.0 / 25.4,
         "pt" => 96.0 / 72.0,
         "pc" => 16.0,
-        u if u.trim_start().starts_with('%') => return None,
+        u if u.starts_with('%') => return None,
         _ => 1.0,
     };
     Some(n * k)
@@ -610,12 +627,12 @@ fn collect_defs(text: &str) -> HashMap<String, String> {
 }
 
 pub fn import_svg(text: &str) -> ImportResult {
-    import(text, false)
+    import(text, false).sound()
 }
 
 /// As `import_svg`, with `<text>` returned in `texts` (position, size, anchor; fonts and rotation are not read).
 pub fn import_svg_with_text(text: &str) -> ImportResult {
-    import(text, true)
+    import(text, true).sound()
 }
 
 fn import(text: &str, keep_text: bool) -> ImportResult {
@@ -808,6 +825,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shapes_with_units_have_their_size() {
+        let w = |s: &str| crate::geom::bounds(&import_svg(&format!(r#"<svg width="200mm" height="100mm">{s}</svg>"#)).contours[0]).w();
+        assert!((w(r#"<rect x="10mm" y="10mm" width="50mm" height="20mm"/>"#) - 50.0 / 25.4).abs() < 1e-6);
+        assert!((w(r#"<circle cx="3in" cy="1in" r="5 mm"/>"#) - 10.0 / 25.4).abs() < 1e-3);
+        assert!((w(r#"<rect x="0" y="0" width="96" height="48"/>"#) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn prefixed_hidden_and_defined_only_shapes_still_come_in() {
         let p = "<path d=\"M0 0 L10 0 L10 10 Z\"/>";
         let prefixed = "<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><svg:g><svg:path d=\"M0 0 L10 0 L10 10 Z\"/></svg:g></svg:svg>";
@@ -833,20 +858,33 @@ mod tests {
     }
 }
 
+/// The layers of an export with a name each that the format can hold; two that would get the same one ("切割" and "雕刻" were
+/// both "__") are told apart.
+pub(crate) fn layer_names<'a>(items: &[(&Contour, &'a str)], holds: impl Fn(char) -> bool, same: impl Fn(&str, &str) -> bool) -> Vec<(&'a str, String)> {
+    let mut out: Vec<(&str, String)> = Vec::new();
+    for (_, l) in items {
+        if out.iter().any(|(n, _)| n == l) {
+            continue;
+        }
+        let name: String = l.chars().map(|c| if holds(c) || c == '-' || c == '_' { c } else { '_' }).collect();
+        let mut own = name.clone();
+        let mut n = 2;
+        while !l.is_empty() && out.iter().any(|(o, x)| !o.is_empty() && same(x, &own)) {
+            own = format!("{name}_{n}");
+            n += 1;
+        }
+        out.push((l, own));
+    }
+    out
+}
+
 /// Vectors as an SVG drawing: real size in inches (`w` x `h` = the board), Y flipped to SVG's top-down, curves kept
 /// as cubic Béziers, one `<g id="layer">` per layer name (the importer reads those back as layers).
 pub fn export_svg(items: &[(&Contour, &str)], w: f64, h: f64) -> String {
     let n = |v: f64| { let s = format!("{v:.4}"); s.trim_end_matches('0').trim_end_matches('.').to_string() };
     let p = |q: Pt| format!("{} {}", n(q.x), n(h - q.y));
-    let mut layers: Vec<&str> = Vec::new();
-    for (_, l) in items {
-        if !layers.contains(l) {
-            layers.push(l);
-        }
-    }
     let mut out = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}in\" height=\"{}in\" viewBox=\"0 0 {} {}\">\n", n(w), n(h), n(w), n(h));
-    for layer in layers {
-        let id: String = layer.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    for (layer, id) in layer_names(items, char::is_alphanumeric, |a, b| a == b) {
         out += &if id.is_empty() { "<g fill=\"none\" stroke=\"#000\" stroke-width=\"0.01\">\n".to_string() } else { format!("<g id=\"{id}\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.01\">\n") };
         for (c, _) in items.iter().filter(|(_, l)| *l == layer) {
             if c.nodes.is_empty() {

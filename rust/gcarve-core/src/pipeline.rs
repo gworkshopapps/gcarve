@@ -84,6 +84,9 @@ pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
     let (cr, _) = class_chip(t, &doc.material.kind, class);
     let chip = (cr.lo + cr.hi) / 2.0;
     s.stepdown = (s.stepdown * kd * 1000.0).round() / 1000.0;
+    if t.cut_length > 0.0 && t.kind != crate::document::ToolType::VBit {
+        s.stepdown = s.stepdown.min(t.cut_length); // a 1 in surfacing cutter has 1/4 in of edge
+    }
     let flutes = f64::from(t.flutes.max(1));
     let feed = (f64::from(s.rpm) * flutes * chip).min(max_feed);
     if (feed - s.feed_xy).abs() > 0.5 {
@@ -295,6 +298,9 @@ pub fn regenerate_beside(doc: &Document, want: &dyn Fn(usize) -> bool, held: usi
                     let earlier: Vec<crate::relief::Earlier> = doc.ops[..i]
                         .iter()
                         .filter(|o| o.kind == OpType::Relief && (o.relief == op.relief || o.relief == all || op.relief == all))
+                        // one that took the steep sides only, or the model's outline only, left the rest standing: what it
+                        // did cut is cut again rather than something forgotten
+                        .filter(|o| !o.waterline && (o.relief_area != 1 || op.relief_area == 1))
                         .filter(|o| (o.sheet_scope < 0 || o.sheet_scope == doc.active_sheet) && o.tool >= 0 && (o.tool as usize) < doc.tools.len())
                         .map(|o| crate::relief::Earlier { tool: tool_for_cut(doc, o.tool as usize), boundary: doc.contours_of(&doc.op_shape_ids(o)) })
                         .collect();
@@ -481,13 +487,13 @@ pub fn setup_sheet_picked(
         cam::merge_jobs(&mut jobs);
     }
     jobs.iter_mut().for_each(|j| j.a_axis = doc.material.rotary.is_some());
+    let mut raise = 0.0;
     if air_cut_raise > 0.0 {
         // never less than what clears the thickest board: a smaller typed raise cut wood under a header that says
         // the bit stays above it
-        cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
+        raise = cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     }
     if pick.max_minutes > 0.0 {
-        let raise = if air_cut_raise > 0.0 { air_cut_raise.max(self::air_cut_raise(doc)) } else { 0.0 };
         let mut left = counts.iter().scan(0, |a, n| { *a += n; Some(*a) }).collect::<Vec<usize>>(); // jobs up to the end of each page
         let (parts, _) = crate::split::split_jobs(jobs, !post.tool_change.is_empty(), pick.max_minutes, motion(doc), raise);
         for end in &mut left {
@@ -523,6 +529,12 @@ pub fn active_post(doc: &Document, user_posts: &dyn Fn(&str) -> Option<PostDef>)
     user_posts(&doc.material.post).unwrap_or_else(|| find_post("wincnc-single").cloned().expect("wincnc-single"))
 }
 
+/// The drawing's style isn't on this computer and `post` (from `active_post`) stands in for it: (its id, the other's name)
+pub fn post_missing(doc: &Document, post: &PostDef) -> Option<(String, String)> {
+    let id = &doc.material.post;
+    (post.id != *id && !id.is_empty()).then(|| (id.clone(), post.name.clone()))
+}
+
 /// The posted files, each with the jobs in it. A tool-change post writes one file for all the jobs of a board: a new
 /// sheet, tile or inlay plug, or another work offset (another station), starts a new file, so a running program never
 /// goes on to a board that isn't there.
@@ -553,7 +565,8 @@ fn post_part(jobs: &[Job], post: &PostDef, at: usize) -> Vec<(PostOutput, std::o
     files.into_iter().enumerate().map(|(i, f)| (f, if each { at + i..at + i + 1 } else { at..at + jobs.len() })).collect()
 }
 
-/// The usual height of an air cut or ghost run: over the thickest sheet, all sheets being raised alike.
+/// The usual height of an air cut or ghost run: over the thickest sheet, all sheets being raised alike. (`cam::make_air_cut`
+/// goes higher when a move is deeper than that.)
 pub fn air_cut_raise(doc: &Document) -> f64 {
     doc.sheets.iter().map(cam::air_cut_raise).fold(cam::air_cut_raise(&doc.material), f64::max)
 }
@@ -693,7 +706,14 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
     });
     safety.extend(others);
     safety.extend(crate::plasma::post_issues(&jobs, post));
-    if post.controller == "Vectric .pp" && !crate::postdef::starts_spindle(post) && jobs.iter().any(|j| j.rpm > 0) {
+    // a style of the user's own: tried on a small job, because Simulate shows the toolpaths and not what the file says
+    if post.controller == "Vectric .pp" && post.translated < crate::postdef::PP_TRANSLATION {
+        safety.push(format!("The G-code style \"{}\" was made from its .pp file by an older GCarve that made mistakes (feeds, lines after arcs, comments). Upload the .pp file again before you cut.", post.name));
+    } else if !crate::postdef::post_library().iter().any(|b| b.id == post.id) {
+        safety.extend(crate::postdef::style_faults(post).into_iter().map(|f| format!("The G-code style \"{}\": {f}. Simulate doesn't show this. Look at the file before you cut, or choose another style.", post.name)));
+    }
+    let own = post.plasma.is_empty() && !crate::postdef::post_library().iter().any(|b| b.id == post.id);
+    if own && !crate::postdef::starts_spindle(post) && jobs.iter().any(|j| j.rpm > 0) {
         // uploaded before 2026-12-23 the block that does it was left out; some makers' posts really have none
         safety.push(format!("The G-code style \"{}\" never switches the spindle on. Upload its .pp file again, or start the spindle by hand.", post.name));
     }
@@ -718,12 +738,13 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
             safety.push("Tiling doesn't apply to a rotary job: the files are NOT tiled.".into());
         }
     }
+    let mut raise = 0.0;
     if ghost {
-        cam::make_ghost(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
+        raise = cam::make_ghost(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     } else if air_cut_raise > 0.0 {
         // never less than what clears the thickest board: a smaller typed raise cut wood under a header that says
         // the bit stays above it
-        cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
+        raise = cam::make_air_cut(&mut jobs, air_cut_raise.max(self::air_cut_raise(doc)));
     }
     if let Some(t) = tiling.filter(|_| doc.material.rotary.is_none()) {
         if doc.material.origin != 0 {
@@ -737,7 +758,6 @@ pub fn export_picked(doc: &Document, gen: &Generated, project: &str, timestamp: 
     let mo = motion(doc);
     if pick.max_minutes > 0.0 {
         // (after the raise and the tiles: each of their files is split like any other)
-        let raise = if ghost || air_cut_raise > 0.0 { air_cut_raise.max(self::air_cut_raise(doc)) } else { 0.0 };
         let (parts, whole) = crate::split::split_jobs(jobs, !post.tool_change.is_empty(), pick.max_minutes, mo, raise);
         jobs = parts.into_iter().map(|p| p.1).collect();
         safety.extend(whole);

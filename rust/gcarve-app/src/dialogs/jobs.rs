@@ -33,7 +33,6 @@ impl JobsDialog {
             Create(String),
             Root,
             Status(PathBuf, String),
-            Notes(PathBuf, String),
             ExportAll(PathBuf),
             NewProject(PathBuf, String),
             Add(PathBuf),
@@ -42,6 +41,8 @@ impl JobsDialog {
             Reveal(PathBuf),
         }
         let mut act: Option<Act> = None;
+        // (apart from `act`: the click that leaves the box is a button's click, too)
+        let mut notes_typed: Option<(PathBuf, String)> = None;
         let jobs: &Jobs = host.jobs;
         self.current = self.current.min(jobs.jobs.len().saturating_sub(1));
         let job = jobs.jobs.get(self.current).cloned();
@@ -128,7 +129,7 @@ impl JobsDialog {
                     if r.lost_focus() {
                         ui.data_mut(|d| d.remove_temp::<String>(nid));
                         if notes != j.notes {
-                            act = Some(Act::Notes(j.path.clone(), notes));
+                            notes_typed = Some((j.path.clone(), notes));
                         }
                     } else if r.has_focus() {
                         ui.data_mut(|d| d.insert_temp(nid, notes));
@@ -232,6 +233,13 @@ impl JobsDialog {
             }
         }
         let jobs: &mut Jobs = host.jobs;
+        let mut notes_lost = None;
+        if let Some((p, s)) = notes_typed {
+            notes_lost = jobs.set_meta(&p, "notes", &s).err();
+            if let Some(e) = &notes_lost {
+                *host.message = e.clone(); // (Open closes this window)
+            }
+        }
         match act {
             Some(Act::Create(name)) => {
                 if let Some(p) = jobs.create(&name) {
@@ -244,8 +252,7 @@ impl JobsDialog {
                     jobs.set_root(d);
                 }
             }
-            Some(Act::Status(p, s)) => jobs.set_meta(&p, "status", &s),
-            Some(Act::Notes(p, s)) => jobs.set_meta(&p, "notes", &s),
+            Some(Act::Status(p, s)) => jobs.set_meta(&p, "status", &s).unwrap_or_else(|e| self.note = e),
             Some(Act::ExportAll(p)) => self.note = jobs.export_job(&p, host.posts),
             Some(Act::Export(p)) => self.note = jobs.export_project(&p, host.posts),
             Some(Act::Reveal(p)) => Jobs::reveal(&p),
@@ -268,6 +275,9 @@ impl JobsDialog {
                 return false;
             }
             _ => {}
+        }
+        if let Some(e) = notes_lost {
+            self.note = format!("{e}\n{}", self.note).trim_end().to_string();
         }
         open
     }

@@ -23,9 +23,9 @@ def keys():
     for crate in ("gcarve-app", "gcarve-ui"):
         for p in sorted((ROOT / crate / "src").rglob("*.rs")):
             src = p.read_text()
-            at = src.find("\n#[cfg(test)]")
-            if at > 0:
-                src = src[:at]
+            at = re.search(r"\n#\[cfg\((?:all\()?test[^\n]*\n(?:pub(?:\(crate\))? )?mod ", src)  # (a test-only line may stand anywhere)
+            if at:
+                src = src[:at.start()]
             found = [lit(m.group(1) or m.group(2)) for m in CALL.finditer(src)]
             for m in TABLE.finditer(src):
                 # ENGINE_TEXT also holds single lowercase words (material classes inside the feed advice)

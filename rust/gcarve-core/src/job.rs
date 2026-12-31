@@ -44,12 +44,15 @@ pub struct Toolpath {
     /// A 3D toolpath: its bit cuts from above everywhere, so it may be lifted out and let down again anywhere along the
     /// cut (a long file in parts). Not so in a keyhole or T-slot, a thread, or a cut with cutter compensation.
     pub from_above: bool,
+    /// Every stretch counts on the ones before it (adaptive clearing): the order of the cuts is part of the plan and is
+    /// never changed for a shorter way.
+    pub planned: bool,
 }
 
 /// No bit override by default (`tool` -1 = the operation's bit): 0 would send the moves to the first bit's file.
 impl Default for Toolpath {
     fn default() -> Self {
-        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0, plug: false, from_above: false }
+        Toolpath { name: String::new(), tool: -1, feed_xy: 0.0, feed_z: 0.0, moves: Vec::new(), comp: 0, plug: false, from_above: false, planned: false }
     }
 }
 

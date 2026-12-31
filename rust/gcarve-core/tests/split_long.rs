@@ -83,7 +83,10 @@ fn check(who: &str, d: &Document, post: &PostDef, max: f64, raise: f64, tiling: 
                 }
                 let mut next = at;
                 while w.get(next).is_some_and(|x| x.1[2] >= top - 1e-6 && x.0[2] >= top - 1e-6 && !near(&x.1, &m.1)) { next += 1; } // travel the parts do in their own way
-                if w.get(next).is_some_and(|x| near(&x.1, &m.1) && (x.2 == m.2) && (near(&x.0, &m.0) || !deep)) {
+                // the one file's own way down, from the part's higher lift: no faster than there
+                let straight = |x: &M| (x.0[0] - x.1[0]).hypot(x.0[1] - x.1[1]) < 2e-3 && x.0[2] >= top - 1e-6;
+                let its_own = |x: &M| straight(x) && straight(m) && m.0[2] >= x.0[2] - 1e-6 && m.3 <= x.3 + 0.1;
+                if w.get(next).is_some_and(|x| near(&x.1, &m.1) && (x.2 == m.2) && (near(&x.0, &m.0) || !deep || its_own(x))) {
                     at = next + 1;
                 } else if deep && !m.2 {
                     let down = (m.0[0] - m.1[0]).hypot(m.0[1] - m.1[1]) < 2e-3;

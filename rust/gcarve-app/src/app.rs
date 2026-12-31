@@ -43,6 +43,9 @@ struct ExportDlg {
     /// (tools, toolpaths) per file
     plan: Vec<(String, String)>,
     issues: Vec<String>,
+    /// the drawing (`Canvas::rev`) the plan and the safety list were made from, and its toolpaths
+    rev: u64,
+    listed: Vec<gcarve_core::document::Op>,
     /// also write <project>_setup.html (the printable job sheet)
     sheet: bool,
     /// web: several files go into one .zip
@@ -169,8 +172,12 @@ pub struct App {
     message_seen: (String, f64),
     /// the shared item being fetched: taken off the account's list once it is here
     share_taking: i64,
-    /// answers to that upload so far (`Reply::LibrarySaved`)
-    lib_taken: u8,
+    /// bits, machines: something may have to go up; an upload is on its way; how often in a row the account had a newer one
+    lib_sync: [(bool, bool, u8); 2],
+    /// the server counts the lists: nothing goes up any more without the number it was made from
+    lib_counts: bool,
+    /// asked for the account's lists once more, because nothing counted as agreed any more
+    lib_asked: bool,
     /// Shared with me: waiting shares, window open
     shares: Vec<crate::cloud::ShareInfo>,
     shares_open: bool,
@@ -260,6 +267,8 @@ pub struct App {
     quitting: bool,
     /// drawings (as they were) Discard was pressed for in this quit
     quit_discard: Vec<(u64, u64)>,
+    /// drawings whose save waits until the one of another tab with the same project is answered
+    cloud_wait: Vec<u64>,
     quit_frame: u64,
     /// a quit asked for while something was still being saved: when it began (egui time); it goes on once the save lands
     quit_wait: Option<f64>,
@@ -335,7 +344,7 @@ impl App {
         }
         gcarve_ui::help::set_download_page("https://gcarve.app/download/");
         gcarve_ui::help::set_self_install(true); // Install update puts the new version in place of this one and restarts
-        let mut app = App { quit_discard: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, message_seen: Default::default(), share_taking: 0, lib_taken: 0, shares: Vec::new(), shares_open: false,
+        let mut app = App { quit_discard: Vec::new(), cloud_wait: Vec::new(), mcp: Default::default(), files, mode, canvas: new_canvas(&prefs), left_open: ui_state.tool_rail, right_open: ui_state.side_panel, status: String::new(), message: i18n::t("Open a VCarve project (.crv), an SVG, DXF or PDF, or draw with R / E / P.").into(), name: i18n::t("Untitled").into(), shell: Shell::new(), frame: 0, gen: None, gen_rev: 0, gen_cov: Vec::new(), edit_seen: (0, None), edit_at: 0.0, show_paths: shot || crate::store::load("show-paths").as_deref() != Some("0"), all_paths: std::env::var("GCARVE_ALL_PATHS").map_or(shot || crate::store::load("design-all-paths").as_deref() == Some("1"), |v| v == "1"), lib_ready: false, lib_pushed: 0, share_no: 0, message_seen: Default::default(), share_taking: 0, lib_sync: Default::default(), lib_counts: false, lib_asked: false, shares: Vec::new(), shares_open: false,
             share_project: None, gen_draft: None, export: None, send_ask: None, cloud: Cloud::new(), cloud_rev: 0, refused: Vec::new(), reopen: None, cloud_id: String::new(), account: Default::default(), help: Default::default(), movie: std::env::var("GCARVE_MOVIE").ok().map(|d| (d.into(), 0, std::env::var("GCARVE_MOVIE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(600), false)), projects: Default::default(), dialogs: Dialogs::default(), select_all_on_load: false, prev_tool: Tool::Select, dev_measure: false,
             prefs_seen: prefs.synced.clone(), prefs_push_at: None, prefs_from_server: false,
             cam: CamDialogs { prefs, ..Default::default() }, posts: UserPosts::load(), templates: Default::default(), player: Player::default(), view3d: View3d::load(shot), model_view: View3d::load(true), model_player: Player::default(), model_key: 0, sim_wait: false, all_sheets: !shot && crate::store::load("all-sheets").as_deref() == Some("1") || std::env::var("GCARVE_ALL_SHEETS").is_ok(), opening: Vec::new(), open_wait: false, gen_step: None, gen_job: None, gen_bg_off: false, gen_bg_test: false, puck_tried: shot, puck_filter: Default::default(), puck_trace: Default::default(), view_3d: false, watch_pending: false, show_sim: false, shot, pending_dialog: String::new(), recover: if shot { None } else { claim_recover(); crate::recover::load() }, recover_at: None, recover_rev: 0, recover_took: 0.0, recover_kept: 0, last_dirty: false, last_open: false,
@@ -600,7 +609,9 @@ impl App {
     fn open_target(&mut self) {
         // an empty drawing that is a saved file or an account project is not free either: the next thing opened
         // kept its path, and Save wrote the new drawing over that file
-        if !DocState::blank(&self.canvas) || self.project_path.is_some() || !self.cloud_id.is_empty() {
+        // (nor is one whose first save is on its way: the answer's id and name went to what was opened in its place)
+        let going_up = self.cloud.busy > 0 && self.cloud_saving.iter().any(|s| s.doc == self.doc_id);
+        if !DocState::blank(&self.canvas) || self.project_path.is_some() || !self.cloud_id.is_empty() || going_up {
             self.new_tab();
         }
     }
@@ -721,6 +732,7 @@ impl App {
         id.clear();
         *rev = 0;
         self.refused.retain(|r| r.doc != doc);
+        self.cloud_wait.retain(|d| *d != doc);
         self.cloud_saving.iter_mut().filter(|s| s.doc == doc).for_each(|s| s.doc = 0); // its answer is no longer about this one
     }
 
@@ -1964,7 +1976,8 @@ impl eframe::App for App {
                 Reply::Stale { id, rev, updated, gone } => self.cloud_refused(&id, rev, updated, gone),
                 Reply::Versions { id, list } => self.projects.on_versions(id, list),
                 Reply::VersionData { name, json } => match project::load_project(&json) {
-                    Ok(d) => {
+                    Ok(mut d) => {
+                        dialogs::relief::rehydrate(&mut d);
                         self.open_copy(d, &name);
                         self.message = i18n::tf("Opened an earlier version of “{name}” as a copy", &[("name", &name)]);
                     }
@@ -1982,15 +1995,32 @@ impl eframe::App for App {
                 Reply::Templates(list) => self.templates.on_list(list.into_iter().map(|p| p.id).collect()),
                 Reply::TemplateData { id, json } => self.templates.on_data(id, &json),
                 Reply::TemplatesChanged => self.templates.reload(),
-                Reply::LibrarySaved => {
-                    self.lib_taken += 1; // bits and machines go up one by one: taken when both are
-                    if self.lib_taken == 2 && crate::library::rev() == self.lib_pushed {
-                        crate::library::sent();
+                Reply::LibrarySaved { who, kind, list, rev } => {
+                    if self.cloud.user.as_ref().is_some_and(|u| u.email == who) {
+                        self.lib_counts |= rev.is_some();
+                        // (not when the agreed list was forgotten while this was on its way: this one is older than that)
+                        if rev.is_none() || crate::library::base(&who, &kind).is_some() {
+                            crate::library::account_took(&who, &kind, list, rev);
+                            self.lib_asked = false;
+                        }
                     }
+                    self.lib_answered(&who, &kind, false);
                 }
-                Reply::Library { bits, machines } => {
-                    let who = self.cloud.user.as_ref().map(|u| u.email.clone()).unwrap_or_default();
-                    crate::library::merge_from_account(&who, bits.as_ref(), machines.as_ref());
+                // another computer was faster: its list and this one's together go up again
+                Reply::LibraryStale { who, l } => {
+                    if self.cloud.user.as_ref().is_some_and(|u| u.email == who) {
+                        self.lib_merge(&who, &l);
+                    }
+                    self.lib_answered(&who, &l.kind, true);
+                }
+                // (asked for by somebody who has signed out since)
+                Reply::Library { who, .. } if self.cloud.user.as_ref().is_none_or(|u| u.email != who) => {}
+                Reply::Library { who, kinds } => {
+                    self.lib_counts = kinds.iter().any(|l| l.rev.is_some());
+                    // (an answer older than what was sent since says nothing new)
+                    kinds.iter().filter(|l| l.rev.zip(crate::library::base(&who, &l.kind)).is_none_or(|(r, b)| r >= b)).for_each(|l| self.lib_merge(&who, l));
+                    self.lib_asked &= crate::library::KINDS.iter().any(|k| crate::library::base(&who, k).is_none());
+                    self.lib_sync = [(true, false, 0); 2];
                     self.lib_ready = true; // new projects start with the merged library
                 }
                 Reply::Shares(l) => {
@@ -2000,19 +2030,26 @@ impl eframe::App for App {
                 Reply::Shared(m) => self.message = m,
                 Reply::ShareTaken { kind, name, data: Some(d) } if kind == "project" => {
                     match project::load_project(&d.to_string()) {
-                        Ok(doc) => {
+                        Err(e) => {
+                            self.message = e;
+                            self.share_taking = 0; // it can't be opened here: it stays on the account's list
+                        }
+                        Ok(mut doc) => {
+                            dialogs::community::not_their_shop(&mut doc, &crate::toollib::load());
                             self.open_copy(doc, &name);
                             self.message = i18n::tf("Opened “{name}”: save it to keep your own copy", &[("name", &name)]);
                             self.offer_make_it(); // another machine or bits than yours: Make It says what to change
                         }
-                        Err(e) => self.message = e,
                     }
                     self.share_arrived(&ctx);
                 }
                 Reply::ShareTaken { kind, name, data } => {
                     let some = data.is_some();
                     if let Some(d) = data {
-                        self.message = crate::library::accept(&kind, &name, &d);
+                        self.message = crate::library::accept(&kind, &name, &d).unwrap_or_else(|e| {
+                            self.share_taking = 0; // not saved here: it stays on the account's list
+                            e
+                        });
                         if kind == "bits" {
                             // also into the open project, so the Tool Library shows them now
                             self.canvas.doc.checkpoint();
@@ -2032,6 +2069,7 @@ impl eframe::App for App {
                 }
                 Reply::CommunityOpened { slug, title, json } => match project::load_project(&json) {
                     Ok(mut d) => {
+                        dialogs::community::not_their_shop(&mut d, &crate::toollib::load());
                         dialogs::community::use_my_machine(&mut d);
                         self.open_copy(d, &title);
                         let reasons = dialogs::community::differences_here(&self.canvas.doc);
@@ -2171,11 +2209,11 @@ impl eframe::App for App {
         }
         if !self.cloud_saving.is_empty() && self.cloud.busy == 0 { // every answer read (`saving` ends a moment before its answer is)
             // answered without a "saved" (refused, no connection, too big to send): it was only said in the projects window
-            self.cloud_saving.clear();
-            if !self.cloud.error.is_empty() {
-                self.message = self.cloud.error.clone();
-            }
+            let failed = std::mem::take(&mut self.cloud_saving).into_iter().map(|s| s.name).collect::<Vec<_>>().join(", ");
+            // by name: another save that worked meanwhile has cleared the error, and its "Saved" stood there alone
+            self.message = i18n::tf("Not saved to your account: {name}. {why}", &[("name", &failed), ("why", &self.cloud.error)]);
         }
+        self.cloud_next(&ctx);
         for (doc, rev, path) in self.files.saved_rx.try_iter().collect::<Vec<_>>() {
             self.saved_as(doc, rev, path, &ctx);
         }
@@ -2252,7 +2290,8 @@ impl eframe::App for App {
         }
         // quitting with unsaved tabs: ask for each (Qt onClosing)
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if self.quitting && !closing && self.confirm.is_none() && self.after_save.is_none() && self.quit_wait.is_none() && self.frame > self.quit_frame + 2 {
+        // (the window's own close button is no `quitting`, and a quit that ended at a Save As window left them standing)
+        if (self.quitting || !self.quit_discard.is_empty()) && !closing && self.confirm.is_none() && self.after_save.is_none() && self.quit_wait.is_none() && self.frame > self.quit_frame + 2 {
             self.quitting = false; // the unsaved-work question was cancelled: the close button hides again
             self.quit_discard.clear();
         }
@@ -2736,7 +2775,8 @@ impl App {
         let mut bad = None;
         for (name, json) in Self::copied_drawings(&r.name, &r.json) {
             match project::load_project(&json) {
-                Ok(d) => {
+                Ok(mut d) => {
+                    dialogs::relief::rehydrate(&mut d);
                     // a drawing of its own, still unsaved: put into the open tab it kept that one's file, and the
                     // next Save wrote it over another project
                     self.open_copy(d, &name);
@@ -2813,9 +2853,17 @@ impl App {
     /// Help › AI Assistants…: the on / off switch and how to connect; answers waiting MCP requests every frame
     fn mcp_ui(&mut self, ctx: &egui::Context) {
         if crate::mcp::State::start_if_on(&mut self.mcp, ctx, self.shot) {
-            while let Some(m) = self.mcp.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            // (a menu command that was asked for runs first: the next request means the drawing it leaves)
+            while self.shell.cmds.is_empty() {
+                let Some(m) = self.mcp.rx.as_ref().and_then(|r| r.try_recv().ok()) else { break };
+                if !m.claim.take() {
+                    continue; // the assistant was told it wasn't done, and asks again
+                }
                 let out = crate::mcp::answer(&mut McpHost(self), &m.body);
                 let _ = m.reply.send(out);
+            }
+            if !self.shell.cmds.is_empty() {
+                ctx.request_repaint(); // what is still in the queue
             }
         }
         crate::mcp::settings_ui(&mut self.mcp, ctx);
@@ -3096,11 +3144,15 @@ impl App {
         let gen = self.gen.as_ref()?;
         let ts = chrono::Local::now().format("%I:%M %p, %A %B %-d %Y").to_string();
         let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));
-        let id = &self.canvas.doc.material.post;
-        let missing = (post.id != *id && !id.is_empty()).then(|| i18n::tf("This drawing's G-code style “{name}” is not on this computer. The files would be written as {post}: choose the style for your machine first.", &[("name", id), ("post", &post.name)]));
         let mut r = pipeline::export_picked(&self.canvas.doc, gen, name, &ts, raise, &post, tiling, ghost, pick);
-        r.safety.splice(0..0, missing);
+        r.safety.splice(0..0, self.post_missing());
         Some(r)
+    }
+
+    /// The drawing's G-code style isn't here, and another one stands in for it
+    fn post_missing(&self) -> Option<String> {
+        let post = pipeline::active_post(&self.canvas.doc, &|id| self.posts.find(id));
+        pipeline::post_missing(&self.canvas.doc, &post).map(|(name, post)| i18n::tf("This drawing's G-code style “{name}” is not on this computer. The files would be written as {post}: choose the style for your machine first.", &[("name", &name), ("post", &post)]))
     }
 
     fn export_tiling(&self, d: &ExportDlg) -> Option<pipeline::Tiling> {
@@ -3125,9 +3177,7 @@ impl App {
     /// `keep`: the toolpaths ticked at the start, `group`: the folder whose Export button it was.
     fn start_export(&mut self, air_cut: bool, keep: Vec<bool>, group: Option<String>) {
         let raise = if air_cut { pipeline::air_cut_raise(&self.canvas.doc) } else { 0.0 };
-        if self.gen.is_none() {
-            return;
-        }
+        self.full_gen(); // (also when it opens anew because an assistant added a toolpath)
         if let Some(g) = self.gen.as_ref().filter(|g| !g.warnings.is_empty()) {
             self.message = format!("⚠ {}", g.warnings.iter().map(|w| i18n::msg(w)).collect::<Vec<_>>().join(" · "));
         }
@@ -3141,6 +3191,8 @@ impl App {
             names: Vec::new(),
             plan: Vec::new(),
             issues: Vec::new(),
+            rev: self.canvas.rev,
+            listed: self.canvas.doc.ops.clone(),
             // the boxes keep their last setting (ticket #269); Tile changes the cuts, so it starts off each time
             sheet: crate::store::load("export-sheet").as_deref() != Some("0"),
             zip: crate::store::load("export-zip").as_deref() != Some("0"),
@@ -3171,11 +3223,17 @@ impl App {
 
     fn export_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.export.take() else { return };
-        if d.pick.keep.len() != self.canvas.doc.ops.len() {
-            // the list changed under the window (an assistant): the ticks belong to other toolpaths now
-            return self.start_export(d.air, pipeline::Pick::shown(&self.canvas.doc).keep, None);
-        }
         let (mut ok, mut cancel, mut replan, mut choose_post) = (false, false, false, false);
+        // the drawing changed under the window (an assistant): what is written must be what the safety list was made from,
+        // and seen before Export counts
+        let changed = d.rev != self.canvas.rev;
+        if changed {
+            d.rev = self.canvas.rev;
+            self.full_gen();
+            d.pick.keep = follow_ticks(&d.listed, &d.pick.keep, &self.canvas.doc.ops, d.group.is_some());
+            d.listed = self.canvas.doc.ops.clone();
+            self.export_replan(&mut d);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let mut pick = false;
         if d.post != self.canvas.doc.material.post {
@@ -3334,6 +3392,7 @@ impl App {
         if replan {
             self.export_replan(&mut d);
         }
+        ok &= !changed;
         if ok {
             if let Some(r) = self.export_dlg_files(&d, false) {
                 if !self.shell.tour.exported {
@@ -3343,6 +3402,7 @@ impl App {
                 if !self.staff {
                     self.cloud.event_detail("export", &format!("{} file(s), {}", r.files.len(), self.canvas.doc.material.post));
                 }
+                different_names(&mut d.names, &r.files.iter().map(|f| f.filename.as_str()).collect::<Vec<_>>());
                 let mut files: Vec<(String, Vec<u8>)> = r.files.into_iter().enumerate().map(|(i, f)| (pipeline::clean_file_name(d.names.get(i).map(String::as_str).unwrap_or(""), &f.filename), f.text.into_bytes())).collect();
                 if d.ghost && !d.air {
                     // the ghost twins, named after the real files: "<name>_GHOST.<ext>"
@@ -3361,7 +3421,17 @@ impl App {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(dir) = &d.folder {
-                    self.write_export(dir, files);
+                    // into the project's own job folder, every toolpath, as it is: older files don't stay among the new
+                    let (job, stem) = (self.project_path.as_ref().and_then(|p| self.jobs.job_for(p)).filter(|j| j.join("gcode") == *dir), self.project_path.as_ref().and_then(|p| Some(p.file_stem()?.to_string_lossy().into_owned())));
+                    let written: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+                    let all = !d.air && !d.tile && d.group.is_none() && d.pick.keep.iter().all(|k| *k);
+                    if self.write_export(dir, files) {
+                        if let (Some(_), Some(stem), false) = (job, stem, d.air) {
+                            let said = crate::jobs::older_files(dir, &stem, &written, all).unwrap_or_else(|e| format!(". {e}"));
+                            self.message += &said;
+                            self.jobs.refresh();
+                        }
+                    }
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
@@ -3382,21 +3452,28 @@ impl App {
 
     /// Writes the files into `dir`; earlier versions move to `history/` (Qt archiveRevision on every export).
     #[cfg(not(target_arch = "wasm32"))]
-    fn write_export(&mut self, dir: &std::path::Path, files: Vec<(String, Vec<u8>)>) {
+    fn write_export(&mut self, dir: &std::path::Path, files: Vec<(String, Vec<u8>)>) -> bool {
         let mut names = Vec::new();
         for (n, b) in &files {
             let p = dir.join(n);
-            let rev = crate::jobs::archive_revision(&p, &String::from_utf8_lossy(b));
+            let rev = match crate::jobs::archive_revision(&p, &String::from_utf8_lossy(b)) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.message = e;
+                    return false;
+                }
+            };
             // whole or not at all: a file cut short by a full disk has no spindle-off and no lift at its end
             if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| gcarve_ui::store::write_file(&p, b)) {
                 self.message = i18n::tf("Cannot write {p}: {e}", &[("p", &(p.display())), ("e", &e)]);
-                return;
+                return false;
             }
             names.push(if rev > 1 { format!("{n} (r{rev})") } else { n.clone() });
         }
         crate::store::save(EXPORT_FOLDER_KEY, &dir.to_string_lossy());
         self.jobs.refresh();
         self.message = crate::i18n::tf("Exported {names} to {dir}", &[("names", &names.join(", ")), ("dir", &dir.display())]);
+        true
     }
 }
 
@@ -3450,6 +3527,10 @@ impl App {
 
     fn refused_ui(&mut self, ctx: &egui::Context) {
         use gcarve_ui::conflict::{ask, copy_name, Choice};
+        // one after the other: the answers name the project only, and two "Replace it" at once marked the refused one saved
+        if self.cloud.busy > 0 && !self.cloud_saving.is_empty() {
+            return;
+        }
         let Some(choice) = self.refused.first().and_then(|r| ask(ctx, &r.c)) else { return };
         let Refused { doc, base, c } = self.refused.remove(0);
         let Some(i) = self.tab_index(doc) else { return };
@@ -3501,9 +3582,35 @@ impl App {
             self.cloud.refresh(ctx);
         } else if let Some(s) = self.cloud_saving.iter_mut().find(|s| s.doc == self.doc_id).filter(|_| self.cloud.busy > 0) {
             s.again = true; // goes out when the one on its way is answered: until then this drawing's version isn't known
+        } else if self.cloud.busy > 0 && self.cloud_saving.iter().any(|s| s.id == self.cloud_id) {
+            // the same project from another tab: answers name the project only, so one at a time (`cloud_next`)
+            let doc = self.doc_id;
+            self.cloud_wait.retain(|d| *d != doc);
+            self.cloud_wait.push(doc);
         } else {
             self.cloud_sent(&self.cloud_id.clone(), &self.name.clone());
             self.cloud.save_version(ctx, &self.cloud_id.clone(), &self.name.clone(), None, &project::save_project(&self.canvas.doc), self.cloud_rev, false);
+        }
+    }
+
+    /// The save of a drawing that waited for another tab's of the same project, once that one is answered.
+    fn cloud_next(&mut self, ctx: &egui::Context) {
+        let Some(&doc) = self.cloud_wait.first() else { return };
+        let going_up = |id: &str| self.cloud.busy > 0 && self.cloud_saving.iter().any(|s| s.id == id);
+        if doc == self.doc_id {
+            if !going_up(&self.cloud_id) {
+                self.cloud_wait.remove(0);
+                self.save_to_cloud(ctx);
+            }
+        } else if let Some(d) = self.tabs.iter().flatten().find(|d| d.id == doc && !d.cloud_id.is_empty()) {
+            if !going_up(&d.cloud_id) {
+                let (id, name, base, rev, json) = (d.cloud_id.clone(), d.name.clone(), d.cloud_rev, d.canvas.rev, project::save_project(&d.canvas.doc));
+                self.cloud_wait.remove(0);
+                self.cloud_saving.push(CloudSave { id: id.clone(), name: name.clone(), doc, rev, again: false });
+                self.cloud.save_version(ctx, &id, &name, None, &json, base, false);
+            }
+        } else {
+            self.cloud_wait.remove(0); // closed, or no account project any more
         }
     }
 
@@ -3513,24 +3620,66 @@ impl App {
 
     /// Bits / machines changed locally: upload once the account copy has been merged in
     fn sync_library(&mut self, ctx: &egui::Context) {
+        if crate::library::take_not_saved() {
+            self.message = i18n::t(crate::library::NOT_WRITTEN).into(); // (signed in or not)
+        }
         if !self.cloud.signed_in() {
             self.lib_ready = false;
+            self.lib_sync = Default::default();
             self.shares.clear(); // the names and senders are the account's, not the next person's
             return;
         }
-        if self.lib_ready && crate::library::rev() != self.lib_pushed {
+        if !self.lib_ready {
+            return;
+        }
+        if crate::library::rev() != self.lib_pushed {
             self.lib_pushed = crate::library::rev();
-            self.lib_taken = 0;
-            self.cloud.push_library(ctx, "bits", crate::library::bits_json(&crate::toollib::load()));
-            self.cloud.push_library(ctx, "machines", serde_json::to_value(crate::library::machines()).unwrap_or_default());
+            self.lib_asked &= self.cloud.busy > 0; // (the question found no connection: this change asks again)
+            self.lib_sync.iter_mut().for_each(|s| s.0 = true);
+        }
+        let who = self.cloud.user.as_ref().map(|u| u.email.clone()).unwrap_or_default();
+        for (kind, s) in crate::library::KINDS.iter().zip(&mut self.lib_sync) {
+            s.1 &= self.cloud.busy > 0; // no connection: nothing is on its way any more, and the next change tries again
+            if s.0 && !s.1 {
+                s.0 = false;
+                let base = crate::library::base(&who, kind);
+                // (no number although the server counts: it could not be written down here, and without it this list would go
+                // over what other computers added)
+                let send = crate::library::to_send(&who, kind);
+                if send && (base.is_some() || !self.lib_counts) {
+                    s.1 = true;
+                    self.cloud.push_library(ctx, kind, crate::library::local(kind), base);
+                } else if send && !std::mem::replace(&mut self.lib_asked, true) {
+                    self.cloud.fetch_library(ctx); // its answer puts the two together, and that goes up
+                }
+            }
+        }
+    }
+    fn lib_merge(&mut self, who: &str, l: &gcarve_ui::cloud::LibraryList) {
+        if !crate::library::from_account(who, &l.kind, l.list.as_ref(), l.rev, l.unbased) {
+            self.message = i18n::t(crate::library::NOT_WRITTEN).into();
+        }
+    }
+    /// The account answered an upload; `newer`: with a list of another computer, so the merged one goes up, but not for ever.
+    fn lib_answered(&mut self, who: &str, kind: &str, newer: bool) {
+        if self.cloud.user.as_ref().is_none_or(|u| u.email != who) {
+            return; // somebody else is signed in by now
+        }
+        let s = &mut self.lib_sync[usize::from(kind == "machines")];
+        s.1 = false;
+        s.2 = if newer { s.2 + 1 } else { 0 };
+        if newer && s.2 <= 5 {
+            s.0 = true;
+        } else if newer {
+            s.2 = 0; // the next change of the library, or the next start, tries again
         }
     }
 
     /// Help ▸ Shared with Me: bits and machines other users sent, to add or turn down
     /// Someone else's project (community, shared with me) in a tab of its own: unsaved, no file or cloud copy yet, so
     /// a save makes it the user's own.
-    fn open_copy(&mut self, mut d: gcarve_core::document::Document, name: &str) {
-        dialogs::relief::rehydrate(&mut d);
+    /// (A stranger's project never makes GCarve open a file of this computer or a network share: `rehydrate` is for one's own.)
+    fn open_copy(&mut self, d: gcarve_core::document::Document, name: &str) {
         self.open_target();
         self.canvas = Canvas::with_doc(d);
         self.canvas.hit_scale = self.cam.prefs.hit_scale();
@@ -3551,7 +3700,8 @@ impl App {
         crate::widgets::Dialog::new(i18n::t("Share Project")).id("shareproject").open(&mut open).width(460.0).show(ctx, |ui| {
             ui.label(i18n::tf("Send “{name}” to someone who uses GCarve. It waits in their Help › Shared with Me until they open it; they get their own copy (bits, toolpaths and board included) and can switch it to their machine.", &[("name", &name)]));
             ui.add_space(6.0);
-            b.ui(ui, &mut self.cloud, i18n::t("the project"), "project", &name, || serde_json::from_str(&project::save_project(doc)).unwrap_or_default());
+            b.ui(ui, &mut self.cloud, i18n::t("the project"), "project", &name, || serde_json::from_str(&project::save_project(&dialogs::community::for_sharing(doc))).unwrap_or_default());
+            dialogs::community::what_goes_along(ui);
         });
         if open && b.is_open() {
             self.share_project = Some(b);
@@ -3606,13 +3756,22 @@ impl App {
             }
         });
         if let Some((id, accept)) = take {
-            self.shares.retain(|s| s.id != id);
-            self.share_taking = if accept { id } else { 0 };
-            self.cloud.take_share(ctx, id, accept);
+            self.take_shared(ctx, id, accept);
         }
         if !open {
             self.shares_open = false;
         }
+    }
+
+    fn take_shared(&mut self, ctx: &egui::Context, id: i64, accept: bool) {
+        if self.share_taking != 0 && self.cloud.busy > 0 {
+            // the answer doesn't say which one it is about: the first one's took the second off the account's list
+            self.message = i18n::t("One moment: the item before this one is still on its way").into();
+            return;
+        }
+        self.shares.retain(|s| s.id != id);
+        self.share_taking = if accept { id } else { 0 };
+        self.cloud.take_share(ctx, id, accept);
     }
 
     fn cloud_ui(&mut self, ctx: &egui::Context) {
@@ -3810,6 +3969,37 @@ pub fn command_trail() -> String {
     TRAIL.lock().map(|t| if t.is_empty() { String::new() } else { format!("after: {}", t.join(", ")) }).unwrap_or_default()
 }
 
+/// The ticks of `old` for the toolpaths there are now: each toolpath is found again unchanged, by a name nobody else has, or
+/// at its place when none came or went. A new one joins only an export of everything.
+fn follow_ticks(old: &[gcarve_core::document::Op], ticks: &[bool], now: &[gcarve_core::document::Op], folder: bool) -> Vec<bool> {
+    let all = !folder && ticks.iter().all(|t| *t);
+    let mut free: Vec<usize> = (0..old.len()).collect();
+    let mut found: Vec<Option<usize>> = now.iter().map(|o| free.iter().position(|&k| old[k] == *o).map(|i| free.remove(i))).collect();
+    let once = |l: &[gcarve_core::document::Op], n: &str| l.iter().filter(|o| o.name == n).count() == 1;
+    for (i, o) in now.iter().enumerate().filter(|(_, o)| once(old, &o.name) && once(now, &o.name)) {
+        if let (None, Some(f)) = (found[i], free.iter().position(|&k| old[k].name == o.name)) {
+            found[i] = Some(free.remove(f));
+        }
+    }
+    let same = old.len() == now.len();
+    (0..now.len()).map(|i| match found[i].or(Some(i).filter(|k| same && free.contains(k))) {
+        Some(k) => ticks.get(k).copied().unwrap_or(false),
+        None => all && now[i].visible,
+    }).collect()
+}
+
+/// Two files typed with one name: the second would take the first one's place. It gets "_2".
+fn different_names(names: &mut [String], planned: &[&str]) {
+    let mut taken = std::collections::HashSet::new();
+    for (n, plan) in names.iter_mut().zip(planned) {
+        let whole = pipeline::clean_file_name(n, plan);
+        let (stem, ext) = whole.rsplit_once('.').map_or((whole.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+        let free = (1..).map(|k| if k == 1 { whole.clone() } else { format!("{stem}_{k}{ext}") }).find(|c| !taken.contains(&c.to_lowercase())).unwrap_or_default();
+        taken.insert(free.to_lowercase());
+        *n = free;
+    }
+}
+
 /// the app as MCP sees it (mcp.rs): the open drawing, its post, the menu commands
 struct McpHost<'a>(&'a mut App);
 
@@ -3819,6 +4009,9 @@ impl crate::mcp::McpApp for McpHost<'_> {
     }
     fn post(&self) -> gcarve_core::postdef::PostDef {
         pipeline::active_post(&self.0.canvas.doc, &|id| self.0.posts.find(id))
+    }
+    fn post_missing(&self) -> Option<String> {
+        self.0.post_missing()
     }
     fn project(&self) -> String {
         self.0.name.clone()
