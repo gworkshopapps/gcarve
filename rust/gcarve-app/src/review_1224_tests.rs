@@ -696,3 +696,45 @@ fn ticks_follow_their_toolpaths() {
     assert_eq!(t(&old, &[true, true], &now, true), [false, true, true]);
     assert_eq!(t(&old, &[true, false], &now, false), [false, true, false]);
 }
+
+// ---- audit of 2026-12-31: open in 0.1.95 ----
+
+fn one_rect(x: f64) -> gcarve_core::document::Document {
+    let mut d = gcarve_core::document::Document::default();
+    d.add(gcarve_core::geom::make_rect(x, 1.0, x + 2.0, 3.0), None);
+    d
+}
+
+/// work-14a: "Restore" throws the old safety copy away at once, the new one follows 3 s later: a crash in between loses it.
+#[test]
+fn the_old_safety_copy_stays_until_the_new_one_is_written() {
+    crate::store::in_memory();
+    let mut h = app();
+    crate::recover::save("Door", &project::save_project(&one_rect(3.0)));
+    h.state_mut().recover = crate::recover::load();
+    assert!(h.state().recover.is_some());
+    h.run_steps(2);
+    press(&mut h, "Restore");
+    assert_eq!(h.state().canvas.doc.shapes.len(), 1, "{}", h.state().message);
+    assert!(h.state().recover_kept == 0, "no new copy is written yet");
+    assert!(crate::recover::load().is_some(), "restored, and no copy of it is left anywhere");
+}
+
+/// work-14b: two projects opened from Shared with Me one after the other: the second has the first one's `rev`, so it gets
+/// no safety copy until it is edited, and it is off the account's list already.
+#[test]
+fn a_second_opened_copy_gets_a_safety_copy_too() {
+    crate::store::in_memory();
+    let mut h = app();
+    let ctx = egui::Context::default();
+    let a = h.state_mut();
+    let tick = |a: &mut App, t: f64| ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |ui| a.recover_tick(ui.ctx())).textures_delta.clear();
+    a.open_copy(one_rect(1.0), "One");
+    tick(a, 100.0);
+    assert!(a.recover_at.is_some(), "the first one's copy is on its way");
+    tick(a, 104.0);
+    assert!(a.recover_at.is_none(), "and written");
+    a.open_copy(one_rect(5.0), "Two");
+    tick(a, 105.0);
+    assert!(a.recover_at.is_some(), "the second one gets none");
+}

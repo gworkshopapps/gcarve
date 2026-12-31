@@ -49,8 +49,20 @@ pub fn same_material(a: &str, b: &str) -> bool {
     a == b || MATERIAL_NAMES.iter().any(|row| row.iter().any(|n| n.to_lowercase() == a) && row.iter().any(|n| n.to_lowercase() == b))
 }
 
+/// Steel, G10 and carbon fiber: GCarve has no numbers for them, and hardwood's break the bit. What to tell the person.
+pub fn unknown_material(name: &str) -> Option<String> {
+    let s = name.to_ascii_lowercase();
+    let faced = has(&s, &["phenolic", "fiberglass", "fibreglass"]) && !has(&s, &["ply", "mdf", "birch"]); // phenolic plywood is plywood
+    let word = |w: &str| s.split(|c: char| !c.is_alphanumeric()).any(|p| p == w);
+    (has(&s, &["steel", "stahl", "titan", "carbon fib", "carbon-fib", "carbon fíb", "garolite"]) || faced || word("g10") || word("fr4") || word("iron") || word("cfrp"))
+        .then(|| format!("{name}: GCarve has no feeds for this material. The suggested ones are those for aluminum: check them with the bit's maker, and type your own."))
+}
+
 pub fn classify_material(name: &str) -> MaterialClass {
     let s = name.to_ascii_lowercase();
+    if unknown_material(name).is_some() {
+        return MaterialClass::Aluminum; // the gentlest numbers there are, and `unknown_material` says so
+    }
     if has(&s, &["mdf", "fiberboard", "hdf", "particle"]) {
         return MaterialClass::Mdf;
     }

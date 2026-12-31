@@ -51,6 +51,8 @@ struct Ctl {
     spindle_on: bool,
     /// a setting ($n=…) was typed: from this time on the controller is asked what it is now
     ask_settings: Option<f64>,
+    /// when the last status report came (None: none yet, or its silence was said)
+    heard: Option<f64>,
     /// $27, inches: how far home sits from the switches (machine 0 is ON the switch on stock grbl)
     pulloff: f64,
     /// an axis has reported a negative machine position: its travel runs -travel..0 (stock grbl)
@@ -487,6 +489,9 @@ impl Link {
             return;
         }
         let dt = self.last_tick.map_or(0.02, |t| (now - t).clamp(0.0, 0.2));
+        if self.last_tick.is_some_and(|t| now - t > 1.0) {
+            self.c.heard = self.c.heard.map(|_| now); // it was us who did not listen
+        }
         self.last_tick = Some(now);
         self.c.now = now;
         #[cfg(target_arch = "wasm32")]
@@ -600,6 +605,15 @@ impl Link {
             self.reset(); // fresh controller state, prints the Grbl banner (then $$ for the travel)
         }
         self.incoming(&incoming);
+        // asked ten times a second, and nothing comes any more (a network that died tells nobody): what the screen shows is
+        // old. (Stock grbl says nothing while it homes.)
+        let homes = self.c.home_wait || status_is(&self.st.state, "Home");
+        if !homes && self.c.heard.take_if(|t| now - *t > 4.0).is_some() {
+            self.st.state = "No answer".into();
+            self.last_error = i18n::t("The controller has stopped answering: the position and state shown here are old, and the machine may still be moving. Look at the machine and use its own stop button if you have to.").into();
+            let e = self.last_error.clone();
+            self.add_log(&e);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             // while a job runs, hiding the tab holds the feed at once (no frames = nothing feeds the controller)
@@ -648,6 +662,7 @@ impl Link {
             let homes = self.st.state.starts_with("Home");
             self.c.homing |= homes;
             self.c.fresh += 1;
+            self.c.heard = Some(self.c.now);
             // "Idle" / "Alarm" before the homing line is answered was asked for before it went out (a second's worth of
             // them is no delay any more: that controller lost the line or its answer)
             self.c.home_wait &= self.streamer.waiting() && self.c.fresh < 10;
@@ -721,6 +736,7 @@ impl Link {
             self.c.last_alarm = code.trim().parse().unwrap_or(0);
             self.c.stop_at = None; // the controller stopped by itself
             (self.c.home_wait, self.c.moved) = (false, false);
+            self.c.heard = None; // stock grbl says nothing more after a limit; the next report counts again
             self.stop_arrived();
             if !matches!(self.c.last_alarm, 2 | 4 | 5) {
                 self.position_lost(); // a soft limit or a probe that missed stops cleanly; anything else loses steps
@@ -1247,7 +1263,11 @@ impl Link {
             // the whole program must fit the machine travel from the current work zero
             let w = self.st.wco;
             let (lo, hi, t) = (Vec3 { x: p.min.x + w.x, y: p.min.y + w.y, z: p.min.z + w.z }, Vec3 { x: p.max.x + w.x, y: p.max.y + w.y, z: p.max.z + w.z }, self.travel);
-            if !(fits(lo.x, hi.x, t.x) && fits(lo.y, hi.y, t.y) && fits(lo.z, hi.z, t.z)) {
+            // which way an axis counts from home, once it has shown it: without that a job on the wrong side of home passed
+            let m = self.st.mpos;
+            let way = |i: usize, at: f64, up: bool| if self.c.neg[i] { (!up && at < -1e-3).then_some(false) } else { (up || at > 1e-3).then_some(true) };
+            let (x, y, z) = (way(0, m.x, false), way(1, m.y, self.c.pos_y), way(2, m.z, false));
+            if !(fits(lo.x, hi.x, t.x, x) && fits(lo.y, hi.y, t.y, y) && fits(lo.z, hi.z, t.z, z)) {
                 errors.push(crate::i18n::tf("The program goes outside the machine travel from this work zero ({range} in machine coordinates).", &[("range", &format!("X {:.2}..{:.2}, Y {:.2}..{:.2}, Z {:.2}..{:.2}", lo.x, hi.x, lo.y, hi.y, lo.z, hi.z))]));
             }
         }
@@ -1266,7 +1286,8 @@ impl Link {
         (errors, warnings)
     }
 
-    /// grbl takes ~16 blocks ahead of the cut: back up past them so nothing is skipped
+    /// grbl takes 16 blocks ahead of the cut, grblHAL 35 or more: back up past them so nothing is skipped. Blocks, not
+    /// lines: comments and empty lines never reach the planner
     /// (never to before the last bit change that was done: the bit in the machine now is not the one those lines are for)
     pub fn suggested_resume_line(&self) -> i32 {
         let at = self.progress_line();
@@ -1278,7 +1299,9 @@ impl Link {
             }
         }
         let change = self.program.lines.iter().take(at.max(0) as usize).rposition(change).map_or(0, |i| i as i32 + 2);
-        (at - 20).max(change).max(1)
+        let blocks = |l: &String| !grbl::clean_line(l).is_empty();
+        let back = self.program.lines.iter().take(at.max(0) as usize).enumerate().rev().filter(|(_, l)| blocks(l)).nth(49).map_or(1, |(i, _)| i as i32 + 1);
+        back.max(change).max(1)
     }
     /// The bit line `n` was made for, as the program names it at the change before it (None: the program names none)
     pub fn bit_for_line(&self, n: usize) -> Option<String> {
@@ -1433,7 +1456,7 @@ impl Link {
         if self.streaming {
             self.add_log(i18n::t("Stopped by the operator"));
             if self.run_base.is_some() && self.progress_line() > 0 {
-                self.stopped_line = Some(again);
+                self.stopped_line = Some(again).filter(|n| *n > 1); // (from the top: that is Start)
             }
         }
         self.streaming = false;
@@ -1639,9 +1662,10 @@ fn bad_arc(motions: &[gcarve_core::gcode::GMotion]) -> Option<i32> {
 
 /// One axis of the start check: the span must lie in the machine's travel, which runs 0..travel on some
 /// controllers and -travel..0 on others (stock grbl after homing, e.g. FoxAlien; ticket 2026-11-12).
-fn fits(lo: f64, hi: f64, travel: f64) -> bool {
+/// `up`: the axis counts up from home (Some(false): down, None: not known yet, either will do)
+fn fits(lo: f64, hi: f64, travel: f64, up: Option<bool>) -> bool {
     const E: f64 = 1e-4;
-    (lo >= -E && hi <= travel + E) || (lo >= -travel - E && hi <= E)
+    (up != Some(false) && lo >= -E && hi <= travel + E) || (up != Some(true) && lo >= -travel - E && hi <= E)
 }
 
 #[cfg(test)]
@@ -2204,7 +2228,7 @@ mod tests {
         let mut t = 0.0;
         // no M5 at the end: the start check warns and Control appends it
         let mut prog = String::from("G90 G20\nM3 S18000\nG0 X0 Y0 Z0.2\n");
-        for i in 0..60 {
+        for i in 0..120 {
             prog += &format!("G1 X{} Y{:.3} Z-0.1 F300\n", if i % 2 == 1 { 4 } else { 0 }, f64::from(i) * 0.05);
         }
         prog += "G0 Z0.5\n";
@@ -2247,7 +2271,7 @@ mod tests {
         // stop while cutting: hold, then the reset once it stands still: no ALARM:3, the position is kept,
         // streaming over, spindle off
         assert!(l.start(1));
-        run(&mut l, &mut t, |l| l.progress_line() > 30);
+        run(&mut l, &mut t, |l| l.progress_line() > 80);
         let resume_at = l.suggested_resume_line();
         l.stop();
         l.resume(); // pressed in the gap before the reset: must not set the machine moving again
@@ -2322,9 +2346,11 @@ mod tests {
     #[test]
     fn the_travel_check_takes_machines_that_count_down_from_home() {
         // FoxAlien Masuter 3S: 15.8 in of X / Y, job at X -11.46..-3.65
-        assert!(fits(-11.46, -3.65, 15.8) && fits(-13.05, -0.76, 15.8) && fits(-2.4, -1.2, 3.7));
-        assert!(fits(1.0, 15.0, 15.8)); // counting up still fits
-        assert!(!fits(-1.0, 3.0, 15.8) && !fits(-16.0, -1.0, 15.8) && !fits(2.0, 16.0, 15.8));
+        assert!(fits(-11.46, -3.65, 15.8, None) && fits(-13.05, -0.76, 15.8, None) && fits(-2.4, -1.2, 3.7, None));
+        assert!(fits(1.0, 15.0, 15.8, None)); // counting up still fits
+        assert!(!fits(-1.0, 3.0, 15.8, None) && !fits(-16.0, -1.0, 15.8, None) && !fits(2.0, 16.0, 15.8, None));
+        // once the axis has shown its direction, the other side of home is outside
+        assert!(!fits(-7.0, -2.0, 15.8, Some(true)) && !fits(1.0, 15.0, 15.8, Some(false)) && fits(-7.0, -2.0, 15.8, Some(false)) && fits(1.0, 15.0, 15.8, Some(true)));
     }
 
     #[test]
@@ -2762,5 +2788,151 @@ mod tests {
         round(&mut l, 5);
         let got = String::from_utf8_lossy(&read()).replace('?', "");
         assert_eq!(got, "~G1X1F10\nG1X2\nG1X3\n");
+    }
+}
+
+/// What the audit of 2026-12-31 found open in 0.1.95
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod audit_1231 {
+    use super::Link;
+
+    /// frames of 0.05 s until `done`
+    fn run(l: &mut Link, t: &mut f64, done: impl Fn(&Link) -> bool) {
+        for _ in 0..100_000 {
+            *t += 0.05;
+            l.update(*t);
+            if done(l) {
+                return;
+            }
+        }
+        panic!("timed out: {} '{}'\n{}", l.state(), l.last_error, l.log.join("\n"));
+    }
+
+    fn settle(l: &mut Link, t: &mut f64) {
+        for _ in 0..3 {
+            *t += 0.05;
+            l.update(*t);
+        }
+        run(l, t, |l| l.idle() || l.alarm());
+    }
+
+    /// the simulator (its X and Y count up from home, 60 x 96 in), homed, the zero at machine 5, 5, -2
+    fn at_zero(program: &str) -> (Link, f64) {
+        let (mut l, mut t) = (Link::default(), 0.0);
+        l.load_program("a.nc", program);
+        l.connect_sim();
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.jog(5.0, 5.0, -2.0, 3000.0);
+        settle(&mut l, &mut t);
+        l.zero_axes("XYZ");
+        settle(&mut l, &mut t);
+        (l, t)
+    }
+
+    /// lines that move, from the offered line up to the last one the controller took
+    fn moves_gone_back(program: &str, at_least: i32) -> usize {
+        let (mut l, mut t) = at_zero(program);
+        assert!(l.start(1), "{}", l.last_error);
+        run(&mut l, &mut t, |l| l.progress_line() >= at_least);
+        let at = l.progress_line();
+        l.stop();
+        let from = l.stopped_line.expect("an offer to resume");
+        program.lines().skip(from - 1).take((at as usize + 1).saturating_sub(from)).filter(|l| l.starts_with("G1")).count()
+    }
+
+    fn zigzag(comments: usize) -> String {
+        let mut p = String::from("G20 G90\nM3 S9000\nG0 Z0.2\nG0 X0 Y0\nG1 Z-0.05 F40\n");
+        for k in 0..150 {
+            p += &format!("G1 X{:.2} F60\n{}", if k % 2 == 0 { 1.0 } else { 0.0 }, "(note)\n".repeat(comments));
+        }
+        p + "G0 Z0.2\nM5\n"
+    }
+
+    /// CODE-REVIEW-2026-12-21, open: a network link that goes silent (cable, Wi-Fi, the board's power) shows the last state.
+    #[test]
+    fn a_controller_that_says_nothing_any_more_is_said() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let phase = std::sync::Arc::new(AtomicU8::new(0)); // 0 answers, 1 silent, 2 over
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let p = phase.clone();
+        let board = std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_millis(5))).unwrap();
+            let mut buf = [0u8; 1024];
+            while p.load(Ordering::Relaxed) < 2 {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if p.load(Ordering::Relaxed) == 0 && buf[..n].contains(&b'?') {
+                    let _ = s.write_all(b"<Idle|MPos:0.000,0.000,0.000|FS:0,0|WCO:0.000,0.000,0.000>\r\n");
+                }
+            }
+        });
+        let (mut l, mut t) = (Link::default(), 0.0);
+        l.connect_tcp("127.0.0.1", port);
+        let mut frames = |l: &mut Link, n: usize, until_idle: bool| {
+            for _ in 0..n {
+                t += 0.05;
+                l.update(t);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                if until_idle && l.idle() {
+                    break;
+                }
+            }
+        };
+        frames(&mut l, 2000, true);
+        let answered = l.idle();
+        phase.store(1, Ordering::Relaxed);
+        frames(&mut l, 20, false); // what was on its way still arrives
+        let said = l.log.len();
+        frames(&mut l, 200, false); // ten seconds of the link's clock
+        let quiet = l.idle() && l.last_error.is_empty() && l.log.len() == said && !l.stop_alert;
+        phase.store(2, Ordering::Relaxed);
+        l.disconnect();
+        let _ = board.join();
+        assert!(answered, "the board's first reports arrive");
+        assert!(!quiet, "ten seconds without a report, and the screen still shows Idle and where the machine was");
+    }
+
+    /// REVIEW-2026-12-30 D12 (on the open list): the 20 lines gone back count comments, grbl's 16 planned moves don't.
+    #[test]
+    fn resume_goes_back_past_the_planned_moves_of_a_file_full_of_comments() {
+        let n = moves_gone_back(&zigzag(3), 200);
+        assert!(n >= 16, "{n} moves back, grbl had 16 of them still to cut");
+    }
+
+    /// CODE-REVIEW-2026-12-21, open: grblHAL plans about 35 moves ahead: resumed 20 lines back, 15 moves are never cut.
+    #[test]
+    fn resume_goes_back_past_what_grblhal_plans() {
+        let n = moves_gone_back(&zigzag(0), 80);
+        assert!(n >= 35, "{n} moves back");
+    }
+
+    /// REVIEW-2026-12-30 D12 (on the open list): which way the axes count is known, and the travel check takes either.
+    #[test]
+    fn the_travel_check_uses_the_direction_the_axes_were_seen_to_count_in() {
+        let (l, _) = at_zero("G20 G90\nM3 S9000\nG0 X-12 Y0 Z0.2\nG1 Z-0.1 F20\nG1 X-7 F60\nG0 Z0.2\nM5\n");
+        assert!(l.st.mpos.x > 4.9, "it counts up from home");
+        let (errors, _) = l.start_check();
+        assert!(errors.iter().any(|e| e.contains("travel")), "machine X -7 to -2 on an axis that runs 0 to 60: {errors:?}");
+    }
+
+    /// Stock grbl says nothing more after a limit: that is an alarm to unlock, not a controller that died.
+    #[test]
+    fn an_alarm_with_nothing_after_it_stays_an_alarm() {
+        let mut l = Link::default();
+        l.connect_sim();
+        let mut t = 0.0;
+        settle(&mut l, &mut t);
+        l.home();
+        settle(&mut l, &mut t);
+        l.incoming(b"ALARM:1\r\n");
+        assert!(l.alarm() && l.c.heard.is_none(), "{}", l.state());
+        // the same after a homing run that took long and failed
+        (l.c.heard, l.c.home_wait) = (Some(t - 30.0), true);
+        l.incoming(b"ALARM:9\r\n");
+        assert!(l.c.heard.is_none() && l.last_error.contains("ALARM 9"), "{}", l.last_error);
     }
 }

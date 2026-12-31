@@ -327,6 +327,7 @@ impl Catalog {
             catalog: b.id.clone(),
             radius: if kind == ToolType::RoundOver || b.family == "bowl" { b.corner_radius.map_or(0.0, |r| b.inch(r)) } else { 0.0 },
             cut_length: b.cut_length.map_or(0.0, |l| b.inch(l)),
+            max_rpm: b.max_rpm.unwrap_or(0.0) as i32,
             ..Default::default()
         }
     }

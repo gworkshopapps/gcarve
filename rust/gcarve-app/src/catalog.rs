@@ -26,6 +26,22 @@ pub fn get() -> &'static Catalog {
     }
 }
 
+/// Bits taken from the catalog before 0.1.96 don't know the most their maker allows: looked up here, or a spindle that can't
+/// go slowly enough pushed them past it without a word. (Web: once the catalog has arrived.) True = something was filled in.
+pub fn fill_limits(tools: &mut [gcarve_core::document::Tool]) -> bool {
+    let mut found = false;
+    static LIMITS: OnceLock<std::collections::HashMap<&'static str, i32>> = OnceLock::new();
+    for t in tools.iter_mut().filter(|t| t.max_rpm == 0 && !t.catalog.is_empty()) {
+        if get().bits.is_empty() {
+            return false;
+        }
+        let limits = LIMITS.get_or_init(|| get().bits.iter().filter_map(|b| Some((b.id.as_str(), b.max_rpm.filter(|m| *m > 0.0)? as i32))).collect());
+        t.max_rpm = limits.get(t.catalog.as_str()).copied().unwrap_or(0);
+        found |= t.max_rpm > 0;
+    }
+    found
+}
+
 /// Web: "loading" / an error while the database isn't here yet; None = ready (always on the desktop).
 pub fn status() -> Option<String> {
     if LOADED.get().is_some() {
@@ -100,4 +116,16 @@ pub fn limits_line(m: &MachineLimits) -> String {
         parts.push(format!("{} machine: suggested feeds in wood at {:.0}% of the industrial chip load", m.class, kc * 100.0));
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+mod limit_tests {
+    #[test]
+    fn a_bit_kept_from_an_older_version_learns_its_makers_limit() {
+        let b = super::get().bits.iter().find(|b| b.max_rpm.is_some_and(|m| m < 16000.0)).unwrap();
+        let t = |id: &str, max| gcarve_core::document::Tool { catalog: id.into(), max_rpm: max, ..Default::default() };
+        let mut l = [t(&b.id, 0), t("", 0), t("no-such-bit", 0), t(&b.id, 5)];
+        super::fill_limits(&mut l);
+        assert_eq!(l.map(|t| t.max_rpm), [b.max_rpm.unwrap() as i32, 0, 0, 5]);
+    }
 }

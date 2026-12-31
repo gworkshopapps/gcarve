@@ -1460,6 +1460,7 @@ fn photo_tone(op: &Op, t: f64) -> f64 {
 /// within its own width (drop cutter, so it never cuts into the shape); depth passes `stepdown` apart when deeper.
 /// With a clearing bit (a larger end mill, `op.clear_tool`) that roughs first, staying `op.allowance` (default 0.02 in)
 /// above the profile in its own toolpath, and the op's bit then finishes in one pass at full depth.
+const CLEAR_STEPOVER: f64 = 0.4; // of the clearing bit, across a moulding
 pub fn generate_moulding(op: &Op, tool: &Tool, rails: &[Contour], section: &Contour, m: &Material, clear_tool: Option<&Tool>) -> CamResult {
     let mut res = CamResult::default();
     let sp = flatten(section, TOL);
@@ -1471,14 +1472,14 @@ pub fn generate_moulding(op: &Op, tool: &Tool, rails: &[Contour], section: &Cont
     let rough = clear_tool.filter(|c| c.kind == crate::document::ToolType::EndMill && c.diameter > tool.diameter + 1e-6);
     if let Some(big) = rough {
         let leave = if op.allowance > 0.0 { op.allowance } else { 0.02 };
-        let rop = Op { stepover: 0.4, ..op.clone() };
-        for mut tp in moulding_sweep(&rop, big, rails, &sp, b, m, leave, false) {
+        let rop = Op { stepover: CLEAR_STEPOVER, ..op.clone() };
+        for mut tp in moulding_sweep(&rop, big, rails, &sp, b, m, leave, None) {
             tp.name = format!("{} [clear]", tp.name);
             tp.tool = op.clear_tool;
             res.paths.push(tp);
         }
     }
-    res.paths.extend(moulding_sweep(op, tool, rails, &sp, b, m, 0.0, rough.is_some()));
+    res.paths.extend(moulding_sweep(op, tool, rails, &sp, b, m, 0.0, rough.map(|big| (big, if op.allowance > 0.0 { op.allowance } else { 0.02 }))));
     for (i, p) in res.paths.iter_mut().enumerate().skip(1) {
         if !p.name.ends_with("[clear]") {
             p.name = indexed_name(&op.name, i);
@@ -1487,10 +1488,10 @@ pub fn generate_moulding(op: &Op, tool: &Tool, rails: &[Contour], section: &Cont
     res
 }
 
-/// The moulding passes for one bit: tips `leave` above the profile; `one_pass` = straight to full depth (finishing
-/// after a clearing bit)
+/// The moulding passes for one bit: tips `leave` above the profile. `after` = the clearing bit that went before and what it
+/// left: one pass at full depth then, and first some passes down where that bit could not get in
 #[allow(clippy::too_many_arguments)]
-fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m: &Material, leave: f64, one_pass: bool) -> Vec<Toolpath> {
+fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m: &Material, leave: f64, after: Option<(&Tool, f64)>) -> Vec<Toolpath> {
     use crate::document::ToolType;
     let mut out = Vec::new();
     // depth below the top at a distance u across (0 = the rail): the deepest point of the profile there
@@ -1508,32 +1509,46 @@ fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m
         d.unwrap_or(0.0).min(m.t)
     };
     let r = tool.diameter / 2.0;
-    let tan_half = (tool.angle / 2.0).to_radians().tan().max(1e-6);
+    // how far the bit's edge is above its tip, du from the middle
+    let rise_of = |tool: &Tool, du: f64| -> Option<f64> {
+        match tool.kind {
+            _ if !tool.form.is_empty() => tool.form_rise(du.abs()),
+            ToolType::BallNose | ToolType::TaperedBall => Some(tool.ball_rise(du)),
+            ToolType::VBit => Some(du.abs() / (tool.angle / 2.0).to_radians().tan().max(1e-6)),
+            _ => Some(0.0),
+        }
+    };
     // the tip's lowest height at offset s without the bit's side cutting below the profile anywhere under it
-    let tip_at = |s: f64| -> f64 {
+    let tip_of = |tool: &Tool, leave: f64, s: f64| -> f64 {
+        let r = tool.diameter / 2.0;
         let n = 24;
         let mut z = f64::MIN;
         for k in 0..=n {
             let du = -r + 2.0 * r * k as f64 / n as f64;
-            let rise = match tool.kind {
-                _ if !tool.form.is_empty() => match tool.form_rise(du.abs()) {
-                    Some(h) => h,
-                    None => continue, // outside the drawn form
-                },
-                ToolType::BallNose | ToolType::TaperedBall => tool.ball_rise(du),
-                ToolType::VBit => du.abs() / tan_half,
-                _ => 0.0,
-            };
+            let Some(rise) = rise_of(tool, du) else { continue }; // outside the drawn form
             z = z.max(-depth_at(s + du) - rise);
         }
         (z + leave).min(0.0)
     };
-    let step = (tool.diameter * if op.stepover > 0.0 { op.stepover } else { 0.15 }).max(0.002);
-    let n = ((width / step).ceil() as usize).max(1);
-    let offsets: Vec<f64> = (0..=n).map(|k| -width / 2.0 + width * k as f64 / n as f64).collect();
+    let tip_at = |s: f64| tip_of(tool, leave, s);
+    let lines = |dia: f64, stepover: f64| -> Vec<f64> {
+        let step = (dia * if stepover > 0.0 { stepover } else { 0.15 }).max(0.002);
+        let n = ((width / step).ceil() as usize).max(1);
+        (0..=n).map(|k| -width / 2.0 + width * k as f64 / n as f64).collect()
+    };
+    let offsets = lines(tool.diameter, op.stepover);
+    // how high the wood may still stand under this bit at offset s: over each point, the lowest the clearing bit came on
+    // the lines it really ran
+    let ran: Vec<(f64, f64)> = after.map_or(Vec::new(), |(big, over)| lines(big.diameter, CLEAR_STEPOVER).into_iter().map(|v| (v, tip_of(big, over, v))).filter(|v| v.1 < -1e-4).collect());
+    let left_at = |half: f64, s: f64| -> f64 {
+        let over = |u: f64| ran.iter().filter(|v| (v.0 - u).abs() <= half).map(|v| v.1).fold(0.0, f64::min);
+        // (where its edge stands higher it meets the wood later)
+        (0..=24).map(|k| -r * 0.98 + 2.0 * r * 0.98 * f64::from(k) / 24.0).filter_map(|du| Some(over(s + du) - rise_of(tool, du)?)).fold(f64::MIN, f64::max)
+    };
     let stepdown = step_down(op.stepdown, tool);
     let deepest = offsets.iter().map(|s| -tip_at(*s)).fold(0.0, f64::max);
-    let levels = if one_pass { 1 } else { passes_for(deepest, stepdown) };
+    let levels = passes_for(deepest, stepdown);
+    let left: Option<Vec<f64>> = after.map(|(big, _)| offsets.iter().map(|s| left_at(big.diameter / 2.0, *s)).collect());
     for rail in rails {
         let mut p = flatten(rail, TOL);
         if rail.closed && p.len() > 2 && dist(p[0], p[p.len() - 1]) < 1e-9 {
@@ -1549,6 +1564,11 @@ fn moulding_sweep(op: &Op, tool: &Tool, rails: &[Contour], sp: &[Pt], b: Rect, m
                 let z = tip_at(*s).max(floor);
                 if z > -1e-4 {
                     continue; // nothing to cut on this line at this level
+                }
+                if let Some(left) = left.as_ref().filter(|_| level < levels) {
+                    if left[i] - tip_at(*s) <= stepdown + 1e-6 || z >= left[i] - 1e-6 || z <= tip_at(*s) + 1e-9 {
+                        continue; // cleared already, or the last pass does it
+                    }
                 }
                 let mut line = offset_line(&p, *s, rail.closed);
                 if !rail.closed && i % 2 == 1 {
@@ -2913,6 +2933,10 @@ pub fn generate_bore(op: &Op, tool: &Tool, contours: &[Contour], m: &Material) -
             continue;
         }
         if op.thread_pitch > 0.0 {
+            let say = format!("{}: thread milling only cuts the thread. Drill or bore the hole first ({:.3} in wide or a little more): the bit goes straight down in its middle", op.name, hole - 2.0 * op.thread_pitch * 0.6);
+            if !res.warnings.contains(&say) {
+                res.warnings.push(say);
+            }
             thread_mill(&mut tp, ctr, r, op, m);
             res.paths.push(tp);
             continue;
@@ -3575,7 +3599,11 @@ pub fn merge_jobs(jobs: &mut [Job]) {
         }
         let (cutouts, inner): (Vec<_>, Vec<_>) = units.into_iter().partition(|u| u.iter().any(through));
         let mut at = Pt::default();
-        for group in [inner, cutouts] {
+        for (group, wide) in [(inner, true), (cutouts, false)] {
+            // (cut-outs: a slot that ends at the part's edge is not "over the same ground", it goes before the outline)
+            let reach = if wide { ((j.kerf / 2.0 / 0.05).floor() as i32).max(1) } else { 1 };
+            let room = f64::from(reach) * 0.05;
+            let grown = |r: &crate::geom::Rect| crate::geom::Rect { x0: r.x0 - room, y0: r.y0 - room, x1: r.x1 + room, y1: r.y1 + room };
             let ends = |u: &Vec<Toolpath>, first: bool| {
                 let ms: Vec<_> = u.iter().flat_map(|tp| &tp.moves).filter(|m| m.x.is_some() && m.y.is_some()).collect();
                 ms.get(if first { 0 } else { ms.len().saturating_sub(1) }).map_or(at, |m| pt(m.x.unwrap(), m.y.unwrap()))
@@ -3594,9 +3622,12 @@ pub fn merge_jobs(jobs: &mut [Job]) {
                     ground[k].get_or_insert_with(|| cut_cells(&group[k]));
                 }
                 let (Some(a), Some(c)) = (&ground[p], &ground[b]) else { return false };
-                c.iter().any(|&(x, y)| (-1..=1).any(|i| (-1..=1).any(|j| a.contains(&(x + i, y + j)))))
+                let near = grown(&grown(&boxes[p]));
+                // half the bit apart is over the same ground, too: a groove between two rings of a wide bit was cut before
+                // the pocket. (A hole and the outline round it stay at least the bit's width apart.)
+                c.iter().filter(|(x, y)| { let (x, y) = (f64::from(*x) * 0.05, f64::from(*y) * 0.05); x >= near.x0 && x <= near.x1 && y >= near.y0 && y <= near.y1 }).any(|&(x, y)| (-reach..=reach).any(|i| (-reach..=reach).any(|j| i * i + j * j <= reach * reach + 1 && a.contains(&(x + i, y + j)))))
             };
-            let hard: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| low[b] <= high[p] + 1e-9 && boxes[p].intersects(&boxes[b]) && again(p, b)).collect()).collect();
+            let hard: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| low[b] <= high[p] + 1e-9 && grown(&boxes[p]).intersects(&boxes[b]) && again(p, b)).collect()).collect();
             let after: Vec<Vec<usize>> = (0..group.len()).map(|b| (0..b).filter(|&p| boxes[p].intersects(&boxes[b]) && low[b] < high[p] - 1e-9 || hard[b].contains(&p)).collect()).collect();
             let order = crate::order::inside_first(crate::order::order_blocks_after(&starts, &stops, at, &after), &boxes, &hard);
             let mut group: Vec<Option<Vec<Toolpath>>> = group.into_iter().map(Some).collect();

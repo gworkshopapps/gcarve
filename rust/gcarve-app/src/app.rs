@@ -2133,6 +2133,10 @@ impl eframe::App for App {
             }
         }
         self.sync_prefs(&ctx);
+        if crate::catalog::fill_limits(&mut self.canvas.doc.tools) {
+            self.gen_rev = self.canvas.rev.wrapping_sub(1); // its speed may be another one now
+            self.gen_step = None;
+        }
         self.recover_tick(&ctx);
         // toolpath templates: in the account on the web when signed in, else local (templates.rs)
         let account = Cloud::web() && self.cloud.signed_in();
@@ -2700,8 +2704,10 @@ impl App {
             }
         }
         let now = ctx.input(|i| i.time);
-        if self.canvas.dirty && self.canvas.rev != self.recover_rev {
-            self.recover_rev = self.canvas.rev;
+        // which drawing as well: two opened one after the other can have the same count of changes
+        let state = self.canvas.rev ^ (self.doc_id << 40);
+        if self.canvas.dirty && state != self.recover_rev {
+            self.recover_rev = state;
             // from the first change on, not started again by each one: who never paused for 3 s had no copy at all. A
             // big drawing that takes long to write waits longer (at most a twentieth of the time goes into copies).
             let wait = 3f64.max(20.0 * self.recover_took);
@@ -2790,8 +2796,9 @@ impl App {
             // not thrown away: kept beside the settings for a look by hand, and out of the way of new copies
             crate::store::save("recover-unreadable.json", &r.json);
             self.message = i18n::tf("Could not restore the saved copy: {e}", &[("e", &e)]);
+            crate::recover::clear();
         }
-        crate::recover::clear(); // only now: the drawings are open (and dirty, so a new copy follows)
+        // the old copy stays until the new one is written over it (the drawings are open and unsaved, so one follows)
     }
 
     /// "Save changes to …?" (Qt discardDialog): Save / Discard / Cancel.

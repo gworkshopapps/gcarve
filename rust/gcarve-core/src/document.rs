@@ -74,6 +74,8 @@ pub struct Tool {
     pub radius: f64,
     /// length of the flutes (inches); 0 = not known. A cut deeper than this rubs the shank (export safety check).
     pub cut_length: f64,
+    /// the most the bit's maker allows (RPM); 0 = not known (JSON "maxRpm" when set, Rust only)
+    pub max_rpm: i32,
     /// the feeds, RPM and pass depth of this bit were typed by the person (Tool Library): they are what it cuts at,
     /// even with automatic feeds on and no preset for the board's material (JSON "ownFeeds" when set, Rust only)
     pub own_feeds: bool,
@@ -178,6 +180,7 @@ impl Default for Tool {
             slot: 0,
             radius: 0.0,
             cut_length: 0.0,
+            max_rpm: 0,
             own_feeds: false,
             stick_out: 0.0,
             holder_dia: 0.0,

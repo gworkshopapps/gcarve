@@ -66,6 +66,31 @@ pub fn motion(doc: &Document) -> crate::order::Motion {
     crate::order::Motion { rapid_ipm: m.map(|m| m.rapid_xy).filter(|&r| r > 0.0).unwrap_or(400.0), accel }
 }
 
+/// The most this bit should turn: its maker's limit, and for wide cutters the size's own (the rim gets too fast: most
+/// makers allow about 12,000 from 2.5 in on). `None`: nothing known, nothing to say.
+pub fn rpm_limit(t: &Tool) -> Option<i32> {
+    let wide = match t.diameter {
+        d if d > 3.5 => Some(10000),
+        d if d >= 2.5 => Some(12000),
+        _ => None,
+    };
+    [Some(t.max_rpm).filter(|m| *m > 0), wide].into_iter().flatten().min()
+}
+
+/// The spindle can't go as slowly as this bit needs
+fn too_fast_a_spindle(doc: &Document, t: &Tool) -> Option<String> {
+    let min = doc.material.machine.as_ref().map_or(0.0, |m| m.rpm_min);
+    let limit = rpm_limit(t).filter(|l| f64::from(*l) < min)?;
+    if t.rpm <= 0 || t.kind == crate::document::ToolType::Plasma {
+        return None; // it doesn't turn
+    }
+    Some(if limit == t.max_rpm {
+        format!("{}: this spindle can't run slowly enough for this bit: it goes no slower than {min:.0} RPM, and the maker allows {limit} at most. Don't use this bit on this machine.", t.name)
+    } else {
+        format!("{}: this spindle can't run slowly enough for a cutter this wide: it goes no slower than {min:.0} RPM, and a cutter of this size should not turn faster than about {limit}. Don't use this bit on this machine.", t.name)
+    })
+}
+
 /// Feed suggestion within the machine's limits (spindle RPM range, max feeds) and, when known, the maker's chip load.
 pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
     let m = doc.material.machine.as_ref();
@@ -73,11 +98,15 @@ pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
     if !t.catalog.is_empty() {
         max_rpm = max_rpm.min(f64::from(t.rpm.max(1000))); // the maker's recommended / max RPM for this bit
     }
+    let limit = rpm_limit(t);
+    max_rpm = max_rpm.min(limit.map_or(f64::MAX, f64::from));
     let max_feed = m.map(|m| m.feed_xy).filter(|&f| f > 0.0).unwrap_or(600.0);
     let mut s = suggest_feeds(&cutter(t), &doc.material.kind, max_rpm as i32, max_feed);
     let rpm_min = m.map(|m| m.rpm_min).unwrap_or(0.0);
     if f64::from(s.rpm) < rpm_min {
-        s.rpm = rpm_min as i32; // the spindle can't go slower: keep the chip load by feeding faster
+        // the spindle can't go slower: keep the chip load by feeding faster, but never past what the bit may turn (then
+        // `too_fast_a_spindle` says that the two don't go together)
+        s.rpm = limit.map_or(rpm_min as i32, |l| l.min(rpm_min as i32));
     }
     let class = m.map_or("", |m| m.class.as_str());
     let (_, kd) = class_factor(class);
@@ -86,6 +115,8 @@ pub fn suggest(doc: &Document, t: &Tool) -> FeedSuggestion {
     s.stepdown = (s.stepdown * kd * 1000.0).round() / 1000.0;
     if t.cut_length > 0.0 && t.kind != crate::document::ToolType::VBit {
         s.stepdown = s.stepdown.min(t.cut_length); // a 1 in surfacing cutter has 1/4 in of edge
+    } else if t.diameter > 1.0 && t.kind != crate::document::ToolType::VBit {
+        s.stepdown = s.stepdown.min(0.125); // how long a wide cutter's edges are is not known: often a fraction of an inch
     }
     let flutes = f64::from(t.flutes.max(1));
     let feed = (f64::from(s.rpm) * flutes * chip).min(max_feed);
@@ -215,7 +246,9 @@ pub fn machine_issues(doc: &Document, eff: &[Tool]) -> Vec<String> {
         if m.rpm_max > 0.0 && f64::from(t.rpm) > m.rpm_max {
             out.push(format!("{}: {} RPM is above the spindle's {} max.", t.name, t.rpm, m.rpm_max));
         }
-        if m.rpm_min > 0.0 && f64::from(t.rpm) < m.rpm_min {
+        if let Some(w) = too_fast_a_spindle(doc, t) {
+            out.push(w);
+        } else if m.rpm_min > 0.0 && f64::from(t.rpm) < m.rpm_min {
             out.push(format!("{}: {} RPM is below the spindle's {} minimum.", t.name, t.rpm, m.rpm_min));
         }
         if m.feed_xy > 0.0 && t.feed_xy > m.feed_xy {
@@ -274,6 +307,15 @@ pub fn regenerate_beside(doc: &Document, want: &dyn Fn(usize) -> bool, held: usi
             continue;
         }
         let tool = tool_for_cut(doc, op.tool as usize);
+        for i in std::iter::once(op.tool).chain(op.clear_tools()).filter_map(|i| usize::try_from(i).ok()).filter(|i| *i < doc.tools.len()) {
+            if let Some(w) = too_fast_a_spindle(doc, &tool_for_cut(doc, i)).filter(|w| !g.warnings.contains(w)) {
+                g.warnings.push(w);
+            }
+        }
+        let feeds_of = crate::feeds::unknown_material(&doc.material.kind).filter(|_| tool.rpm > 0 && !matches!(op.kind, OpType::Imported) && tool.kind != crate::document::ToolType::Plasma);
+        if let Some(w) = feeds_of.filter(|w| !g.warnings.contains(w)) {
+            g.warnings.push(w);
+        }
         if doc.tools[op.tool as usize].own_feeds && tool.kind != crate::document::ToolType::Plasma {
             // feeds the person typed are used as they are; say so when they are far outside what the bit can take
             let a = assess(doc, &tool, tool.feed_xy, tool.feed_z, tool.rpm, cam::step_down(op.stepdown, &tool));

@@ -845,7 +845,10 @@ fn load_plain(doc: &mut Document, name: &str, bytes: &[u8]) -> Loaded {
     };
     match ext.as_str() {
         "tlp" => match project::load_project(&text) {
-            Ok(d) => Loaded::Project(Box::new(d), String::new()),
+            Ok(mut d) => {
+                crate::catalog::fill_limits(&mut d.tools);
+                Loaded::Project(Box::new(d), String::new())
+            }
             Err(e) => Loaded::Error(e),
         },
         // a job template (VCarve .crvt): a project that always opens as a new one, so it is never saved over

@@ -1452,7 +1452,7 @@ fn build_library() -> Vec<PostDef> {
         axis_scale: [1.0, 1.0, -1.0],
         feed_scale: 1.0 / 60.0,
         feed_decimals: if inch { 3 } else { 2 }, // a second's worth: 4 in/min is 0.067, which one decimal made 6
-        header: if inch { "M90\nG90\nG17\nG70\nG74\n".into() } else { "M90\n//{FILENAME}\nG17\nG90\nG75\nG00 X0. Y0.\n".into() },
+        header: if inch { "M90\nG90\nG17\nG70\nG74\n".into() } else { "M90\n//{FILENAME}\nG17\nG90\nG75\nG00 Z{ZH}\nG00 X0. Y0.\n".into() },
         tool_change: "M22\nG00 T{TOOLNUM}\nG97 S{RPM}\nG00 Z{ZH}\nG00 X{XH} Y{YH}\nM12\n".into(),
         rapid: "G00 {X} {Y} {Z}".into(),
         linear: "G01 {X} {Y} {Z} {F}".into(),

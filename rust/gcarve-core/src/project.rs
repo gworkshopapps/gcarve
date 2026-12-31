@@ -154,6 +154,9 @@ pub fn tool_to_json(t: &Tool) -> Value {
             o.as_object_mut().unwrap().insert(k.into(), json!(v));
         }
     }
+    if t.max_rpm > 0 {
+        o.as_object_mut().unwrap().insert("maxRpm".into(), json!(t.max_rpm));
+    }
     if t.cut_length > 0.0 {
         o.as_object_mut().unwrap().insert("cutLength".into(), json!(t.cut_length));
     }
@@ -188,6 +191,7 @@ pub fn tool_from_json(o: &Value) -> Tool {
     t.slot = int(o, "slot", 0).max(0);
     t.radius = num(o, "radius", 0.0).max(0.0);
     t.cut_length = num(o, "cutLength", 0.0).max(0.0);
+    t.max_rpm = int(o, "maxRpm", 0).max(0);
     t.own_feeds = o.get("ownFeeds").and_then(|v| v.as_bool()).unwrap_or(false);
     if t.kind == ToolType::Plasma {
         t.pierce_height = num(o, "pierceHeight", t.pierce_height).max(0.0);
@@ -970,6 +974,18 @@ fn constraint_from(o: &Value) -> Constraint {
 }
 
 /// Clipboard: the given shapes plus any toolpaths that use only them, plus the tools those toolpaths need (compact JSON).
+/// tells the 3D model of a copied toolpath from another drawing's with the same number
+/// (name, size and place: the first shape made into a model is "Shape 1" in every drawing). `ALL_MODELS`: all of them.
+fn model_mark(d: &Document, id: i32) -> String {
+    let one = |r: &Relief| format!("{} {:.4} x {:.4} x {:.4} at {:.4} {:.4}", r.name, r.w, r.h, r.depth, r.x, r.y);
+    d.reliefs.iter().filter(|r| id == crate::relief::ALL_MODELS || r.id == id).map(one).collect::<Vec<_>>().join(" + ")
+}
+/// the same for a moulding's cross-section
+fn section_mark(s: &Shape) -> String {
+    let b = crate::geom::bounds(&s.c);
+    format!("{} {:.4} {:.4} {:.4} {:.4}", s.c.nodes.len(), b.x0, b.y0, b.x1, b.y1)
+}
+
 pub fn save_clip(d: &Document, ids: &BTreeSet<i32>) -> String {
     let shapes: Vec<Value> = d.shapes.iter().filter(|sh| ids.contains(&sh.id)).map(shape_json).collect();
     let mut ops = Vec::new();
@@ -982,6 +998,15 @@ pub fn save_clip(d: &Document, ids: &BTreeSet<i32>) -> String {
         let clear: Vec<&str> = op.clear_tools().filter_map(|t| d.tools.get(t as usize)).map(|t| t.name.as_str()).collect();
         if !clear.is_empty() {
             o["clearNames"] = json!(clear); // the numbers mean nothing in another project
+        }
+        if op.kind == OpType::Relief {
+            o["modelMark"] = json!(model_mark(d, op.relief));
+        }
+        if op.project_on > 0 {
+            o["projectMark"] = json!(model_mark(d, op.project_on));
+        }
+        if let Some(s) = d.find(op.section).filter(|_| op.section > 0) {
+            o["sectionMark"] = json!(section_mark(s));
         }
         ops.push(o);
         for t in std::iter::once(op.tool).chain(op.clear_tools()).filter_map(|t| usize::try_from(t).ok()) {
@@ -1068,7 +1093,24 @@ pub fn load_clip(text: &str, d: &mut Document, offset: Pt) -> BTreeSet<i32> {
         for p in &mut op.tab_points {
             *p = [p[0] + offset.x, p[1] + offset.y];
         }
-        op.section = id_map.get(&op.section).copied().unwrap_or(op.section);
+        // the numbers of a 3D model and of a moulding's cross-section mean something else in another drawing: kept only
+        // where the very same one is there
+        if op.kind == OpType::Relief && op.relief >= 0 && model_mark(d, op.relief) != s(o, "modelMark", "?") {
+            op.relief = -1;
+            op.name += " (its 3D model is not here, or changed)";
+        }
+        if op.project_on > 0 && model_mark(d, op.project_on) != s(o, "projectMark", "?") {
+            op.project_on = 0;
+            op.name += " (flat: its 3D model is not here, or changed)";
+        }
+        if op.section > 0 {
+            let here = d.find(op.section).is_some_and(|q| section_mark(q) == s(o, "sectionMark", ""));
+            op.section = id_map.get(&op.section).copied().unwrap_or(if here { op.section } else { i32::MAX });
+            if op.section == i32::MAX && !op.name.contains("cross-section is not here") {
+                // a number no shape has: it cuts nothing (none at all would make it a plain flute, a groove along each rail)
+                op.name += " (cuts nothing: its cross-section is not here, or changed)";
+            }
+        }
         d.ops.push(op);
     }
     for o in arr(get(&root, "constraints")) {

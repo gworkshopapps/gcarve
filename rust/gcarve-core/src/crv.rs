@@ -612,7 +612,7 @@ fn tool_at(d: &[u8], i: usize, scale: f64) -> Option<(Tool, f64)> {
     let u = |p: usize| d.get(p..p + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
     let n = u(i + 12)? as usize;
     let name = d.get(i + 16..i + 16 + n)?;
-    if !(2..200).contains(&n) || name[n - 1] != 0 || !name[..n - 1].iter().all(|c| (32..127).contains(c)) {
+    if !(2..200).contains(&n) || name[n - 1] != 0 || !name[..n - 1].iter().all(|c| *c >= 32 && *c != 127) {
         return None;
     }
     let (rpm, slot) = (u(i + 4)?, u(i + 8)?);
@@ -626,7 +626,14 @@ fn tool_at(d: &[u8], i: usize, scale: f64) -> Option<(Tool, f64)> {
     }
     let f32_at = |p: usize| d.get(p..p + 4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64);
     let (rad, height) = (f32_at(i - 53)?, f32_at(i - 49)?);
-    let name = String::from_utf8_lossy(&name[..n - 1]).trim().to_string();
+    // Windows letters ("V-Bit (90.0° - 1 1/4")"): a name with a ° was no bit, and its toolpath was gone without a word
+    let name = name[..n - 1].iter().map(|c| match c {
+        0x91 | 0x92 => '\'',
+        0x93 | 0x94 => '"',
+        0x96 | 0x97 => '-',
+        0x80..=0x9f => ' ',
+        c => *c as char,
+    }).collect::<String>().trim().to_string();
     let lower = name.to_lowercase();
     let mut t = Tool { diameter: dia * scale, stepdown: stepdown * scale, feed_xy: feed * scale, feed_z: plunge * scale, rpm: rpm as i32, ..Tool::default() };
     match u(i - 57)? {

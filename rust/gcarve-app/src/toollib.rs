@@ -42,7 +42,54 @@ pub fn store(tools: &[Tool]) -> bool {
 /// The Tool Library edits the open project's bits: only what changed there goes into the saved library. (The project's
 /// whole list used to replace it: one edit in somebody else's project, and every bit of one's own was gone.)
 pub fn save_changes(before: &[Tool], after: &[Tool]) -> bool {
-    change(|lib| apply_changes(lib, before, after, |t| &t.name, false))
+    change(|lib| {
+        // the maker's limit was filled in for the open drawing (`catalog::fill_limits`): that alone is no edit, and the
+        // library's own bit has to be found without it
+        let bare = |l: &[Tool]| -> Vec<Tool> {
+            let as_kept = |t: &Tool| Some(Tool { max_rpm: 0, ..t.clone() }).filter(|b| t.max_rpm > 0 && lib.contains(b));
+            l.iter().map(|t| as_kept(t).unwrap_or_else(|| t.clone())).collect()
+        };
+        let (before, mut after) = (bare(before), bare(after));
+        // filled in while the window was open: nobody edited that bit, whatever feeds the library has for its name
+        for t in after.iter_mut().filter(|t| t.max_rpm > 0 && !before.contains(t)) {
+            let as_opened = Tool { max_rpm: 0, ..t.clone() };
+            if before.contains(&as_opened) {
+                *t = as_opened;
+            }
+        }
+        apply_changes(lib, &before, &after, |t| &t.name, false)
+    })
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_filled_in_by_itself_is_no_edit_of_the_library() {
+        crate::store::in_memory();
+        let bit = |feed: f64, max: i32| Tool { name: "Twin".into(), catalog: "x".into(), feed_xy: feed, max_rpm: max, ..Default::default() };
+        // the second of two with one name is edited: the first keeps its feeds
+        store(&[bit(10.0, 0), bit(20.0, 0)]);
+        save_changes(&[bit(10.0, 6000), bit(20.0, 6000)], &[bit(10.0, 6000), bit(25.0, 6000)]);
+        assert_eq!(load().iter().map(|t| (t.feed_xy, t.max_rpm)).collect::<Vec<_>>(), [(10.0, 0), (25.0, 6000)]);
+        // deleted: the right one
+        store(&[bit(10.0, 0), bit(20.0, 0)]);
+        save_changes(&[bit(10.0, 6000), bit(20.0, 6000)], &[bit(10.0, 6000)]);
+        assert_eq!(load().iter().map(|t| t.feed_xy).collect::<Vec<_>>(), [10.0]);
+        // online the limits come after the window was opened: nothing was edited, nothing is written over
+        store(&[bit(10.0, 0)]);
+        let mut other = Tool { name: "Other".into(), ..Default::default() };
+        let before = [bit(10.0, 0), other.clone()];
+        other.feed_xy = 77.0;
+        save_changes(&before, &[bit(10.0, 6000), other]);
+        assert_eq!(load().iter().map(|t| (t.feed_xy, t.max_rpm)).collect::<Vec<_>>(), [(10.0, 0), (77.0, 0)]);
+        // and the project's bit has other feeds than the library's of that name
+        store(&[bit(10.0, 0)]);
+        let more = |f: f64| Tool { name: "Other".into(), feed_xy: f, ..Default::default() };
+        save_changes(&[bit(7.0, 0), more(1.0)], &[bit(7.0, 6000), more(2.0)]);
+        assert_eq!(load().iter().map(|t| t.feed_xy).collect::<Vec<_>>(), [10.0, 2.0], "the library keeps its own feeds");
+    }
 }
 
 /// (the custom machines too: library.rs) `beside`: a new one goes beside another of its name that `before` didn't show.
